@@ -13,6 +13,8 @@ pub struct Facts {
     pub card_memory: Option<(u64, u64)>
     /// Movie pictures given to the game.
     pub movie_pictures: u64
+    /// Elapsed nanoseconds of active video recording, if recording.
+    pub recording_ns: Option<u64> = .None
 }
 
 /// Events lately: when each happened, with the last one before that too.

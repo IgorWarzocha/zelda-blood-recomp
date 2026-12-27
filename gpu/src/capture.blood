@@ -1,0 +1,281 @@
+namespace gpu
+
+// Asynchronous GPU-to-CPU frame readback for screenshots and video recording.
+//
+// Zero buffers are allocated while idle. Active captures reuse up to three
+// host-cached readback buffers inside the presenter's existing command buffer,
+// retiring them back to VMA as soon as capture stops.
+
+priv const MAX_CAPTURE_SLOTS: u64 = 3
+priv const HOST_READ: Use = Use {
+    stages: vulkan_sys.VK_PIPELINE_STAGE_2_HOST_BIT
+    access: vulkan_sys.VK_ACCESS_2_HOST_READ_BIT
+}
+
+/// Packed 32-bit pixel layout ignoring the fourth (alpha) byte so screenshots
+/// and videos stay opaque even if the game leaves zero alpha in its swapchain.
+@derive(Copy, Eq, Show)
+pub enum PixelFormat {
+    Rgb0
+    Bgr0
+}
+
+pub fn PixelFormat.ffmpeg_name(f: PixelFormat) -> str {
+    match f {
+        .Rgb0 => "rgb0"
+        .Bgr0 => "bgr0"
+    }
+}
+
+/// Map an 8-bit 4-byte Vulkan colour format to a rawvideo capture pixel format.
+pub fn capture_pixel_format(vk_format: u32) -> Option<PixelFormat> {
+    match vk_format {
+        vulkan_sys.VK_FORMAT_R8G8B8A8_UNORM
+        | vulkan_sys.VK_FORMAT_R8G8B8A8_SRGB
+        | vulkan_sys.VK_FORMAT_A8B8G8R8_UNORM_PACK32
+        | vulkan_sys.VK_FORMAT_A8B8G8R8_SRGB_PACK32 => .Some(.Rgb0)
+        vulkan_sys.VK_FORMAT_B8G8R8A8_UNORM
+        | vulkan_sys.VK_FORMAT_B8G8R8A8_SRGB => .Some(.Bgr0)
+        _ => .None
+    }
+}
+
+/// What the present thread asks the presenter to capture on the current frame.
+@derive(Copy, Eq)
+pub struct CaptureRequest {
+    pub want_video: bool = false
+    pub want_screenshot: bool = false
+    pub present_ns: u64 = 0
+    pub frame_index: u64 = 0
+}
+
+/// One completed CPU-visible frame drained from the readback ring.
+pub struct CapturedFrame {
+    pub width: u32
+    pub height: u32
+    pub format: PixelFormat
+    pub pixels: Vec<u8>
+    pub present_ns: u64
+    pub frame_index: u64
+    pub is_screenshot: bool
+}
+
+priv struct ReadbackSlot {
+    buffer: Buffer
+    width: u32
+    height: u32
+    format: PixelFormat
+    /// Timeline value on the presenter's queue when `cmd_copy_image_to_buffer`
+    /// completes, or 0 when the slot is idle.
+    ready_at: u64
+    present_ns: u64
+    frame_index: u64
+    is_screenshot: bool
+    is_video: bool
+}
+
+/// Ring of host-cached readback buffers owned by `Presenter`.
+struct CaptureRing {
+    slots: Vec<ReadbackSlot>
+    /// Slot indices currently in flight on the GPU, in submission order.
+    pending: Vec<u64>
+    /// Video frames skipped because all readback slots were still in flight.
+    dropped: u64
+}
+
+fn CaptureRing.new() -> CaptureRing {
+    CaptureRing { slots: [], pending: [], dropped: 0 }
+}
+
+fn CaptureRing.has_pending(r: CaptureRing) -> bool {
+    !r.pending.is_empty()
+}
+
+fn CaptureRing.all_busy(r: CaptureRing) -> bool {
+    r.pending.len() >= MAX_CAPTURE_SLOTS
+}
+
+fn CaptureRing.oldest_ready_at(r: CaptureRing) -> u64 {
+    if r.pending.is_empty() { 0 } else { r.slots[r.pending[0]].ready_at }
+}
+
+fn CaptureRing.take_dropped(mut r: CaptureRing) -> u64 {
+    let n = r.dropped
+    r.dropped = 0
+    n
+}
+
+priv fn crop_bounds(picture: Picture, even_dimensions: bool) -> Option<(u32, u32, u32, u32)> {
+    let ox = std.num.max(picture.crop.offset.x, 0).to_u32()
+    let oy = std.num.max(picture.crop.offset.y, 0).to_u32()
+    let max_w = picture.image.width.saturating_sub(ox)
+    let max_h = picture.image.height.saturating_sub(oy)
+    let w = std.num.min(picture.crop.extent.width, max_w)
+    let h = std.num.min(picture.crop.extent.height, max_h)
+    let w = if even_dimensions { w & ~1u32 } else { w }
+    let h = if even_dimensions { h & ~1u32 } else { h }
+    if w == 0 || h == 0 { return .None }
+    .Some((ox, oy, w, h))
+}
+
+/// Record a GPU-side copy of `picture` into an idle readback buffer inside the
+/// presenter's current command buffer. Returns the slot index to mark once the
+/// command buffer is submitted, or `.None` if skipped or unsupported.
+fn CaptureRing.record(
+    mut r: CaptureRing,
+    mut g: Gpu,
+    command: u64,
+    picture: Picture,
+    req: CaptureRequest
+) -> Option<u64> needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    if !req.want_video && !req.want_screenshot { return .None }
+    let .Some(fmt) = capture_pixel_format(picture.image.format) else { return .None }
+    let .Some((ox, oy, w, h)) = crop_bounds(picture, req.want_video) else { return .None }
+    let bytes = w.to_u64() * h.to_u64() * 4u64
+
+    let chosen: Option<u64> = .None
+    for i in 0..r.slots.len() {
+        if r.slots[i].ready_at == 0 {
+            chosen = .Some(i)
+            break
+        }
+    }
+    let idx = if chosen is .Some(i) {
+        if r.slots[i].buffer.size < bytes {
+            let fresh = Buffer.readback(g.device, g.allocator, bytes)?
+            let old = std.mem.replace(mut r.slots[i].buffer, fresh)
+            g.retire(.Buffer { buffer: old })?
+        }
+        i
+    } else if r.slots.len() < MAX_CAPTURE_SLOTS {
+        let buf = Buffer.readback(g.device, g.allocator, bytes)?
+        let i = r.slots.len()
+        r.slots.push(ReadbackSlot {
+            buffer: buf,
+            width: w,
+            height: h,
+            format: fmt,
+            ready_at: 0,
+            present_ns: 0,
+            frame_index: 0,
+            is_screenshot: false,
+            is_video: false
+        })
+        i
+    } else {
+        if req.want_video { r.dropped += 1 }
+        return .None
+    }
+
+    let copy = vulkan_sys.VkBufferImageCopy.empty()
+    copy.buffer_offset = 0
+    copy.buffer_row_length = 0
+    copy.buffer_image_height = 0
+    copy.image_subresource.aspect_mask = picture.image.aspect
+    copy.image_subresource.mip_level = 0
+    copy.image_subresource.base_array_layer = 0
+    copy.image_subresource.layer_count = 1
+    copy.image_offset = vulkan_sys.VkOffset3D { x: ox.to_i32(), y: oy.to_i32(), z: 0 }
+    copy.image_extent = vulkan_sys.VkExtent3D { width: w, height: h, depth: 1 }
+
+    let general = vulkan_sys.VK_IMAGE_LAYOUT_GENERAL
+    vulkan_sys.VulkanRaw.cmd_copy_image_to_buffer(command, picture.image.raw, general, r.slots[idx].buffer.raw, 1, copy.put(mut g.arena))
+    order(command, COPY_WRITE, HOST_READ, mut g.arena)
+
+    r.slots[idx].width = w
+    r.slots[idx].height = h
+    r.slots[idx].format = fmt
+    r.slots[idx].present_ns = req.present_ns
+    r.slots[idx].frame_index = req.frame_index
+    r.slots[idx].is_screenshot = req.want_screenshot
+    r.slots[idx].is_video = req.want_video
+    .Some(idx)
+}
+
+fn CaptureRing.mark_submitted(mut r: CaptureRing, idx: u64, value: u64) {
+    r.slots[idx].ready_at = value
+    r.pending.push(idx)
+}
+
+/// Drain every readback slot whose GPU submission has completed. When
+/// `wait_all` is true, waits for the newest pending slot first.
+fn CaptureRing.drain(
+    mut r: CaptureRing,
+    mut g: Gpu,
+    wait_all: bool,
+    mut pool: Vec<Vec<u8>>
+) -> Vec<CapturedFrame> needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } fails { Error } {
+    if r.pending.is_empty() { return [] }
+    if wait_all {
+        let last_idx = r.pending[r.pending.len() - 1]
+        g.wait(r.slots[last_idx].ready_at)?
+    }
+    g.completed = g.timeline.completed(mut g.arena, g.device)?
+    let out: Vec<CapturedFrame> = []
+    while !r.pending.is_empty() {
+        let idx = r.pending[0]
+        if r.slots[idx].ready_at > g.completed { break }
+        let _ = r.pending.try_remove(0)
+        let bytes = r.slots[idx].width.to_u64() * r.slots[idx].height.to_u64() * 4u64
+        let pixels = take_pixel_buf(mut pool, bytes)
+        r.slots[idx].buffer.read(0, mut pixels)?
+        let w = r.slots[idx].width
+        let h = r.slots[idx].height
+        let fmt = r.slots[idx].format
+        let present_ns = r.slots[idx].present_ns
+        let frame_index = r.slots[idx].frame_index
+        let is_shot = r.slots[idx].is_screenshot
+        let is_vid = r.slots[idx].is_video
+        r.slots[idx].ready_at = 0
+        r.slots[idx].is_screenshot = false
+        r.slots[idx].is_video = false
+        if is_shot && is_vid {
+            out.push(CapturedFrame {
+                width: w, height: h, format: fmt, pixels: pixels.clone(),
+                present_ns, frame_index, is_screenshot: true
+            })
+            out.push(CapturedFrame {
+                width: w, height: h, format: fmt, pixels: move pixels,
+                present_ns, frame_index, is_screenshot: false
+            })
+        } else {
+            out.push(CapturedFrame {
+                width: w, height: h, format: fmt, pixels: move pixels,
+                present_ns, frame_index, is_screenshot: is_shot
+            })
+        }
+    }
+    out
+}
+
+priv fn take_pixel_buf(mut pool: Vec<Vec<u8>>, bytes: u64) -> Vec<u8> {
+    while (try pool.pop()) is .Ok(buf) {
+        if buf.len() == bytes { return move buf }
+    }
+    Vec.filled(bytes, 0u8)
+}
+
+/// Retire all idle readback buffers back to VMA once capture has stopped.
+fn CaptureRing.release_idle(
+    mut r: CaptureRing,
+    mut g: Gpu
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    if !r.pending.is_empty() || r.slots.is_empty() { return }
+    let old = std.mem.replace(mut r.slots, [])
+    for slot in old {
+        g.retire(.Buffer { buffer: slot.buffer })?
+    }
+}
+
+/// Destroy all readback buffers directly during `Presenter.close` after the
+/// queue is idle.
+fn CaptureRing.close(
+    move r: CaptureRing,
+    device: Device,
+    allocator: Allocator
+) needs { vulkan_sys.VulkanRaw, vma_sys.Vma } {
+    let CaptureRing { slots, .. } = r
+    for slot in slots {
+        slot.buffer.destroy(device, allocator)
+    }
+}

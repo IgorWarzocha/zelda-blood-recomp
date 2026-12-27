@@ -158,6 +158,10 @@ pub struct Host {
     memory: memory.BackingFile
     /// Threads in `Host.until`.
     waiting: std.sync.Mutex<Vec<kernel.ThreadId>>
+    /// Timestamped ring of stderr lines mirrored by `LogTap`.
+    log_ring: std.sync.Shared<std.sync.Mutex<LogRing>>
+    /// In-menu screenshot / video recording UI state.
+    capture: CaptureState
 }
 
 /// Functions of the game's own libraries that the host calls.
@@ -190,7 +194,8 @@ fn Host.new(
     options: nvn_api.Options,
     move memory: memory.BackingFile,
     window: (u32, u32),
-    move player: input.Player
+    move player: input.Player,
+    move log_ring: std.sync.Shared<std.sync.Mutex<LogRing>>
 ) -> Host {
     let work = std.sync.Channel.unbounded<nvn_api.Work>()
     let nobody: Vec<kernel.ThreadId> = []
@@ -244,16 +249,20 @@ fn Host.new(
         display: std.sync.Mutex.new(Display.new()),
         functions: game.functions,
         memory,
-        waiting: std.sync.Mutex.new(nobody)
+        waiting: std.sync.Mutex.new(nobody),
+        log_ring,
+        capture: CaptureState.new()
     }
 }
 
 /// Every guest thread must have ended.
 fn Host.close(move h: Host) needs { media_codecs.CodecsRaw, platform.OsMem, std.sys.Fs, std.sys.Stdio } {
-    let Host { kernel, space, memory, starts, openings, fibers, failure, sessions, system, network, files, front, work, window, pad, sound, opus, movies, display, waiting, .. } = move h
+    let Host { kernel, space, memory, starts, openings, fibers, failure, sessions, system, network, files, front, work, window, pad, sound, opus, movies, display, waiting, log_ring, capture, .. } = move h
     memory.release()
     Vec.drain_with(kernel.into_inner()) { move k => k.close() }
     std.sync.Shared.release_mutex_with(move space, { move s => s.close() })
+    std.sync.Shared.release_mutex_with(move log_ring, { move r => r.close() })
+    capture.close()
     starts.release()
     openings.release()
     let _ = fibers.into_inner()

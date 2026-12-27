@@ -1,0 +1,62 @@
+namespace host
+
+test "video_frame_plan paces 60fps, skips uncapped oversampling, and duplicates across dips" {
+    let start: u64 = 1_000_000_000
+    // First frame always emits without duplication.
+    assert video_frame_plan(start, start, 0) == .Emit { dup_prev: 0, clamped: false }
+    // Frame arriving 8ms later (120fps uncapped) is skipped to keep 1:1 realtime playhead.
+    assert video_frame_plan(start, start + 8_000_000, 1) == .Skip
+    // Frame arriving on the 16.67ms 60fps grid emits cleanly.
+    assert video_frame_plan(start, start + 16_666_667, 1) == .Emit { dup_prev: 0, clamped: false }
+    // Frame arriving after a 50ms hitch (3 slots elapsed since frame 0, 1 written) duplicates 2 previous frames.
+    assert video_frame_plan(start, start + 50_000_000, 1) == .Emit { dup_prev: 2, clamped: false }
+    // Long pause (>3s) is clamped to MAX_GAP_DUP_FRAMES and flagged.
+    assert video_frame_plan(start, start + 10_000_000_000, 1) == .Emit { dup_prev: MAX_GAP_DUP_FRAMES, clamped: true }
+}
+
+test "signed offset and session log formatting match playhead timestamps" {
+    assert fmt_signed_offset(0) == "+00:00.000"
+    assert fmt_signed_offset(8_412_000_000) == "+00:08.412"
+    assert fmt_signed_offset(-2_310_000_000) == "-00:02.310"
+    assert fmt_signed_offset(65_005_000_000) == "+01:05.005"
+    let entry = LogEntry { seq: 7, mono_ns: 15_250_000_000, text: "render: test event" }
+    let line = format_log_line(entry, 10_000_000_000, 5_000_000_000)
+    assert line == "[+00:05.250 | s=10.250s | mono=15250000000] render: test event\n"
+}
+
+test "LogRing wraps cleanly and preserves chronological order for recent and since" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+        let ring = LogRing.new()
+        for i in 0..(LOG_RING_CAP + 5) {
+            ring.push(1_000_000 * i, "line-$i")
+        }
+        let (last3, next_seq) = ring.recent(3)
+        assert next_seq == LOG_RING_CAP + 5
+        assert last3.len() == 3
+        assert last3[0].text == "line-${LOG_RING_CAP + 2}"
+        assert last3[2].text == "line-${LOG_RING_CAP + 4}"
+
+        let (tail, _) = ring.since(LOG_RING_CAP + 3)
+        assert tail.len() == 2
+        assert tail[0].text == "line-${LOG_RING_CAP + 3}"
+        assert tail[1].text == "line-${LOG_RING_CAP + 4}"
+        ring.close()
+    }
+}
+
+test "LogTap mirrors stderr into LogRing and session latest.log" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, std.sys.SystemStdio } {
+        let ring = std.sync.Shared.new_mutex(LogRing.new())
+        defer std.sync.Shared.release_mutex_with(move ring, { move r => r.close() })
+        std.sync.Shared.with_mutex(ring) { mut r => r.attach_session_log("/latest.log") }
+        provide { LogTap(ring) } {
+            std.sys.Stdio.eprintln("capture.test: hello")
+        }
+        let (recent, _) = std.sync.Shared.with_mutex(ring) { r => r.recent(4) }
+        assert recent.len() == 1
+        assert recent[0].text == "capture.test: hello"
+        let text = std.sys.Fs.read_text("/latest.log")?
+        assert text.contains("# zelda session log")
+        assert text.contains("capture.test: hello")
+    }
+}

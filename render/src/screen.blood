@@ -5,10 +5,33 @@ namespace render
 
 /// How long to go without a picture before looking at the window again.
 priv const IDLE_NS: u64 = 100_000_000
+/// Shorter poll while an async screenshot or recording drain is in flight.
+priv const CAPTURE_POLL_NS: u64 = 16_000_000
+/// Minimum interval between captured video frames (~60 Hz ceiling when uncapped).
+priv const VIDEO_MIN_GAP_NS: u64 = 15_000_000
+/// Maximum unread video frames buffered toward the encoder before dropping.
+priv const MAX_QUEUED_VIDEO: u64 = 6
 /// How long the window may keep all its images before a picture is dropped.
 priv const PATIENCE_NS: u64 = 100_000_000
 priv const SECOND_NS: u64 = 1_000_000_000
 priv const REFRESH: u64 = 60
+
+/// Events emitted by the present thread to the host capture worker.
+pub enum CaptureEvent {
+    Frame {
+        width: u32
+        height: u32
+        format: gpu.PixelFormat
+        pixels: Vec<u8>
+        present_ns: u64
+        frame_index: u64
+        is_screenshot: bool
+    }
+    /// Every in-flight GPU readback frame has been sent after recording stopped.
+    RecordingDrained { dropped: u64 }
+    /// A screenshot was asked for before the game produced its first picture.
+    NoPicture
+}
 
 priv fn pack_fsr(enabled: bool, sharpness: f32) -> u64 {
     let clamped = std.f32.clamp(sharpness, 0.0, 1.0)
@@ -36,6 +59,16 @@ pub struct Window {
     priv memory_there: std.sync.Atomic<u64>
     /// Live FSR toggle and sharpening strength: `(enabled << 32) | sharpness_milli`.
     priv fsr_packed: std.sync.Atomic<u64>
+    /// Whether the present thread should capture video frames.
+    priv recording: std.sync.Atomic<bool>
+    /// Incremented each time the player requests a screenshot.
+    priv screenshot_want: std.sync.Atomic<u64>
+    /// Number of video frames currently queued for the encoder worker.
+    priv capture_queued: std.sync.Atomic<u64>
+    /// Completed capture frames and drain markers sent to the host worker.
+    priv capture_out: std.sync.Channel<CaptureEvent>
+    /// Pixel buffers returned by the host worker for reuse.
+    priv capture_pool: std.sync.Channel<Vec<u8>>
 }
 
 /// The most times kept while nobody takes them.
@@ -66,13 +99,20 @@ pub fn Window.new(width: u32, height: u32) -> Window {
         memory_used: std.sync.Atomic.new(0)
         memory_there: std.sync.Atomic.new(0)
         fsr_packed: std.sync.Atomic.new(pack_fsr(false, 0.8))
+        recording: std.sync.Atomic.new(false)
+        screenshot_want: std.sync.Atomic.new(0)
+        capture_queued: std.sync.Atomic.new(0)
+        capture_out: std.sync.Channel.unbounded()
+        capture_pool: std.sync.Channel.unbounded()
     }
 }
 
 pub fn Window.close(move w: Window) {
-    let Window { overlay, times, .. } = w
+    let Window { overlay, times, capture_out, capture_pool, .. } = w
     let _ = overlay.into_inner()
     let _ = times.into_inner()
+    capture_out.release()
+    capture_pool.release()
 }
 
 priv fn pack(width: u32, height: u32) -> u64 {
@@ -133,6 +173,45 @@ pub fn Window.sharpness(w: Window) -> f32 {
     (w.fsr_packed.load(.Acquire) & 0xffff_ffff).to_u32().to_f32() / 1000.0
 }
 
+/// Ask the present thread to capture the clean game picture on its next turn.
+pub fn Window.request_screenshot(w: Window) {
+    let _ = w.screenshot_want.fetch_add(1, .AcqRel)
+}
+
+/// Start or stop continuous video frame capture on the present thread.
+pub fn Window.set_recording(w: Window, active: bool) {
+    w.recording.store(active, .Release)
+}
+
+pub fn Window.is_recording(w: Window) -> bool {
+    w.recording.load(.Acquire)
+}
+
+/// Receive the next completed capture event from the present thread.
+pub fn Window.recv_capture(w: Window) -> Result<CaptureEvent, std.sync.ChannelClosed> {
+    try w.capture_out.recv()
+}
+
+/// Mark one queued video frame as consumed and optionally return its pixel buffer.
+pub fn Window.finish_video_frame(w: Window, move pixels: Vec<u8>) {
+    let _ = w.capture_queued.fetch_sub(1, .Relaxed)
+    if !pixels.is_empty() && w.recording.load(.Acquire) {
+        let _ = w.capture_pool.send(move pixels)
+    }
+}
+
+/// Return a screenshot pixel buffer when capture is still active.
+pub fn Window.return_capture_buffer(w: Window, move pixels: Vec<u8>) {
+    if !pixels.is_empty() && w.recording.load(.Acquire) {
+        let _ = w.capture_pool.send(move pixels)
+    }
+}
+
+/// Wake the capture worker to exit when presentation will never start or has ended.
+pub fn Window.close_capture(w: Window) {
+    w.capture_out.close()
+}
+
 priv struct Screen {
     presenter: gpu.Presenter
     overlay: Option<gpu.OverlayPixels>
@@ -140,6 +219,16 @@ priv struct Screen {
     size: u64
     /// When the last picture was due.
     due: u64
+    /// Last `screenshot_want` counter served by the present thread.
+    screenshot_seen: u64
+    /// Whether recording was active on the previous turn.
+    was_recording: bool
+    /// Timestamp of the last video frame submitted for readback.
+    last_video_ns: u64
+    /// Video frames skipped because the encoder queue was full.
+    backpressure_dropped: u64
+    /// Recycled CPU pixel buffers awaiting reuse.
+    pool: Vec<Vec<u8>>
 }
 
 /// Pick up what the window's thread left. True if the window looks different.
@@ -156,17 +245,19 @@ priv fn Screen.catch_up(mut s: Screen, w: Window) -> bool needs { vulkan_sys.Vul
     changed || offered != 0 || w.size.load(.Acquire) != s.size
 }
 
-/// Show what there is. True if it reached the window.
+/// Show what there is, optionally recording a readback copy. Returns
+/// `(displayed, captured)`.
 priv fn Screen.show(
     mut s: Screen,
-    w: Window
-) -> bool needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Clock, std.sys.Stdio } fails { gpu.Error } {
+    w: Window,
+    capture: gpu.CaptureRequest
+) -> (bool, bool) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Clock, std.sys.Stdio } fails { gpu.Error } {
     s.size = w.size.load(.Acquire)
     let (width, height) = ((s.size & 0xffff_ffff).to_u32(), (s.size >> 32).to_u32())
     if width == 0 || height == 0 {
-        return false
+        return (false, false)
     }
-    let shown = s.presenter.show(width, height, s.overlay, PATIENCE_NS)?
+    let (shown, captured) = s.presenter.show_with_capture(width, height, s.overlay, PATIENCE_NS, capture)?
     if s.presenter.lost_surface() {
         w.wants_surface.store(true, .Release)
     }
@@ -174,10 +265,53 @@ priv fn Screen.show(
         .Displayed { acquire_ns, present_ns } => {
             let _ = w.acquire_ns.fetch_add(acquire_ns, .Relaxed)
             let _ = w.present_ns.fetch_add(present_ns, .Relaxed)
-            true
+            (true, captured)
         }
-        .Skipped { .. } => false
+        .Skipped { .. } => (false, captured)
     }
+}
+
+priv fn Screen.drain_captures(
+    mut s: Screen,
+    w: Window,
+    wait_all: bool
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } fails { gpu.Error } {
+    while s.pool.len() < 4 {
+        match move w.capture_pool.try_recv() {
+            .Ok(buf) => s.pool.push(move buf)
+            .Err(_) => break
+        }
+    }
+    let ready = s.presenter.drain_captures(wait_all, mut s.pool)?
+    ready.drain_with { move frame =>
+        let gpu.CapturedFrame { width, height, format, pixels, present_ns, frame_index, is_screenshot } = move frame
+        if !is_screenshot {
+            let _ = w.capture_queued.fetch_add(1, .Relaxed)
+        }
+        let _ = w.capture_out.send(.Frame {
+            width, height, format, pixels: move pixels, present_ns, frame_index, is_screenshot
+        })
+    }
+}
+
+priv fn Screen.settle_capture_state(
+    mut s: Screen,
+    w: Window
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { gpu.Error } {
+    let rec = w.recording.load(.Acquire)
+    if s.was_recording && !rec {
+        s.drain_captures(w, true)?
+        s.presenter.release_captures()?
+        s.pool.clear()
+        let dropped = s.presenter.take_capture_dropped() + s.backpressure_dropped
+        s.backpressure_dropped = 0
+        s.last_video_ns = 0
+        let _ = w.capture_out.send(.RecordingDrained { dropped })
+    } else if !rec && !s.presenter.has_pending_captures() {
+        s.presenter.release_captures()?
+        s.pool.clear()
+    }
+    s.was_recording = rec
 }
 
 /// Wait until the picture after the last one is due, `interval` refreshes
@@ -205,6 +339,7 @@ fn present(
     recycle: std.sync.Sink<(gpu.Image, gpu.Wait)>
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { gpu.Error } {
     let .Some(p) = presenter else {
+        defer w.close_capture()
         loop {
             let frame = frames.recv() catch {
                 std.sync.ChannelClosed { .. } => return
@@ -216,8 +351,20 @@ fn present(
             f.board.finish(shown)
         }
     }
-    let s = Screen { presenter: p, overlay: .None, size: 0, due: 0 }
+    let s = Screen {
+        presenter: p, overlay: .None, size: 0, due: 0,
+        screenshot_seen: 0, was_recording: false, last_video_ns: 0,
+        backpressure_dropped: 0, pool: []
+    }
     let ended = try s.serve(f, w, frames, recycle)
+    if ended.is_ok() {
+        let _ = try s.drain_captures(w, true)
+        if s.was_recording {
+            let dropped = s.presenter.take_capture_dropped() + s.backpressure_dropped
+            let _ = w.capture_out.send(.RecordingDrained { dropped })
+        }
+    }
+    w.close_capture()
     let Screen { presenter: last, .. } = s
     last.close()?
     ended?
@@ -231,7 +378,13 @@ priv fn Screen.serve(
     recycle: std.sync.Sink<(gpu.Image, gpu.Wait)>
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { gpu.Error } {
     loop {
-        match move frames.recv_timeout(IDLE_NS) {
+        let want_shot = w.screenshot_want.load(.Acquire)
+        let rec_now = w.recording.load(.Acquire)
+        let fast_poll = s.presenter.has_pending_captures()
+            || want_shot != s.screenshot_seen
+            || (s.was_recording && !rec_now)
+        let timeout_ns = if fast_poll { CAPTURE_POLL_NS } else { IDLE_NS }
+        match move frames.recv_timeout(timeout_ns) {
             .Ok(frame) => {
                 let Frame { picture, interval, shown } = frame
                 let _ = s.catch_up(w)
@@ -248,7 +401,33 @@ priv fn Screen.serve(
                         let _ = recycle.send(old)
                     }
                 }
-                if s.show(w)? {
+                s.drain_captures(w, false)?
+                let shot_seq = w.screenshot_want.load(.Acquire)
+                let want_screenshot = shot_seq != s.screenshot_seen
+                let rec = w.recording.load(.Acquire)
+                let now_before = std.sys.Clock.now()
+                let want_video = false
+                if rec {
+                    if s.last_video_ns == 0 || now_before.saturating_sub(s.last_video_ns) >= VIDEO_MIN_GAP_NS {
+                        if w.capture_queued.load(.Relaxed) < MAX_QUEUED_VIDEO {
+                            want_video = true
+                        } else {
+                            s.backpressure_dropped += 1
+                        }
+                    }
+                }
+                if want_screenshot && s.presenter.captures_busy() {
+                    s.drain_captures(w, true)?
+                }
+                let next_frame_index = w.shown.load(.Relaxed) + 1
+                let req = gpu.CaptureRequest {
+                    want_video,
+                    want_screenshot,
+                    present_ns: now_before,
+                    frame_index: next_frame_index
+                }
+                let (displayed, captured) = s.show(w, req)?
+                if displayed {
                     let now = std.sys.Clock.now()
                     w.last.store(now, .Relaxed)
                     let _ = w.shown.fetch_add(1, .Relaxed)
@@ -259,15 +438,42 @@ priv fn Screen.serve(
                         w.memory_there.store(there, .Relaxed)
                     }
                 }
+                if captured {
+                    if want_video { s.last_video_ns = now_before }
+                    if want_screenshot { s.screenshot_seen = shot_seq }
+                }
+                s.settle_capture_state(w)?
                 f.board.finish(shown)
             }
             .Err(why) => {
                 if why == .Closed {
                     return
                 }
-                if s.catch_up(w) {
-                    let _ = s.show(w)?
+                s.drain_captures(w, false)?
+                let changed = s.catch_up(w)
+                let shot_seq = w.screenshot_want.load(.Acquire)
+                let want_screenshot = shot_seq != s.screenshot_seen
+                if want_screenshot && !s.presenter.has_picture() {
+                    s.screenshot_seen = shot_seq
+                    let _ = w.capture_out.send(.NoPicture)
+                    want_screenshot = false
                 }
+                if changed || want_screenshot {
+                    if want_screenshot && s.presenter.captures_busy() {
+                        s.drain_captures(w, true)?
+                    }
+                    let req = gpu.CaptureRequest {
+                        want_video: false,
+                        want_screenshot,
+                        present_ns: std.sys.Clock.now(),
+                        frame_index: w.shown.load(.Relaxed)
+                    }
+                    let (_, captured) = s.show(w, req)?
+                    if want_screenshot && captured {
+                        s.screenshot_seen = shot_seq
+                    }
+                }
+                s.settle_capture_state(w)?
             }
         }
     }

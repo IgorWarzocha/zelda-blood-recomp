@@ -1,0 +1,691 @@
+namespace host
+
+// In-menu screenshots and hardware-accelerated video recording, paired with
+// timestamped runtime logs so visual flaws line up with what the runtime logged.
+
+const LOG_RING_CAP: u64 = 2048
+const SHOT_CONTEXT_LINES: u64 = 250
+const VIDEO_PREROLL_LINES: u64 = 150
+const CAPTURE_NOTICE_NS: u64 = 4_000_000_000
+const VIDEO_FPS: u64 = 60
+const VIDEO_SLOT_NS: u64 = 16_666_667
+const HITCH_GAP_NS: u64 = 25_000_000
+const MAX_GAP_DUP_FRAMES: u64 = 180
+const VAAPI_DEVICE: str = "/dev/dri/renderD128"
+
+struct LogEntry {
+    seq: u64
+    mono_ns: u64
+    text: str
+}
+
+/// Bounded in-memory ring of every `stderr` line stamped with monotonic time,
+/// optionally mirrored to `<profile>/latest.log` for unlogged play sessions.
+struct LogRing {
+    anchor_mono_ns: u64
+    anchor_wall_ns: i64
+    next_seq: u64
+    entries: Vec<LogEntry>
+    head: u64
+    session_log: Option<std.os.Fd>
+}
+
+fn LogRing.new() -> LogRing needs { std.sys.Clock } {
+    let none_fd: Option<std.os.Fd> = .None
+    LogRing {
+        anchor_mono_ns: std.sys.Clock.now()
+        anchor_wall_ns: std.sys.Clock.wall().ns
+        next_seq: 0
+        entries: []
+        head: 0
+        session_log: move none_fd
+    }
+}
+
+fn LogRing.attach_session_log(mut r: LogRing, path: str) needs { std.sys.Fs } {
+    let fd = match try std.sys.Fs.open(path, .Truncate) {
+        .Ok(f) => move f
+        .Err(_) => return
+    }
+    let header = std.bytes.Bytes.new()
+    let wall_str = std.time.format_rfc3339(std.time.Timestamp { ns: r.anchor_wall_ns })
+    header.push_str("# zelda session log\nwall_start_utc=$wall_str\nmono_start_ns=${r.anchor_mono_ns}\n\n")
+    for i in 0..r.entries.len() {
+        let idx = if r.entries.len() < LOG_RING_CAP { i } else { (r.head + i) % LOG_RING_CAP }
+        header.push_str(format_log_line(r.entries[idx], r.anchor_mono_ns, r.anchor_mono_ns))
+    }
+    std.sys.Fs.write_all(fd, header.view_of()) catch { std.sys.IoError { .. } => () }
+    let prev = std.mem.replace(mut r.session_log, .Some(move fd))
+    if move prev is .Some(old) { std.sys.Fs.close_quiet(move old) }
+}
+
+fn LogRing.close(move r: LogRing) needs { std.sys.Fs } {
+    let LogRing { session_log, .. } = move r
+    if move session_log is .Some(fd) {
+        std.sys.Fs.close_quiet(move fd)
+    }
+}
+
+fn LogRing.push(mut r: LogRing, mono_ns: u64, text: str) needs { std.sys.Fs } {
+    let entry = LogEntry { seq: r.next_seq, mono_ns, text: text.clone() }
+    if r.session_log is .Some(fd) {
+        let line = format_log_line(entry, r.anchor_mono_ns, r.anchor_mono_ns)
+        std.sys.Fs.write_all(fd, line) catch { std.sys.IoError { .. } => () }
+    }
+    r.next_seq += 1
+    if r.entries.len() < LOG_RING_CAP {
+        r.entries.push(move entry)
+    } else {
+        r.entries[r.head] = move entry
+        r.head = (r.head + 1) % LOG_RING_CAP
+    }
+}
+
+fn LogRing.recent(r: LogRing, max_count: u64) -> (Vec<LogEntry>, u64) {
+    let n = r.entries.len()
+    let take = std.num.min(n, max_count)
+    let out: Vec<LogEntry> = Vec.with_capacity(take)
+    let start = n - take
+    for i in start..n {
+        let idx = if n < LOG_RING_CAP { i } else { (r.head + i) % LOG_RING_CAP }
+        let e = r.entries[idx]
+        out.push(LogEntry { seq: e.seq, mono_ns: e.mono_ns, text: e.text.clone() })
+    }
+    (out, r.next_seq)
+}
+
+fn LogRing.since(r: LogRing, from_seq: u64) -> (Vec<LogEntry>, u64) {
+    let n = r.entries.len()
+    let out: Vec<LogEntry> = []
+    for i in 0..n {
+        let idx = if n < LOG_RING_CAP { i } else { (r.head + i) % LOG_RING_CAP }
+        let e = r.entries[idx]
+        if e.seq >= from_seq {
+            out.push(LogEntry { seq: e.seq, mono_ns: e.mono_ns, text: e.text.clone() })
+        }
+    }
+    (out, r.next_seq)
+}
+
+fn LogRing.wall_at(r: LogRing, mono_ns: u64) -> std.time.Timestamp {
+    let delta = mono_ns.to_i64() - r.anchor_mono_ns.to_i64()
+    std.time.Timestamp { ns: r.anchor_wall_ns + delta }
+}
+
+/// Transparent `std.sys.Stdio` wrapper that keeps stderr output identical while
+/// mirroring every `eprintln` line into `LogRing` with its monotonic timestamp.
+layer LogTap(ring: std.sync.Shared<std.sync.Mutex<LogRing>>): std.sys.Stdio needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
+    fn read_in(mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        std.sys.Stdio.read_in(mut into)?
+    }
+    fn write_out(bytes: [u8]) fails { std.sys.IoError } {
+        std.sys.Stdio.write_out(bytes)?
+    }
+    fn write_err_bytes(bytes: [u8]) fails { std.sys.IoError } {
+        std.sys.Stdio.write_err_bytes(bytes)?
+    }
+    fn eprintln(s: str) {
+        let now = std.sys.Clock.now()
+        std.sync.Shared.with_mutex(ring) { mut r => r.push(now, s) }
+        std.sys.Stdio.eprintln(s)
+    }
+    fn is_tty(fd: i32) -> bool {
+        std.sys.Stdio.is_tty(fd)
+    }
+    fn read_in_max(mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } {
+        std.sys.Stdio.read_in_max(mut into, max_bytes)?
+    }
+}
+
+struct CaptureNotice {
+    text: str
+    duration_ns: u64
+}
+
+/// Shared UI-visible state for in-menu capture actions.
+struct CaptureState {
+    /// Monotonic start time of the active video recording, or 0 when idle.
+    recording_started_ns: std.sync.Atomic<u64>
+    /// Latest toast message to display in the HUD / menu.
+    notice: std.sync.Mutex<Option<CaptureNotice>>
+}
+
+fn CaptureState.new() -> CaptureState {
+    let none: Option<CaptureNotice> = .None
+    CaptureState {
+        recording_started_ns: std.sync.Atomic.new(0)
+        notice: std.sync.Mutex.new(none)
+    }
+}
+
+fn CaptureState.close(move c: CaptureState) {
+    let CaptureState { notice, .. } = c
+    let _ = notice.into_inner()
+}
+
+fn CaptureState.notify(c: CaptureState, text: str, duration_ns: u64) {
+    c.notice.with { mut n => n = .Some(CaptureNotice { text: text.clone(), duration_ns }) }
+}
+
+fn CaptureState.take_notice(c: CaptureState) -> Option<(str, u64)> {
+    c.notice.with { mut n =>
+        match n.take() {
+            .Some(v) => .Some((v.text, v.duration_ns))
+            .None => .None
+        }
+    }
+}
+
+fn CaptureState.recording_elapsed(c: CaptureState, now: u64) -> Option<u64> {
+    let started = c.recording_started_ns.load(.Acquire)
+    if started == 0 { .None } else { .Some(now.saturating_sub(started)) }
+}
+
+/// Pacing decision for one captured game frame against a 60 FPS video clock.
+@derive(Copy, Eq, Show)
+enum FramePlan {
+    /// Frame arrived faster than the 60 FPS video grid (e.g. uncapped present).
+    Skip
+    /// Emit `dup_prev` copies of the previous frame, then the new frame.
+    Emit { dup_prev: u64, clamped: bool }
+}
+
+fn video_frame_plan(rec_start_ns: u64, frame_ns: u64, written: u64) -> FramePlan {
+    if written == 0 {
+        return .Emit { dup_prev: 0, clamped: false }
+    }
+    let elapsed = frame_ns.saturating_sub(rec_start_ns)
+    let target = (elapsed + VIDEO_SLOT_NS / 2) / VIDEO_SLOT_NS
+    if target < written {
+        return .Skip
+    }
+    let gap = target - written
+    if gap > MAX_GAP_DUP_FRAMES {
+        .Emit { dup_prev: MAX_GAP_DUP_FRAMES, clamped: true }
+    } else {
+        .Emit { dup_prev: gap, clamped: false }
+    }
+}
+
+/// Format a signed nanosecond delta as `+MM:SS.mmm` or `-MM:SS.mmm`.
+fn fmt_signed_offset(delta_ns: i64) -> str {
+    let neg = delta_ns < 0
+    let abs_ms = (if neg { 0 - delta_ns } else { delta_ns }).to_u64() / 1_000_000
+    let mins = abs_ms / 60_000
+    let secs = (abs_ms % 60_000) / 1_000
+    let ms = abs_ms % 1_000
+    let sign = if neg { "-" } else { "+" }
+    "$sign${pad2(mins)}:${pad2(secs)}.${pad3(ms)}"
+}
+
+fn fmt_session_secs(mono_ns: u64, epoch_ns: u64) -> str {
+    let ms = mono_ns.saturating_sub(epoch_ns) / 1_000_000
+    "${ms / 1_000}.${pad3(ms % 1_000)}s"
+}
+
+fn pad2(v: u64) -> str {
+    if v < 10 { "0$v" } else { "$v" }
+}
+
+fn pad3(v: u64) -> str {
+    if v < 10 { "00$v" } else if v < 100 { "0$v" } else { "$v" }
+}
+
+fn pad6(v: u64) -> str {
+    let s = "$v"
+    let out = ""
+    while out.len() + s.len() < 6 { out.push("0") }
+    out.push(s)
+    out
+}
+
+fn file_timestamp(ts: std.time.Timestamp) -> str needs { std.sys.Clock } {
+    let dt = std.time.local(ts) catch { std.sys.IoError { .. } => std.time.at_offset(ts, 0) }
+    std.time.format_civil(dt, "%Y%m%d-%H%M%S")
+}
+
+fn path_exists(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
+}
+
+fn unique_stem(dir: str, base: str, ext: str) -> str needs { std.sys.Fs } {
+    if !path_exists(std.path.join(dir, "$base.$ext")) {
+        return base.clone()
+    }
+    let n: u64 = 2
+    while n < 1000 {
+        let cand = "${base}_$n"
+        if !path_exists(std.path.join(dir, "$cand.$ext")) {
+            return cand
+        }
+        n += 1
+    }
+    base.clone()
+}
+
+fn format_log_line(entry: LogEntry, ref_ns: u64, epoch_ns: u64) -> str {
+    let delta = entry.mono_ns.to_i64() - ref_ns.to_i64()
+    "[${fmt_signed_offset(delta)} | s=${fmt_session_secs(entry.mono_ns, epoch_ns)} | mono=${entry.mono_ns}] ${entry.text}\n"
+}
+
+fn fsr_summary(h: Host) -> str {
+    let on = h.window.fsr_enabled()
+    let sharp = (h.window.sharpness() * 100.0 + 0.5).to_u64()
+    if on { "on sharpness=${sharp}%" } else { "off" }
+}
+
+/// Active hardware-encoded (AMD VA-API, software fallback) video recording.
+linear struct VideoSession {
+    child: std.sys.PipeChild
+    log_fd: Option<std.os.Fd>
+    log_buf: std.bytes.Bytes
+    stem: str
+    video_path: str
+    log_path: str
+    encoder: str
+    width: u32
+    height: u32
+    format: gpu.PixelFormat
+    start_ns: u64
+    last_frame_ns: u64
+    last_log_flush_ns: u64
+    start_frame_index: u64
+    last_frame_index: u64
+    video_frames: u64
+    game_frames: u64
+    log_seq: u64
+    last_pixels: Vec<u8>
+}
+
+priv fn spawn_video_encoder(
+    width: u32,
+    height: u32,
+    format: gpu.PixelFormat,
+    out_path: str
+) -> (std.sys.PipeChild, str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let pix = format.ffmpeg_name()
+    let size = "${width}x${height}"
+    let vaapi_ok = path_exists(VAAPI_DEVICE)
+        && width >= 96 && width <= 4096
+        && height >= 32 && height <= 4096
+    if vaapi_ok {
+        let cmd = std.sys.command("ffmpeg")
+        cmd.args = [
+            "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "rawvideo", "-pix_fmt", pix.clone(), "-s", size.clone(), "-r", "$VIDEO_FPS", "-i", "pipe:0",
+            "-vaapi_device", VAAPI_DEVICE,
+            "-vf", "format=$pix,hwupload,scale_vaapi=format=nv12:out_color_matrix=bt709",
+            "-c:v", "h264_vaapi", "-qp", "22", "-bf", "0",
+            "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
+            "-movflags", "+faststart", out_path.clone()
+        ]
+        if (try std.sys.spawn_stdin(cmd)) is .Ok(child) {
+            return (move child, "h264_vaapi")
+        }
+    }
+    let sw = std.sys.command("ffmpeg")
+    sw.args = [
+        "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "rawvideo", "-pix_fmt", pix, "-s", size, "-r", "$VIDEO_FPS", "-i", "pipe:0",
+        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "22", "-pix_fmt", "yuv420p",
+        "-movflags", "+faststart", out_path.clone()
+    ]
+    let child = std.sys.spawn_stdin(sw)?
+    (move child, "libx264")
+}
+
+priv fn VideoSession.flush_log(mut v: VideoSession, force: bool, now_ns: u64) needs { std.sys.Fs } {
+    if v.log_buf.is_empty() { return }
+    if !force && now_ns.saturating_sub(v.last_log_flush_ns) < 1_000_000_000 { return }
+    if v.log_fd is .Some(fd) {
+        std.sys.Fs.write_all(fd, v.log_buf.view_of()) catch { std.sys.IoError { .. } => () }
+    }
+    v.log_buf.clear()
+    v.last_log_flush_ns = now_ns
+}
+
+priv fn VideoSession.drain_logs(mut v: VideoSession, h: Host, now_ns: u64, force_flush: bool) needs { std.sys.Fs } {
+    let (entries, next_seq) = std.sync.Shared.with_mutex(h.log_ring) { r => r.since(v.log_seq) }
+    v.log_seq = next_seq
+    for e in entries {
+        v.log_buf.push_str(format_log_line(e, v.start_ns, h.epoch))
+    }
+    v.flush_log(force_flush, now_ns)
+}
+
+priv fn VideoSession.start(
+    h: Host,
+    dir: str,
+    width: u32,
+    height: u32,
+    format: gpu.PixelFormat,
+    present_ns: u64,
+    frame_index: u64
+) -> VideoSession needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    let (wall, preroll, next_seq) = std.sync.Shared.with_mutex(h.log_ring) { r =>
+        let (recent, seq) = r.recent(VIDEO_PREROLL_LINES)
+        (r.wall_at(present_ns), recent, seq)
+    }
+    let stem = unique_stem(dir, "${file_timestamp(wall)}_rec", "mp4")
+    let video_path = std.path.join(dir, "$stem.mp4")
+    let log_path = std.path.join(dir, "$stem.log")
+    let (child, encoder) = spawn_video_encoder(width, height, format, video_path)?
+    let log_fd: Option<std.os.Fd> = match try std.sys.Fs.open(log_path, .Truncate) {
+        .Ok(fd) => .Some(move fd)
+        .Err(_) => .None
+    }
+    let wall_str = std.time.format_rfc3339(wall)
+    let log_buf = std.bytes.Bytes.new()
+    log_buf.push_str("# zelda capture log\n")
+    log_buf.push_str("kind=video\n")
+    log_buf.push_str("file=$stem.mp4\n")
+    log_buf.push_str("wall_start_utc=$wall_str\n")
+    log_buf.push_str("mono_start_ns=$present_ns\n")
+    log_buf.push_str("session_start_ms=${present_ns.saturating_sub(h.epoch) / 1_000_000}\n")
+    log_buf.push_str("frame_start=$frame_index\n")
+    log_buf.push_str("resolution=${width}x${height}\n")
+    log_buf.push_str("fps=$VIDEO_FPS\n")
+    log_buf.push_str("format=${format.ffmpeg_name()}\n")
+    log_buf.push_str("encoder=$encoder\n")
+    log_buf.push_str("fsr=${fsr_summary(h)}\n")
+    log_buf.push_str("\n# pre-roll and timeline (+MM:SS.mmm matches video playhead)\n")
+    for e in preroll {
+        log_buf.push_str(format_log_line(e, present_ns, h.epoch))
+    }
+    std.sys.Stdio.eprintln(
+        "capture.video.start: wall=$wall_str mono_ns=$present_ns session_ms=${present_ns.saturating_sub(h.epoch) / 1_000_000} frame=$frame_index size=${width}x${height} encoder=$encoder path=$video_path"
+    )
+    let v = VideoSession {
+        child: move child,
+        log_fd: move log_fd,
+        log_buf: move log_buf,
+        stem,
+        video_path,
+        log_path,
+        encoder,
+        width,
+        height,
+        format,
+        start_ns: present_ns,
+        last_frame_ns: present_ns,
+        last_log_flush_ns: present_ns,
+        start_frame_index: frame_index,
+        last_frame_index: frame_index,
+        video_frames: 0,
+        game_frames: 0,
+        log_seq: next_seq,
+        last_pixels: []
+    }
+    v.flush_log(true, present_ns)
+    move v
+}
+
+priv fn VideoSession.push_frame(
+    mut v: VideoSession,
+    h: Host,
+    move pixels: Vec<u8>,
+    present_ns: u64,
+    frame_index: u64
+) -> (bool, Vec<u8>) needs { std.sys.Fs, std.sys.Process } {
+    let gap_ns = if v.game_frames > 0 { present_ns.saturating_sub(v.last_frame_ns) } else { 0u64 }
+    let plan = video_frame_plan(v.start_ns, present_ns, v.video_frames)
+    v.game_frames += 1
+    v.last_frame_ns = present_ns
+    v.last_frame_index = frame_index
+
+    if gap_ns > HITCH_GAP_NS {
+        let delta = present_ns.to_i64() - v.start_ns.to_i64()
+        let gap_ms = gap_ns / 1_000_000
+        let gap_tenth = (gap_ns % 1_000_000) / 100_000
+        v.log_buf.push_str(
+            "[${fmt_signed_offset(delta)} | vframe=${v.video_frames} | gframe=$frame_index | s=${fmt_session_secs(present_ns, h.epoch)} | mono=$present_ns] hitch gap_ms=${gap_ms}.${gap_tenth}\n"
+        )
+    }
+
+    let recycle = move pixels
+    match plan {
+        .Skip => ()
+        .Emit { dup_prev, clamped } => {
+            if clamped {
+                let delta = present_ns.to_i64() - v.start_ns.to_i64()
+                v.log_buf.push_str(
+                    "[${fmt_signed_offset(delta)} | vframe=${v.video_frames} | gframe=$frame_index] pause_clamped dup=$dup_prev\n"
+                )
+            }
+            if dup_prev > 0 && !v.last_pixels.is_empty() {
+                for _ in 0..dup_prev {
+                    if (try v.child.write_all(v.last_pixels.view_of())) is .Err(_) {
+                        return (false, move recycle)
+                    }
+                    v.video_frames += 1
+                }
+            }
+            if (try v.child.write_all(recycle.view_of())) is .Err(_) {
+                return (false, move recycle)
+            }
+            v.video_frames += 1
+            if v.video_frames == 1 || v.video_frames % VIDEO_FPS == 0 {
+                let delta = present_ns.to_i64() - v.start_ns.to_i64()
+                v.log_buf.push_str(
+                    "[${fmt_signed_offset(delta)} | vframe=${v.video_frames} | gframe=$frame_index | s=${fmt_session_secs(present_ns, h.epoch)} | mono=$present_ns] sync\n"
+                )
+            }
+            // Zero-copy swap: retain the just-written frame for potential gap
+            // duplication and recycle the previous frame's buffer to the pool.
+            recycle = std.mem.replace(mut v.last_pixels, move recycle)
+        }
+    }
+    v.drain_logs(h, present_ns, false)
+    (true, move recycle)
+}
+
+priv fn VideoSession.finish(
+    move v: VideoSession,
+    h: Host,
+    dropped: u64,
+    reason: str
+) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let end_ns = std.sys.Clock.now()
+    v.drain_logs(h, end_ns, false)
+    let VideoSession {
+        child, log_fd, log_buf, stem, video_path, log_path, encoder,
+        start_ns, last_frame_ns, last_frame_index, video_frames, game_frames, ..
+    } = move v
+    let closed = try child.close()
+    let (ok, err_detail) = match closed {
+        .Ok(out) => {
+            if out.status == (std.sys.Exit.Code { code: 0u8 }) {
+                (true, "")
+            } else {
+                let msg = out.stderr.trim()
+                (false, if msg.is_empty() { "ffmpeg failed" } else { msg })
+            }
+        }
+        .Err(e) => (false, "$e")
+    }
+    let dur_ms = last_frame_ns.saturating_sub(start_ns) / 1_000_000
+    let wall_end = std.sync.Shared.with_mutex(h.log_ring) { r => std.time.format_rfc3339(r.wall_at(end_ns)) }
+    log_buf.push_str("\n# summary\n")
+    log_buf.push_str("wall_end_utc=$wall_end\n")
+    log_buf.push_str("mono_end_ns=$end_ns\n")
+    log_buf.push_str("duration_ms=$dur_ms\n")
+    log_buf.push_str("video_frames=$video_frames\n")
+    log_buf.push_str("game_frames=$game_frames\n")
+    log_buf.push_str("dropped_capture_frames=$dropped\n")
+    log_buf.push_str("encoder=$encoder\n")
+    log_buf.push_str("reason=$reason\n")
+    log_buf.push_str("status=${if ok { "ok" } else { "error" }}\n")
+    if !err_detail.is_empty() {
+        log_buf.push_str("encoder_error=$err_detail\n")
+    }
+    if move log_fd is .Some(fd) {
+        std.sys.Fs.write_all(fd, log_buf.view_of()) catch {
+            std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("capture.video.log_error: $log_path: $kind")
+        }
+        std.sys.Fs.close_quiet(move fd)
+    }
+    std.sys.Stdio.eprintln(
+        "capture.video.stop: wall=$wall_end mono_ns=$end_ns frame=$last_frame_index duration_ms=$dur_ms vframes=$video_frames gframes=$game_frames dropped=$dropped encoder=$encoder ok=$ok path=$video_path log=$log_path"
+    )
+    if ok {
+        let secs = dur_ms / 1_000
+        let tenths = (dur_ms % 1_000) / 100
+        h.capture.notify("Saved $stem.mp4 (${secs}.${tenths}s)", CAPTURE_NOTICE_NS)
+    } else {
+        h.capture.notify("Video failed: $err_detail", CAPTURE_NOTICE_NS * 2)
+    }
+}
+
+priv fn save_screenshot(
+    h: Host,
+    dir: str,
+    width: u32,
+    height: u32,
+    format: gpu.PixelFormat,
+    pixels: [u8],
+    present_ns: u64,
+    frame_index: u64
+) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    if (try std.sys.Fs.make_dir_all(dir)) is .Err(e) {
+        h.capture.notify("Screenshot failed: $e", CAPTURE_NOTICE_NS * 2)
+        return
+    }
+    let (wall, recent) = std.sync.Shared.with_mutex(h.log_ring) { r =>
+        let (entries, _) = r.recent(SHOT_CONTEXT_LINES)
+        (r.wall_at(present_ns), entries)
+    }
+    let stem = unique_stem(dir, "${file_timestamp(wall)}_shot_f${pad6(frame_index)}", "png")
+    let png_path = std.path.join(dir, "$stem.png")
+    let log_path = std.path.join(dir, "$stem.log")
+
+    let cmd = std.sys.command("ffmpeg")
+    cmd.args = [
+        "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "rawvideo", "-pix_fmt", format.ffmpeg_name(), "-s", "${width}x${height}", "-i", "pipe:0",
+        "-frames:v", "1", png_path.clone()
+    ]
+    let child = match try std.sys.spawn_stdin(cmd) {
+        .Ok(c) => move c
+        .Err(e) => {
+            h.capture.notify("Screenshot failed (ffmpeg): $e", CAPTURE_NOTICE_NS * 2)
+            return
+        }
+    }
+    let wrote = try child.write_all(pixels)
+    let closed = try child.close()
+    let ok = match (wrote, closed) {
+        (.Ok(_), .Ok(out)) => out.status == (std.sys.Exit.Code { code: 0u8 })
+        _ => false
+    }
+    if !ok {
+        h.capture.notify("Screenshot failed while encoding PNG", CAPTURE_NOTICE_NS * 2)
+        return
+    }
+    let wall_str = std.time.format_rfc3339(wall)
+    let session_ms = present_ns.saturating_sub(h.epoch) / 1_000_000
+    let log = std.bytes.Bytes.new()
+    log.push_str("# zelda capture log\n")
+    log.push_str("kind=screenshot\n")
+    log.push_str("file=$stem.png\n")
+    log.push_str("wall_utc=$wall_str\n")
+    log.push_str("mono_ns=$present_ns\n")
+    log.push_str("session_ms=$session_ms\n")
+    log.push_str("frame=$frame_index\n")
+    log.push_str("resolution=${width}x${height}\n")
+    log.push_str("format=${format.ffmpeg_name()}\n")
+    log.push_str("fsr=${fsr_summary(h)}\n")
+    log.push_str("\n# recent log lines relative to screenshot\n")
+    for e in recent {
+        log.push_str(format_log_line(e, present_ns, h.epoch))
+    }
+    std.sys.Fs.write(log_path, log.into_vec()) catch {
+        std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("capture.screenshot.log_error: $log_path: $kind")
+    }
+    std.sys.Stdio.eprintln(
+        "capture.screenshot: wall=$wall_str mono_ns=$present_ns session_ms=$session_ms frame=$frame_index size=${width}x${height} path=$png_path log=$log_path"
+    )
+    h.capture.notify("Saved $stem.png", CAPTURE_NOTICE_NS)
+}
+
+/// Start or stop in-menu video recording from the UI thread.
+fn Host.toggle_recording(h: Host) needs { std.sys.Clock } {
+    if h.window.is_recording() {
+        h.window.set_recording(false)
+        h.capture.recording_started_ns.store(0, .Release)
+        h.capture.notify("Finishing video...", CAPTURE_NOTICE_NS)
+    } else {
+        let now = std.sys.Clock.now()
+        h.capture.recording_started_ns.store(now, .Release)
+        h.window.set_recording(true)
+    }
+}
+
+/// Request a clean game screenshot from the UI thread.
+fn Host.take_screenshot(h: Host) {
+    h.window.request_screenshot()
+}
+
+/// Background worker that encodes screenshots and streams video frames to
+/// `ffmpeg` off the present and render threads.
+fn Host.run_capture(h: Host) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let dir = std.path.join(h.settings.profile, "captures")
+    let active: Vec<VideoSession> = Vec.new_linear()
+    loop {
+        let ev = match move h.window.recv_capture() {
+            .Ok(e) => move e
+            .Err(_) => break
+        }
+        match move ev {
+            .NoPicture => {
+                h.capture.notify("No game picture yet to screenshot", CAPTURE_NOTICE_NS)
+            }
+            .RecordingDrained { dropped } => {
+                if (try Vec.pop_linear(mut active)) is .Ok(v) {
+                    v.finish(h, dropped, "stopped")
+                }
+            }
+            .Frame { width, height, format, pixels, present_ns, frame_index, is_screenshot } => {
+                if is_screenshot {
+                    save_screenshot(h, dir, width, height, format, pixels.view_of(), present_ns, frame_index)
+                    h.window.return_capture_buffer(move pixels)
+                    continue
+                }
+                if (try Vec.pop_linear(mut active)) is .Ok(v) {
+                    if v.width != width || v.height != height || v.format != format {
+                        v.finish(h, 0, "resolution-changed")
+                    } else {
+                        Vec.push_linear(mut active, move v)
+                    }
+                }
+                if active.is_empty() {
+                    match try VideoSession.start(h, dir, width, height, format, present_ns, frame_index) {
+                        .Ok(v) => Vec.push_linear(mut active, move v)
+                        .Err(e) => {
+                            h.window.set_recording(false)
+                            h.capture.recording_started_ns.store(0, .Release)
+                            h.capture.notify("Recording failed (ffmpeg): $e", CAPTURE_NOTICE_NS * 2)
+                            h.window.finish_video_frame(move pixels)
+                            continue
+                        }
+                    }
+                }
+                let recycle = move pixels
+                if (try Vec.pop_linear(mut active)) is .Ok(v) {
+                    let (ok, prev) = v.push_frame(h, move recycle, present_ns, frame_index)
+                    recycle = move prev
+                    if ok {
+                        Vec.push_linear(mut active, move v)
+                    } else {
+                        v.finish(h, 0, "encoder-pipe-closed")
+                        h.window.set_recording(false)
+                        h.capture.recording_started_ns.store(0, .Release)
+                    }
+                }
+                h.window.finish_video_frame(move recycle)
+            }
+        }
+    }
+    active.drain_with { move v => v.finish(h, 0, "shutdown") }
+    h.capture.recording_started_ns.store(0, .Release)
+}
