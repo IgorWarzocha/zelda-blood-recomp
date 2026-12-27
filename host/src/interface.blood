@@ -119,7 +119,7 @@ fn Host.tend(h: Host, mut s: Screen, mut i: Interface) needs {
         movie_pictures: h.movies.with { mut m => m.delivered }
     }
     let times = h.window.take_times()
-    i.journal.note(times, now)
+    i.journal.note(h, times, now)
     i.session.count(times, facts)
     if i.session.draw(s.size(), facts) is .Some(drawn) {
         i.version += 1

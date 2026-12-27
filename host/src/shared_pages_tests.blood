@@ -2,6 +2,33 @@ namespace host
 
 // Exercise both aliases of a real sealed memfd, including the same SEEK_DATA
 // query the renderer uses to discover pages for sparse binding.
+test "export coverage separates partial chunks, protected pages and empty exports" {
+    provide { platform.OsMemRaw, platform.OsMem.Live, os_asm.OsAsmRaw, memory.GuestIo.Live } {
+        let map = memory.HostMap.new()
+        defer map.close()
+        let base = memory.LOW_SEARCH_FROM
+        let n = memory.EXPORT_BYTES
+        let page = memory.PAGE_SIZE
+        assert((try map.reserve(base, n + page, true)).is_ok())
+        let .Some(file) = move map.file_at(base) else { assert(false); return }
+        defer file.release()
+        assert((try map.commit(base, page)).is_ok())
+        assert((try map.protect(base, page, .None)).is_ok())
+        file.export_chunk(0)
+        file.export_chunk(1)
+        let first = map.export_coverage()
+        assert(first.committed == page && first.exported == n + page)
+        assert(first.exported_live == page && first.exported_empty == page)
+        file.unexport_chunk(0)
+        let second = map.export_coverage()
+        assert(second.committed == page && second.exported_live == 0)
+        assert(second.exported == page && second.exported_empty == page)
+        assert((try map.commit(base + n, page)).is_ok())
+        let final = map.export_coverage()
+        assert(final.committed == 2 * page && final.exported_live == page && final.exported_empty == 0)
+    }
+}
+
 test "decommit punches CPU pages but keeps exported pages across a chunk boundary" {
     provide { platform.OsMemRaw, platform.OsMem.Live, os_asm.OsAsmRaw, memory.GuestIo.Live, vulkan_sys.Udmabuf } {
         let map = memory.HostMap.new()

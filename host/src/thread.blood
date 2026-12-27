@@ -41,6 +41,7 @@ fn Host.run(h: Host, main: Start, move card: Card, mut screen: Screen, mut i: In
     vulkan_sys.VulkanMemory, vulkan_sys.VulkanRaw
 } {
     h.launch(main)
+    i.journal.gpu_stats = card.gpu.stats_enabled
     let instance = card.instance
     let cards: Vec<Card> = [card]
     let desk = std.sync.Mutex.new(cards)
