@@ -317,6 +317,9 @@ pub fn HostMap.decommit(mut hm: HostMap, addr: u64, len: u64) -> () needs { plat
         .Err(_) => fail HostFail.new(addr, len)
     }
     hm.maps[idx].state.set(start, count, ST_RESERVED)
+    if hm.maps[idx].shared is .Some(sb) {
+        sb.reclaim(hm.maps[idx].state)
+    }
 }
 
 /// Changes protection on `[addr, addr + len)`.
@@ -342,6 +345,9 @@ priv fn HostMap.reprotect_internal(
         hm.fast_regions.remove_region(addr, addr + len)
     }
     let offset = addr - hm.maps[idx].addr
+    if state == ST_RW && hm.maps[idx].shared is .Some(sb) {
+        sb.reclaim(hm.maps[idx].state)
+    }
     match try platform.OsMem.protect_range(hm.maps[idx].mapping, offset, len, os_prot) {
         .Ok(_) => {}
         .Err(_) => fail HostFail.new(addr, len)
@@ -408,6 +414,14 @@ pub fn BackingFile.release(move f: BackingFile) {
 pub fn BackingFile.export_chunk(f: BackingFile, index: u64) {
     std.sync.Shared.with_mutex(f.table) { mut table =>
         table.exports[index] = true
+    }
+}
+
+/// The last Vulkan import has been freed after all sparse unbinds completed.
+pub fn BackingFile.unexport_chunk(f: BackingFile, index: u64) {
+    std.sync.Shared.with_mutex(f.table) { mut table =>
+        table.exports[index] = false
+        if !table.released.contains(index) { table.released.push(index) }
     }
 }
 

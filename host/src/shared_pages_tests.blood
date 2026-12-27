@@ -28,6 +28,20 @@ test "decommit punches CPU pages but keeps exported pages across a chunk boundar
         assert((try map.read_guest(left, mut byte)).is_ok() && byte[0] == 0)
         byte[0] = 255
         assert((try map.read_guest(left + page, mut byte)).is_ok() && byte[0] == 0)
+        // Reuse before GPU retirement must preserve the new owner's bytes.
+        assert((try map.write(left + page, [99u8])).is_ok())
+        renderer.unexport_chunk(1)
+        assert((try map.decommit(left, page)).is_ok())
+        assert((try map.read_guest(left + page, mut byte)).is_ok() && byte[0] == 99)
+        renderer.export_chunk(1)
+        assert((try map.decommit(left + page, page)).is_ok())
+        renderer.unexport_chunk(1)
+        renderer.export_chunk(1)
+        assert((try map.commit(left, page)).is_ok())
+        assert(vulkan_sys.Udmabuf.next_data(file.descriptor, 0) == boundary)
+        renderer.unexport_chunk(1)
+        assert((try map.decommit(left, page)).is_ok())
+        assert(vulkan_sys.Udmabuf.next_data(file.descriptor, 0) == std.u64.MAX)
     }
 }
 

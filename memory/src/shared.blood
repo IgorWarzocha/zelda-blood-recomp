@@ -98,6 +98,7 @@ priv struct SharedPinTable {
     next_pin: u64
     pins: Vec<PinRecord>
     exports: Vec<bool>
+    released: Vec<u64>
 }
 
 /// Shared `memfd` backing with a permanently RW canonical mapping.
@@ -141,6 +142,7 @@ pub fn SharedBacking.new(len: u64) -> SharedBacking needs { platform.OsMem } fai
         next_pin: 1
         pins: []
         exports
+        released: []
     })
     SharedBacking { fd, canonical, len, table }
 }
@@ -171,6 +173,24 @@ pub fn SharedBacking.pinned_overlap(sb: SharedBacking, offset: u64, len: u64) ->
             }
         }
         false
+    }
+}
+
+/// A freed DMA-BUF may have materialised holes as well as pages since
+/// decommitted. Only the address-space owner knows which are still reserved.
+fn SharedBacking.reclaim(sb: SharedBacking, state: PageStates) needs { platform.OsMem } {
+    std.sync.Shared.with_mutex(sb.table) { mut table =>
+        for index in table.released {
+            if table.exports[index] { continue }
+            let first = index * EXPORT_BYTES / PAGE_SIZE
+            let end = std.num.min((index + 1) * EXPORT_BYTES, sb.len) / PAGE_SIZE
+            while first < end {
+                let .Some((lo, hi)) = state.next_run_of(first, end, ST_RESERVED) else { break }
+                let _ = try platform.OsMem.advise(sb.canonical, lo * PAGE_SIZE, (hi - lo) * PAGE_SIZE, .Remove)
+                first = hi
+            }
+        }
+        table.released.clear()
     }
 }
 

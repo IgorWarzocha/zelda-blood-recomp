@@ -368,6 +368,7 @@ fn World.submit(
     }
     let value = if w.gates.shut.is_some() { w.card.gpu.seal()? } else { w.card.gpu.submit([], .None)? }
     w.card.gpu.collect()?
+    w.card.space.collect_imports(mut w.card.gpu)?
     if w.card.recorder.shader_stats_enabled {
         if w.card.recorder.shader_take_results(w.card.gpu) is .Some((spans, dropped)) {
             w.report_shader_stats(spans, dropped)
@@ -409,6 +410,7 @@ fn World.submit(
             w.idle_stats.frames += 1
             if w.idle_stats.frames % 60 == 0 {
                 let wall_ns = now - w.idle_stats.window_start_ns
+                w.card.textures.report_memory()
                 std.sys.Stdio.eprintln(
                     "render_idle frames=60 wall_ns=$wall_ns idle_wait_ns=${w.idle_stats.idle_wait_ns} gate_shut_ns=${w.idle_stats.gate_shut_ns} first_submit_ns=${w.idle_stats.first_submit_ns} submits=${w.idle_stats.submits} sealed_hands=${w.idle_stats.sealed_hands} draws=${w.idle_stats.draws} dispatches=${w.idle_stats.dispatches}"
                 )
