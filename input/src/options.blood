@@ -63,14 +63,16 @@ fn number(values: Map<str, str>, name: str, usual: f64, least: f64, most: f64) -
     std.f64.clamp(if std.f64.is_finite(value) { value } else { usual }, least, most).to_f32()
 }
 
-/// Remap table for the 10 button glyphs `[A, B, X, Y, L, R, ZL, ZR, Plus, Minus]`.
+/// Remap table for the 10 button glyphs `[A, B, X, Y, L, R, ZL, ZR, Plus, Minus]`
+/// plus whether Xbox-style shoulder/trigger/system glyphs (`LB, RB, LT, RT, Menu, View`)
+/// should replace the Nintendo outlines.
 /// Entry `i` holds the target glyph index `0..9` matching the physical button
 /// bound to Switch action `i` on the player's controller.
-pub fn glyph_remap(options: Options, connected_east_is_a: Option<bool>) -> [u8; 10] {
+pub fn glyph_remap(options: Options, connected_east_is_a: Option<bool>) -> ([u8; 10], bool) {
     let identity: [u8; 10] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
     let glyph_mode = to_ascii_lower(options.pad_glyphs)
     if glyph_mode == "nintendo" {
-        return identity
+        return (identity, false)
     }
     let layout_str = to_ascii_lower(options.pad_layout)
     let east_is_a = connected_east_is_a ?? !(layout_str == "xbox" || layout_str == "xbox_action" || layout_str == "xbox_prompts")
@@ -103,7 +105,7 @@ pub fn glyph_remap(options: Options, connected_east_is_a: Option<bool>) -> [u8; 
         }
         out[i] = mapped
     }
-    out
+    (out, xbox_labels)
 }
 
 test "xbox_action layout and glyph_remap match Jump-A Attack-X Roll-B Cancel-Y" {
@@ -115,24 +117,28 @@ test "xbox_action layout and glyph_remap match Jump-A Attack-X Roll-B Cancel-Y" 
     // Switch B (Cancel) -> North (Xbox Y = 3)
     // Switch X (Jump) -> South (Xbox A = 0)
     // Switch Y (Attack) -> West (Xbox X = 2)
-    let map = glyph_remap(opts, .Some(false))
+    let (map, xbox_style) = glyph_remap(opts, .Some(false))
     assert map == [1u8, 3, 0, 2, 4, 5, 6, 7, 8, 9]
+    assert xbox_style
 
-    // Nintendo positional layout on Xbox pad -> A<->B and X<->Y
+    // Nintendo positional layout on Xbox pad -> A<->B and X<->Y + Xbox shoulders/triggers
     let pos_vals: Map<str, str> = Map.new()
     pos_vals.insert("PAD_LAYOUT", "nintendo")
-    let pos_map = glyph_remap(Options.of(pos_vals), .Some(false))
+    let (pos_map, pos_xbox) = glyph_remap(Options.of(pos_vals), .Some(false))
     assert pos_map == [1u8, 0, 3, 2, 4, 5, 6, 7, 8, 9]
+    assert pos_xbox
 
-    // Switch Pro controller (east_is_a = true) with auto -> identity
-    let def_map = glyph_remap(Options.of(Map.new()), .Some(true))
+    // Switch Pro controller (east_is_a = true) with auto -> identity + Nintendo style
+    let (def_map, def_xbox) = glyph_remap(Options.of(Map.new()), .Some(true))
     assert def_map == [0u8, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    assert !def_xbox
 
     // Custom bind swapping L and ZL
     let cust: Map<str, str> = Map.new()
     cust.insert("PAD_LAYOUT", "xbox_action")
     cust.insert("BIND_L", "key:default, pad:zl")
     cust.insert("BIND_ZL", "key:default, pad:l")
-    let cust_map = glyph_remap(Options.of(cust), .Some(false))
+    let (cust_map, cust_xbox) = glyph_remap(Options.of(cust), .Some(false))
     assert cust_map == [1u8, 3, 0, 2, 6, 5, 4, 7, 8, 9]
+    assert cust_xbox
 }

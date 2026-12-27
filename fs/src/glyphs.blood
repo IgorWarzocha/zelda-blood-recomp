@@ -49,14 +49,15 @@ priv fn tag_of(slots: [u8; 10], count: u64) -> str {
 }
 
 /// Overlay remapped button prompt glyphs onto `rom` when `slots` differs from
-/// the Switch default `[0..9]`. Errors are logged and left non-fatal so startup
-/// falls back to stock prompts.
+/// the Switch default `[0..9]` or when Xbox shoulder/trigger/system glyphs are
+/// requested. Errors are logged and left non-fatal so startup falls back cleanly.
 pub fn apply_button_glyphs(
     mut rom: RomFs,
     profile_dir: str,
-    slots: [u8; 10]
+    slots: [u8; 10],
+    xbox_style: bool
 ) needs { std.sys.Fs, std.sys.Stdio } {
-    if is_identity(slots) { return }
+    if is_identity(slots) && !xbox_style { return }
     let cache_dir = std.path.join(std.path.join(profile_dir, "cache"), "glyphs")
     let made = try std.sys.Fs.make_dir_all(cache_dir)
     if made is .Err(e) {
@@ -64,9 +65,10 @@ pub fn apply_button_glyphs(
         return
     }
     let full_tag = tag_of(slots, 10)
-    let ext_name = "External_v2_${full_tag}.bfotf.zs"
+    let style_tag = if xbox_style { "x" } else { "n" }
+    let ext_name = "External_v4_${style_tag}_${full_tag}.bfotf.zs"
     let ext_path = std.path.join(cache_dir, ext_name)
-    if ensure_external_font(rom, cache_dir, ext_name, ext_path, slots) {
+    if ensure_external_font(rom, cache_dir, ext_name, ext_path, slots, xbox_style) {
         rom.override_file(EXTERNAL_FONT, ext_path) catch {
             e => std.sys.Stdio.eprintln("glyphs: could not overlay $EXTERNAL_FONT: ${e.message()}")
         }
@@ -106,10 +108,11 @@ priv fn ensure_external_font(
     cache_dir: str,
     name: str,
     path: str,
-    slots: [u8; 10]
+    slots: [u8; 10],
+    xbox_style: bool
 ) -> bool needs { std.sys.Fs, std.sys.Stdio } {
     if file_exists(path) { return true }
-    let res = try build_external_font(rom, slots)
+    let res = try build_external_font(rom, slots, xbox_style)
     match move res {
         .Ok(bytes) => {
             clean_stale_cache(cache_dir, "External_", name)
@@ -150,7 +153,7 @@ priv fn glyph_err_text(err: GlyphError) -> str {
     }
 }
 
-priv fn build_external_font(rom: RomFs, slots: [u8; 10]) -> Vec<u8> needs { std.sys.Fs } fails { GlyphError } {
+priv fn build_external_font(rom: RomFs, slots: [u8; 10], xbox_style: bool) -> Vec<u8> needs { std.sys.Fs } fails { GlyphError } {
     let pack_zs = rom.read_relative(ZSDIC_PACK) catch {
         e => fail GlyphError.Io { why: "read $ZSDIC_PACK: ${e.message()}" }
     }
@@ -168,7 +171,7 @@ priv fn build_external_font(rom: RomFs, slots: [u8; 10]) -> Vec<u8> needs { std.
         _ => fail GlyphError.BadFormat { why: "decompress $EXTERNAL_FONT" }
     }
     let (key, otf) = bfotf_decode(bfotf.view_of())?
-    let patched_otf = patch_otf_cmap(otf.view_of(), slots)?
+    let patched_otf = patch_otf_font(otf.view_of(), slots, xbox_style)?
     let reencoded = bfotf_encode(key, patched_otf.view_of())
     std.compress.zstd.compress_with_dict(reencoded.view_of(), dict)
 }
@@ -356,19 +359,250 @@ priv fn sfnt_checksum(data: [u8]) -> u32 {
     sum
 }
 
-priv fn patch_otf_cmap(otf: [u8], slots: [u8; 10]) -> Vec<u8> fails { GlyphError } {
+// Xbox Type 2 CharStrings matching External.bfotf's exact bumper, trigger, and
+// circle outlines & stroke weight (`LB`, `RB`, `LT`, `RT`, `Menu`, `View`).
+priv const XBOX_GLYPH_LB: [u8; 175] = [
+    0xf9, 0x64, 0xf7, 0x68, 0xf7, 0x40, 0x15, 0xf7, 0x8e, 0xb7, 0xfb, 0x66, 0xe4, 0x63, 0x07, 0xf7,
+    0x1d, 0xf6, 0x15, 0x8d, 0x85, 0x85, 0x8d, 0x84, 0x1b, 0x5b, 0x44, 0xb6, 0x06, 0x99, 0x96, 0x8e,
+    0x90, 0x93, 0x1f, 0x93, 0x8f, 0x8f, 0x95, 0x98, 0x1a, 0x9b, 0x84, 0x96, 0x7d, 0x90, 0x1e, 0x8f,
+    0xbc, 0x15, 0x91, 0x91, 0x8e, 0x92, 0x95, 0x1a, 0x9f, 0x7e, 0x95, 0x71, 0x1e, 0x62, 0x4e, 0xb8,
+    0x06, 0x96, 0x93, 0x8e, 0x90, 0x92, 0x1f, 0xbd, 0xfb, 0x14, 0x15, 0x83, 0x81, 0x81, 0x83, 0x7d,
+    0x87, 0x08, 0x87, 0x7e, 0x7b, 0x89, 0x79, 0x1b, 0x35, 0xf7, 0x8e, 0xdd, 0x06, 0xa1, 0x9b, 0x88,
+    0x87, 0x96, 0x1f, 0x98, 0x86, 0x94, 0x83, 0x91, 0x80, 0x08, 0x91, 0x81, 0x8e, 0x7f, 0x7f, 0x1a,
+    0x7b, 0x87, 0x7d, 0x82, 0x80, 0x1e, 0x88, 0x88, 0x86, 0x87, 0x84, 0x85, 0x08, 0xa3, 0x7d, 0x97,
+    0x77, 0x70, 0x1a, 0x7a, 0x87, 0x7c, 0x84, 0x81, 0x1e, 0xfb, 0xe2, 0xf7, 0xeb, 0x15, 0x73, 0x72,
+    0x77, 0x73, 0x86, 0x1f, 0x39, 0xfc, 0x22, 0x05, 0x72, 0x86, 0x9c, 0x77, 0xa4, 0x1b, 0xf8, 0xa3,
+    0x06, 0xa4, 0x9f, 0xa0, 0xa4, 0x1f, 0xf8, 0x20, 0x07, 0xa4, 0x77, 0x9f, 0x72, 0x1e, 0x0e
+]
+priv const XBOX_GLYPH_RB: [u8; 245] = [
+    0xf9, 0x64, 0xf7, 0xbe, 0xf7, 0xf1, 0x15, 0x94, 0x89, 0x92, 0x87, 0x8f, 0x1e, 0x88, 0x90, 0x85,
+    0x8e, 0x84, 0x8d, 0x08, 0x8d, 0x84, 0x83, 0x8c, 0x82, 0x1b, 0x72, 0x47, 0xa4, 0x06, 0xaa, 0x9a,
+    0x97, 0xa2, 0x1f, 0x50, 0x42, 0x15, 0x7f, 0x23, 0x5f, 0xf7, 0x8e, 0xd4, 0x06, 0xa0, 0x9c, 0x88,
+    0x85, 0x96, 0x1f, 0x97, 0x85, 0x94, 0x82, 0x92, 0x80, 0x08, 0x91, 0x7f, 0x8e, 0x7f, 0x7d, 0x1a,
+    0x72, 0x82, 0x78, 0x79, 0x7e, 0x1e, 0x87, 0x88, 0x86, 0x88, 0x86, 0x89, 0x86, 0x89, 0x86, 0x89,
+    0x85, 0x8a, 0xd8, 0x20, 0x18, 0x56, 0x06, 0xf7, 0x4e, 0xf6, 0x15, 0x8d, 0x85, 0x85, 0x8d, 0x84,
+    0x1b, 0x5b, 0x44, 0xb6, 0x06, 0x99, 0x96, 0x8e, 0x90, 0x93, 0x1f, 0x93, 0x8f, 0x8f, 0x95, 0x98,
+    0x1a, 0x9b, 0x84, 0x96, 0x7d, 0x90, 0x1e, 0x8f, 0xbc, 0x15, 0x91, 0x91, 0x8e, 0x92, 0x95, 0x1a,
+    0x9f, 0x7e, 0x95, 0x71, 0x1e, 0x62, 0x4e, 0xb8, 0x06, 0x96, 0x93, 0x8e, 0x90, 0x92, 0x1f, 0xbd,
+    0xfb, 0x14, 0x15, 0x83, 0x81, 0x81, 0x83, 0x7d, 0x87, 0x08, 0x87, 0x7e, 0x7b, 0x89, 0x79, 0x1b,
+    0x35, 0xf7, 0x8e, 0xdd, 0x06, 0xa1, 0x9b, 0x88, 0x87, 0x96, 0x1f, 0x98, 0x86, 0x94, 0x83, 0x91,
+    0x80, 0x08, 0x91, 0x81, 0x8e, 0x7f, 0x7f, 0x1a, 0x7b, 0x87, 0x7d, 0x82, 0x80, 0x1e, 0x88, 0x88,
+    0x86, 0x87, 0x84, 0x85, 0x08, 0xa3, 0x7d, 0x97, 0x77, 0x70, 0x1a, 0x7a, 0x87, 0x7c, 0x84, 0x81,
+    0x1e, 0xb5, 0xf7, 0xc0, 0x15, 0xa3, 0x86, 0x73, 0x9f, 0x72, 0x1b, 0xfc, 0x40, 0x06, 0x72, 0x77,
+    0x77, 0x72, 0x1f, 0xfc, 0x21, 0x07, 0x72, 0x9f, 0x77, 0xa4, 0x1e, 0xf8, 0xa3, 0x06, 0xa4, 0x9c,
+    0x9f, 0xa3, 0x86, 0x1f, 0x0e
+]
+priv const XBOX_GLYPH_LT: [u8; 81] = [
+    0xf9, 0x64, 0xf7, 0x64, 0xf7, 0x37, 0x15, 0xf7, 0x8e, 0xb7, 0xfb, 0x66, 0xe4, 0x63, 0x07, 0xa1,
+    0xf7, 0x8e, 0x15, 0xf7, 0x30, 0x61, 0x54, 0xfb, 0x64, 0x5e, 0xf7, 0x64, 0x53, 0x06, 0xf7, 0x7f,
+    0xf7, 0x6f, 0x15, 0x8b, 0x2b, 0x7c, 0x6f, 0xfb, 0x28, 0x1f, 0x71, 0xfb, 0x22, 0x38, 0x7a, 0x8b,
+    0x1b, 0x6d, 0x85, 0x72, 0x6c, 0x6b, 0x1a, 0xfb, 0xe9, 0x07, 0x6b, 0xa4, 0x72, 0xaa, 0x1e, 0xf8,
+    0x67, 0x06, 0xaa, 0xa5, 0xa4, 0xab, 0x1f, 0xf8, 0x54, 0x07, 0xaa, 0x72, 0xa1, 0x6c, 0x86, 0x1e,
+    0x0e
+]
+priv const XBOX_GLYPH_RT: [u8; 153] = [
+    0xf9, 0x64, 0xf7, 0xbb, 0xf7, 0xe8, 0x15, 0x94, 0x89, 0x92, 0x87, 0x8f, 0x1e, 0x88, 0x90, 0x85,
+    0x8e, 0x84, 0x8d, 0x08, 0x8d, 0x84, 0x83, 0x8c, 0x82, 0x1b, 0x72, 0x47, 0xa4, 0x06, 0xaa, 0x9a,
+    0x97, 0xa2, 0x1f, 0x50, 0x42, 0x15, 0x7f, 0x23, 0x5f, 0xf7, 0x8e, 0xd4, 0x06, 0xa0, 0x9c, 0x88,
+    0x85, 0x96, 0x1f, 0x97, 0x85, 0x94, 0x82, 0x92, 0x80, 0x08, 0x91, 0x7f, 0x8e, 0x7f, 0x7d, 0x1a,
+    0x72, 0x82, 0x78, 0x79, 0x7e, 0x1e, 0x87, 0x88, 0x86, 0x88, 0x86, 0x89, 0x86, 0x89, 0x86, 0x89,
+    0x85, 0x8a, 0xd8, 0x20, 0x18, 0x56, 0x06, 0xd2, 0xf7, 0x8e, 0x15, 0xf7, 0x30, 0x61, 0x54, 0xfb,
+    0x64, 0x5e, 0xf7, 0x64, 0x53, 0x06, 0xf7, 0x6a, 0xf7, 0x19, 0x15, 0x8b, 0x38, 0x9c, 0xa5, 0xfb,
+    0x22, 0x1f, 0xa7, 0xfb, 0x28, 0x2b, 0x9a, 0x8b, 0x1b, 0x6c, 0x90, 0x72, 0x75, 0x6c, 0x1a, 0xfc,
+    0x54, 0x07, 0x6b, 0xa5, 0x72, 0xaa, 0x1e, 0xf8, 0x67, 0x06, 0xaa, 0xa4, 0xa4, 0xab, 0x1f, 0xf7,
+    0xe9, 0x07, 0xab, 0x72, 0xaa, 0x6d, 0x91, 0x1e, 0x0e
+]
+priv const XBOX_GLYPH_MENU: [u8; 30] = [
+    0x5b, 0x0a, 0xfb, 0x84, 0x44, 0x15, 0xb5, 0xf7, 0x7c, 0x61, 0x07, 0xfb, 0x7c, 0xda, 0x15, 0xb5,
+    0xf7, 0x7c, 0x61, 0x07, 0xfb, 0x7c, 0xda, 0x15, 0xb5, 0xf7, 0x7c, 0x61, 0x07, 0x0e
+]
+priv const XBOX_GLYPH_VIEW: [u8; 37] = [
+    0x5b, 0x0a, 0xfb, 0x8a, 0x7c, 0x15, 0xf7, 0x2a, 0xf7, 0x2e, 0x5f, 0x69, 0x95, 0x35, 0x39, 0xad,
+    0x69, 0x07, 0x9d, 0x4d, 0x15, 0xf7, 0x2a, 0xf7, 0x32, 0xfb, 0x2a, 0x07, 0xfb, 0x10, 0xad, 0x15,
+    0xe5, 0xdd, 0x31, 0x06, 0x0e
+]
+
+priv fn cff_read_index(cff: [u8], off: u64) -> (u64, Vec<(u64, u64)>) fails { GlyphError } {
+    let count = u16_be(cff, off)?.to_u64()
+    if count == 0 { return (off + 2, []) }
+    if off + 3 > cff.len() { fail .BadFormat { why: "CFF INDEX truncated" } }
+    let off_size = cff[off + 2].to_u64()
+    if off_size == 0 || off_size > 4 { fail .BadFormat { why: "bad CFF INDEX offSize" } }
+    let offsets_end = off + 3 + (count + 1) * off_size
+    if offsets_end > cff.len() { fail .BadFormat { why: "CFF INDEX offsets truncated" } }
+    let base = offsets_end - 1
+    let offs = Vec.with_capacity<u64>(count + 1)
+    for i in 0..count + 1 {
+        let p = off + 3 + i * off_size
+        let v: u64 = 0
+        for k in 0..off_size { v = (v << 8) | cff[p + k].to_u64() }
+        offs.push(v)
+    }
+    let items = Vec.with_capacity<(u64, u64)>(count)
+    for i in 0..count {
+        let s = base + offs[i]
+        let e = base + offs[i + 1]
+        if e < s || e > cff.len() { fail .BadFormat { why: "CFF INDEX item out of bounds" } }
+        items.push((s, e))
+    }
+    (base + offs[count], items)
+}
+
+/// Replace `L, R, ZL, ZR, +, -` (gids `10, 11, 12, 13, 17, 18`) in the CFF
+/// `CharStrings` INDEX with Xbox `LB, RB, LT, RT, Menu, View` vector outlines
+/// and adjust the `Private` DICT offset in `TopDICT`.
+priv fn patch_cff_xbox_glyphs(cff: [u8]) -> Vec<u8> fails { GlyphError } {
+    if cff.len() < 4 { fail .BadFormat { why: "CFF too short" } }
+    let hdr_size = cff[2].to_u64()
+    let (after_names, _) = cff_read_index(cff, hdr_size)?
+    let (_, top_items) = cff_read_index(cff, after_names)?
+    if top_items.is_empty() { fail .BadFormat { why: "CFF missing TopDICT" } }
+    let (td_start, td_end) = top_items[0]
+
+    // Parse TopDICT to find CharStrings offset (op 17) and Private offset (op 18).
+    let cs_off_opt: Option<u64> = .None
+    let priv_off_opt: Option<(u64, u64)> = .None // (value, pos_of_1c_byte)
+    let operands: Vec<(i64, u64)> = []
+    let pos = td_start
+    while pos < td_end {
+        let b = cff[pos]
+        if b == 28 {
+            if pos + 3 > td_end { fail .BadFormat { why: "CFF TopDICT int16 truncated" } }
+            let raw = u16_be(cff, pos + 1)?.to_i16().to_i64()
+            operands.push((raw, pos))
+            pos += 3
+        } else if b == 29 {
+            if pos + 5 > td_end { fail .BadFormat { why: "CFF TopDICT int32 truncated" } }
+            let raw = u32_be(cff, pos + 1)?.to_i32().to_i64()
+            operands.push((raw, pos))
+            pos += 5
+        } else if b == 30 {
+            // BCD real: skip nibbles until 0xf
+            pos += 1
+            while pos < td_end {
+                let nib = cff[pos]
+                pos += 1
+                if (nib & 0xf0) == 0xf0 || (nib & 0x0f) == 0x0f { break }
+            }
+            operands.push((0, pos))
+        } else if b >= 32 && b <= 246 {
+            operands.push((b.to_i64() - 139, pos))
+            pos += 1
+        } else if b >= 247 && b <= 250 {
+            if pos + 2 > td_end { fail .BadFormat { why: "CFF TopDICT num truncated" } }
+            let v = (b.to_i64() - 247) * 256 + cff[pos + 1].to_i64() + 108
+            operands.push((v, pos))
+            pos += 2
+        } else if b >= 251 && b <= 254 {
+            if pos + 2 > td_end { fail .BadFormat { why: "CFF TopDICT num truncated" } }
+            let v = -(b.to_i64() - 251) * 256 - cff[pos + 1].to_i64() - 108
+            operands.push((v, pos))
+            pos += 2
+        } else if b == 12 {
+            pos += 2
+            operands.clear()
+        } else {
+            if b == 17 && !operands.is_empty() {
+                let (v, _) = operands[operands.len() - 1]
+                if v >= 0 { cs_off_opt = .Some(v.to_u64()) }
+            } else if b == 18 && operands.len() >= 2 {
+                let (v, at) = operands[operands.len() - 1]
+                if v >= 0 && cff[at] == 28 {
+                    priv_off_opt = .Some((v.to_u64(), at))
+                }
+            }
+            pos += 1
+            operands.clear()
+        }
+    }
+    let .Some(cs_off) = cs_off_opt else { fail .BadFormat { why: "CFF missing CharStrings offset" } }
+    let .Some((priv_off, priv_at)) = priv_off_opt else { fail .BadFormat { why: "CFF missing 16-bit Private offset" } }
+    let (cs_end, cs_items) = cff_read_index(cff, cs_off)?
+    if cs_items.len() < 19 || priv_off < cs_end {
+        fail .BadFormat { why: "CFF CharStrings layout unexpected" }
+    }
+
+    // Build replacement CharStrings payload and offsets.
+    let count = cs_items.len()
+    let data_buf = Vec.with_capacity<u8>((cs_end - cs_off) + 512)
+    let rel_offs = Vec.with_capacity<u64>(count + 1)
+    rel_offs.push(1)
+    for gid in 0..count {
+        match gid {
+            10 => { for b in XBOX_GLYPH_LB { data_buf.push(b) } }
+            11 => { for b in XBOX_GLYPH_RB { data_buf.push(b) } }
+            12 => { for b in XBOX_GLYPH_LT { data_buf.push(b) } }
+            13 => { for b in XBOX_GLYPH_RT { data_buf.push(b) } }
+            17 => { for b in XBOX_GLYPH_MENU { data_buf.push(b) } }
+            18 => { for b in XBOX_GLYPH_VIEW { data_buf.push(b) } }
+            _ => {
+                let (s, e) = cs_items[gid]
+                for p in s..e { data_buf.push(cff[p]) }
+            }
+        }
+        rel_offs.push(1 + data_buf.len())
+    }
+    let last_off = rel_offs[count]
+    if last_off > 0xFFFF { fail .BadFormat { why: "CFF CharStrings INDEX overflow" } }
+
+    let out = Vec.with_capacity<u8>(cff.len() + 512)
+    for i in 0..cs_off { out.push(cff[i]) }
+    push_u16_be(mut out, count.to_u16())
+    out.push(2u8) // offSize = 2
+    for o in rel_offs { push_u16_be(mut out, o.to_u16()) }
+    for b in data_buf { out.push(b) }
+    let new_cs_end = out.len()
+    for i in cs_end..cff.len() { out.push(cff[i]) }
+
+    let new_priv = priv_off.to_i64() + (new_cs_end.to_i64() - cs_end.to_i64())
+    if new_priv < 0 || new_priv > 32767 {
+        fail .BadFormat { why: "CFF Private offset out of int16 range" }
+    }
+    put_u16_be(mut out, priv_at + 1, new_priv.to_u16())
+    out
+}
+
+/// Minimal 84-byte OpenType `name` table (`External` / `Regular`, sharing UTF-16BE
+/// strings) that reclaims 440 bytes from copyright strings so Xbox CFF additions
+/// stay strictly below the original 14,568-byte BFOTF ResourceSizeTable size.
+priv fn minimal_name_table() -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(84)
+    // Header: format=0, count=4, stringOffset=54
+    push_u16_be(mut out, 0u16)
+    push_u16_be(mut out, 4u16)
+    push_u16_be(mut out, 54u16)
+    // 4 NameRecords (pid=3, eid=1, lid=0x0409): nid 1/4/6 -> "External"(0,16), nid 2 -> "Regular"(16,14)
+    let recs: [(u16, u16, u16); 4] = [(1, 16, 0), (2, 14, 16), (4, 16, 0), (6, 16, 0)]
+    for (nid, len, off) in recs {
+        push_u16_be(mut out, 3u16)
+        push_u16_be(mut out, 1u16)
+        push_u16_be(mut out, 0x0409u16)
+        push_u16_be(mut out, nid)
+        push_u16_be(mut out, len)
+        push_u16_be(mut out, off)
+    }
+    for b in std.bytes.of_str("External") { out.push(0u8); out.push(b) }
+    for b in std.bytes.of_str("Regular") { out.push(0u8); out.push(b) }
+    out
+}
+
+priv fn patch_otf_font(otf: [u8], slots: [u8; 10], xbox_style: bool) -> Vec<u8> fails { GlyphError } {
     if otf.len() < 12 { fail .BadFormat { why: "OTF header too short" } }
     let num_tables = u16_be(otf, 4)?.to_u64()
     if 12 + num_tables * 16 > otf.len() { fail .BadFormat { why: "OTF directory truncated" } }
 
     let cmap_rec: Option<(u64, u64, u64)> = .None
     let head_rec: Option<(u64, u64, u64)> = .None
+    let cff_rec: Option<(u64, u64, u64)> = .None
+    let name_rec: Option<(u64, u64, u64)> = .None
     for i in 0..num_tables {
         let rec = 12 + i * 16
         let off = u32_be(otf, rec + 8)?.to_u64()
         let len = u32_be(otf, rec + 12)?.to_u64()
         if tag_eq(otf, rec, "cmap") { cmap_rec = .Some((rec, off, len)) }
         if tag_eq(otf, rec, "head") { head_rec = .Some((rec, off, len)) }
+        if tag_eq(otf, rec, "CFF ") { cff_rec = .Some((rec, off, len)) }
+        if tag_eq(otf, rec, "name") { name_rec = .Some((rec, off, len)) }
     }
     let .Some((cmap_dir, cmap_off, cmap_len)) = cmap_rec else { fail .BadFormat { why: "OTF missing cmap" } }
     let .Some((head_dir, head_off, head_len)) = head_rec else { fail .BadFormat { why: "OTF missing head" } }
@@ -425,8 +659,8 @@ priv fn patch_otf_cmap(otf: [u8], slots: [u8; 10]) -> Vec<u8> fails { GlyphError
     let btn_count = (btn_max - btn_min + 1).to_u64()
 
     // Rebuild segments, splitting only `btn_min..=btn_max` (13 codepoints) into a
-    // glyphIdArray segment so the resulting cmap stays smaller than the original
-    // and fits in place without growing the BFOTF past ResourceSizeTable limits.
+    // glyphIdArray segment so the resulting cmap stays compact (126 B vs 242 B),
+    // reclaiming 116 B that offsets the Xbox CFF outline additions under RSTB.
     let seg_starts = Vec.new<u16>()
     let seg_ends = Vec.new<u16>()
     let seg_deltas = Vec.new<u16>()
@@ -515,31 +749,75 @@ priv fn patch_otf_cmap(otf: [u8], slots: [u8; 10]) -> Vec<u8> fails { GlyphError
     new_cmap.push(0); new_cmap.push(0); new_cmap.push(0); new_cmap.push(20)
     for i in 0..new_f4.len() { new_cmap.push(new_f4[i]) }
 
-    // Write in place whenever the new cmap fits inside the original table slot so
-    // the total OTF/BFOTF byte size never grows past the game's ResourceSizeTable.
-    let out = Vec.with_capacity<u8>(if new_cmap.len() <= cmap_len { otf.len() } else { otf.len() + new_cmap.len() + 8 })
-    for i in 0..otf.len() { out.push(otf[i]) }
-    let new_cmap_off: u64 = if new_cmap.len() <= cmap_len {
-        for i in 0..new_cmap.len() { out[cmap_off + i] = new_cmap[i] }
-        for i in new_cmap.len()..cmap_len { out[cmap_off + i] = 0 }
-        cmap_off
+    let new_cff_opt: Option<(u64, Vec<u8>)> = if xbox_style {
+        if cff_rec is .Some((cff_dir, cff_off, cff_len)) {
+            if cff_off + cff_len > otf.len() { fail .BadFormat { why: "OTF CFF bounds invalid" } }
+            .Some((cff_dir, patch_cff_xbox_glyphs(otf[cff_off..cff_off + cff_len])?))
+        } else {
+            .None
+        }
     } else {
-        while out.len() % 4 != 0 { out.push(0) }
-        let at = out.len()
-        for i in 0..new_cmap.len() { out.push(new_cmap[i]) }
-        while out.len() % 4 != 0 { out.push(0) }
-        at
+        .None
     }
 
-    put_u32_be(mut out, cmap_dir + 4, sfnt_checksum(new_cmap.view_of()))
-    put_u32_be(mut out, cmap_dir + 8, new_cmap_off.to_u32())
-    put_u32_be(mut out, cmap_dir + 12, new_cmap.len().to_u32())
+    let new_name_opt: Option<(u64, Vec<u8>)> = if xbox_style {
+        if name_rec is .Some((name_dir, _, name_len)) && name_len > 84 {
+            .Some((name_dir, minimal_name_table()))
+        } else {
+            .None
+        }
+    } else {
+        .None
+    }
 
-    put_u32_be(mut out, head_off + 8, 0u32)
-    let head_sum = sfnt_checksum(out.view_of()[head_off..head_off + head_len])
+    // Tightly repack all OTF tables in ascending original offset order (4-byte aligned)
+    // so reclaimed cmap/name space offsets Xbox CFF additions and stays inside RSTB.
+    let order = Vec.with_capacity<(u64, u64)>(num_tables) // (orig_off, dir_rec_off)
+    for i in 0..num_tables {
+        let rec = 12 + i * 16
+        let off = u32_be(otf, rec + 8)?.to_u64()
+        order.push((off, rec))
+    }
+    order.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
+
+    let dir_end = 12 + num_tables * 16
+    let out = Vec.with_capacity<u8>(otf.len() + 512)
+    for i in 0..dir_end { out.push(otf[i]) }
+    let new_head_off: u64 = 0
+    for (_, rec) in order {
+        while out.len() % 4 != 0 { out.push(0) }
+        let at = out.len()
+        if rec == cmap_dir {
+            for b in new_cmap { out.push(b) }
+            put_u32_be(mut out, rec + 4, sfnt_checksum(new_cmap.view_of()))
+            put_u32_be(mut out, rec + 8, at.to_u32())
+            put_u32_be(mut out, rec + 12, new_cmap.len().to_u32())
+        } else if new_cff_opt is .Some((cff_dir, new_cff)) && rec == cff_dir {
+            for b in new_cff { out.push(b) }
+            put_u32_be(mut out, rec + 4, sfnt_checksum(new_cff.view_of()))
+            put_u32_be(mut out, rec + 8, at.to_u32())
+            put_u32_be(mut out, rec + 12, new_cff.len().to_u32())
+        } else if new_name_opt is .Some((name_dir, new_name)) && rec == name_dir {
+            for b in new_name { out.push(b) }
+            put_u32_be(mut out, rec + 4, sfnt_checksum(new_name.view_of()))
+            put_u32_be(mut out, rec + 8, at.to_u32())
+            put_u32_be(mut out, rec + 12, new_name.len().to_u32())
+        } else {
+            let orig_off = u32_be(otf, rec + 8)?.to_u64()
+            let orig_len = u32_be(otf, rec + 12)?.to_u64()
+            if orig_off + orig_len > otf.len() { fail .BadFormat { why: "OTF table out of bounds" } }
+            for p in orig_off..orig_off + orig_len { out.push(otf[p]) }
+            put_u32_be(mut out, rec + 8, at.to_u32())
+            if rec == head_dir { new_head_off = at }
+        }
+    }
+    while out.len() % 4 != 0 { out.push(0) }
+
+    put_u32_be(mut out, new_head_off + 8, 0u32)
+    let head_sum = sfnt_checksum(out.view_of()[new_head_off..new_head_off + head_len])
     put_u32_be(mut out, head_dir + 4, head_sum)
     let total = sfnt_checksum(out.view_of())
-    put_u32_be(mut out, head_off + 8, 0xB1B0_AFBAu32.wrapping_sub(total))
+    put_u32_be(mut out, new_head_off + 8, 0xB1B0_AFBAu32.wrapping_sub(total))
     out
 }
 
@@ -800,7 +1078,7 @@ test "patch_otf_cmap remaps button codepoints and preserves valid OTF checksum" 
 
     // Xbox Action mapping: A->B(1), B->Y(3), X->A(0), Y->X(2), L<->ZL(6,4)
     let slots: [u8; 10] = [1, 3, 0, 2, 6, 5, 4, 7, 8, 9]
-    let patched = patch_otf_cmap(otf.view_of(), slots)?
+    let patched = patch_otf_font(otf.view_of(), slots, false)?
     assert sfnt_checksum(patched.view_of()) == 0xB1B0_AFBAu32
 
     // Read new cmap (2 subtables = 20-byte header) and verify glyph IDs for 0xE040..0xE046

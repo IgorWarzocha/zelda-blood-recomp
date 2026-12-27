@@ -54,8 +54,8 @@ fn play_on(
         fail .Fault { detail: "guest memory: the heap has no file" }
     }
     let east_is_a = input.Pads.peek_east_is_a(settings.controls)
-    let glyphs = input.glyph_remap(settings.controls, east_is_a)
-    let files = Files.open(settings, system.user, glyphs) catch {
+    let (glyphs, xbox_glyphs) = input.glyph_remap(settings.controls, east_is_a)
+    let files = Files.open(settings, system.user, glyphs, xbox_glyphs) catch {
         halt => { memory.release(); space.close(); fail halt }
     }
     let ready = open_card(mut screen, settings) catch {
