@@ -91,6 +91,9 @@ fn Host.mind(h: Host, mut s: Screen, mut i: Interface, instance: u64) needs {
 } {
     h.set_focus(s.is_front())
     let pads = input.Pads.new()
+    if !h.settings.no_input {
+        let _ = pads.scan(h.settings.controls)
+    }
     let before = std.sys.Clock.now()
     while !h.stopping.load(.Relaxed) {
         let next = sdl_sys.Sdl3.wait_event(if pads.any() { PAD_LOOK_MS } else { LOOK_MS })
