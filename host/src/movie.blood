@@ -158,17 +158,16 @@ struct Engine {
     /// Everything has come out.
     over: bool
     /// Pictures that are being decoded.
-    under_way: Vec<media_codecs.Picture>
+    under_way: std.VecDeque<media_codecs.Picture>
     last: Option<media_codecs.Picture>
 }
 
 fn Engine.new(id: u64, movie: media_codecs.Movie) -> Engine {
-    Engine { id, movie, epoch: 0, held: .None, ending: false, over: false, under_way: [], last: .None }
+    Engine { id, movie, epoch: 0, held: .None, ending: false, over: false, under_way: std.VecDeque.with_capacity(CARD_WINDOW), last: .None }
 }
 
 fn Engine.forget(mut e: Engine) needs { media_codecs.CodecsRaw } {
-    for p in e.under_way { p.close() }
-    e.under_way.clear()
+    while e.under_way.pop_front() is .Some(p) { p.close() }
     if e.last is .Some(p) { p.close() }
     e.last = .None
     e.held = .None
@@ -310,7 +309,7 @@ fn Host.step(h: Host, mut e: Engine) -> bool needs { media_codecs.CodecsRaw } fa
         return true
     }
     if !look.room { return false }
-    let first = e.under_way.remove(0) catch { NotFound { .. } => return false }
+    let .Some(first) = e.under_way.pop_front() else { return false }
     let picture = e.movie.fetch(first) catch { bad => fail Halt.Fault { detail: bad.detail } }
     if e.last is .Some(old) { old.close() }
     let end = e.over && e.under_way.is_empty()
@@ -326,7 +325,7 @@ fn Host.show(h: Host, id: u64, epoch: u64, shown: Shown, late: bool) needs { med
 /// Move pictures out of the decoder and packets into it. Says whether any did.
 fn Engine.feed(mut e: Engine) -> bool needs { media_codecs.CodecsRaw } fails { media_codecs.Error } {
     if e.movie.receive()? is .Some(p) {
-        e.under_way.push(p)
+        e.under_way.push_back(p)
         return true
     }
     if e.ending {

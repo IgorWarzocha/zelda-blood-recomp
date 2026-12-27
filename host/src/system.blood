@@ -112,7 +112,7 @@ struct System {
     next_token: u64
     focused: bool
     balance: (f32, f32)
-    notifications: Vec<u32>
+    notifications: std.VecDeque<u32>
     nfp_ready: bool
     nfp_events: Set<u64>
     fonts: [Option<Font>; 6]
@@ -144,7 +144,7 @@ fn System.open(profile: str) -> System needs { std.sys.Fs, std.sys.Random } fail
         next_token: 1,
         focused: true,
         balance: (1.0, 1.0),
-        notifications: [],
+        notifications: std.VecDeque.with_capacity(MOST_NOTIFICATIONS),
         nfp_ready: false,
         nfp_events: Set.new(),
         fonts: [no_font; 6],
@@ -186,7 +186,7 @@ fn random() -> u64 needs { std.sys.Random } fails { Halt } {
 pub fn Host.set_focus(h: Host, focused: bool) {
     h.system.with { mut s =>
         s.focused = focused || h.background.load(.Relaxed)
-        if s.notifications.len() < MOST_NOTIFICATIONS { s.notifications.push(FOCUS_CHANGED) }
+        if s.notifications.len() < MOST_NOTIFICATIONS { s.notifications.push_back(FOCUS_CHANGED) }
     }
     h.news()
 }
@@ -324,7 +324,7 @@ fn Host.system_call(h: Host, mut t: Thread, call: SystemCall) -> u64 needs {
 }
 
 fn Host.next_notification(h: Host) -> Option<u32> {
-    h.system.with { mut s => s.notifications.try_remove(0) }
+    h.system.with { mut s => s.notifications.pop_front() }
 }
 
 /// Make the game's event object at `address`, unset and shared with services.

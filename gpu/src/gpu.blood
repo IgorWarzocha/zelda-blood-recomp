@@ -127,7 +127,7 @@ pub struct Gpu {
     op_size: u64
     op_used: u64
     sealed: Vec<Body>
-    running: Vec<Body>
+    running: std.VecDeque<Body>
     arena: vulkan_sys.CallArena
     submit_scratch: SubmitScratch
     submit_batches: Vec<(u64, u64)>
@@ -206,7 +206,7 @@ priv fn Gpu.start(
         op_size: 0
         op_used: 0
         sealed: []
-        running: []
+        running: std.VecDeque.with_capacity(8)
         arena: a
         submit_scratch: SubmitScratch.new()
         submit_batches: Vec.with_capacity(4)
@@ -404,17 +404,17 @@ pub fn Gpu.hand_over(mut g: Gpu, waits: [Wait], ready: Option<u64>) needs { vulk
     let submitted = try g.timeline.submit_commands(mut g.arena, mut g.submit_scratch, g.queue, g.submit_batches, g.first, ready)
     g.first.clear()
     submitted?
-    g.running.append_move(std.mem.replace(mut g.sealed, []))
+    std.mem.replace(mut g.sealed, []).drain_with { move body => g.running.push_back(move body) }
 }
 
 /// Let go of whatever finished commands were using.
 pub fn Gpu.collect(mut g: Gpu) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } fails { Error } {
-    if g.running.len() == 0 {
+    if g.running.is_empty() {
         return
     }
     g.completed = g.timeline.completed(mut g.arena, g.device)?
-    while g.running.len() > 0 && g.running[0].value <= g.completed {
-        let .Some(body) = g.running.try_remove(0) else {
+    while g.running.front() is .Some(head) && head.value <= g.completed {
+        let .Some(body) = g.running.pop_front() else {
             return
         }
         g.idle.push(body.command)
@@ -451,10 +451,10 @@ pub fn Gpu.wait(mut g: Gpu, value: u64) needs { vulkan_sys.VulkanRaw, vulkan_sys
 /// Everything submitted must have finished. Commands never submitted are dropped.
 pub fn Gpu.close(move g: Gpu) needs { vulkan_sys.VulkanRaw, vma_sys.Vma } {
     let Gpu { device, owner, allocator, heap, timeline, pool, running: bodies, sealed, open, copies, operands, .. } = g
-    bodies.append_move(sealed)
-    bodies.push(open)
+    sealed.drain_with { move body => bodies.push_back(move body) }
+    bodies.push_back(move open)
     vulkan_sys.VulkanRaw.destroy_command_pool(device.raw, pool, 0)
-    bodies.drain_with { move body =>
+    while bodies.pop_front() is .Some(body) {
         for page in body.copies {
             page.destroy(device, allocator)
         }
@@ -471,4 +471,46 @@ pub fn Gpu.close(move g: Gpu) needs { vulkan_sys.VulkanRaw, vma_sys.Vma } {
         allocator.close()
         device.close()
     }
+}
+
+test "running body deque preserves FIFO order across bulk append, wraparound and growth" {
+    let running: std.VecDeque<Body> = std.VecDeque.with_capacity(8)
+    let sealed: Vec<Body> = []
+    let next_val: u64 = 1
+    let expected: u64 = 1
+
+    // Push batches, pop partial prefixes, and grow past initial capacity.
+    for round in 0..12u64 {
+        let batch = if round == 6 { 12u64 } else { 3u64 }
+        for _ in 0..batch {
+            let b = Body.none()
+            b.command = next_val * 10
+            b.value = next_val
+            sealed.push(move b)
+            next_val += 1
+        }
+        std.mem.replace(mut sealed, []).drain_with { move body => running.push_back(move body) }
+        assert(sealed.is_empty())
+
+        let completed = expected + 1
+        while running.front() is .Some(head) && head.value <= completed {
+            let .Some(body) = running.pop_front() else {
+                assert(false)
+                break
+            }
+            assert(body.value == expected)
+            assert(body.command == expected * 10)
+            expected += 1
+        }
+    }
+
+    // Drain remaining items in strict FIFO order.
+    while running.pop_front() is .Some(body) {
+        assert(body.value == expected)
+        assert(body.command == expected * 10)
+        expected += 1
+    }
+    assert(expected == next_val)
+    assert(running.is_empty())
+    assert(running.front().is_none())
 }

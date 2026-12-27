@@ -32,11 +32,40 @@ enum Step {
     Show { picture: nvn_api.Bound, crop: Option<[u32; 4]>, interval: u32, shown: nvn_api.Moment, done: nvn_api.Moment }
 }
 
+struct StepQueue {
+    inner: std.VecDeque<Step>
+}
+
+@inline(always)
+fn StepQueue.new() -> StepQueue {
+    StepQueue { inner: std.VecDeque.with_capacity(16) }
+}
+
+@inline(always)
+fn StepQueue.push(mut s: StepQueue, move step: Step) {
+    s.inner.push_back(move step)
+}
+
+@inline(always)
+fn StepQueue.is_empty(s: StepQueue) -> bool {
+    s.inner.is_empty()
+}
+
+@inline(always)
+fn StepQueue.front(s: StepQueue) -> Option<view Step> {
+    s.inner.front()
+}
+
+@inline(always)
+fn StepQueue.pop_front(mut s: StepQueue) -> Option<Step> {
+    s.inner.pop_front()
+}
+
 struct Queue {
     number: u32
     lane: Lane
     /// Oldest first.
-    steps: Vec<Step>
+    steps: StepQueue
     /// Lists of the step being run that are still to come, last first.
     lists: Vec<u64>
     /// Next command address in the list being run and in those that called it.
@@ -48,7 +77,7 @@ struct Queue {
 }
 
 fn Queue.new(number: u32) -> Queue {
-    Queue { number, lane: Lane.new(), steps: [], lists: [], calls: [], ahead: Vec.with_capacity(16), ran: (0, 0) }
+    Queue { number, lane: Lane.new(), steps: StepQueue.new(), lists: [], calls: [], ahead: Vec.with_capacity(16), ran: (0, 0) }
 }
 
 priv fn Queue.count(mut q: Queue, commands: u64, control: u64) {
@@ -135,22 +164,23 @@ fn Queue.run(
             w.card.flush_uploads()?
             return moved
         }
-        if q.steps[0] is .Hold { until } {
-            if !w.is_ahead_of(f, until) {
-                w.card.flush_uploads()?
-                return moved
+        if q.steps.front() is .Some(front) {
+            if front is .Hold { until } {
+                if !w.is_ahead_of(f, until) {
+                    w.card.flush_uploads()?
+                    return moved
+                }
+                w.wait_on_card()?
+            } else if front is .Show { .. } {
+                // The window's thread must not wait for what the card may never get.
+                w.check_gate()?
+                if w.gates.shut.is_some() {
+                    w.card.flush_uploads()?
+                    return moved
+                }
             }
-            w.wait_on_card()?
         }
-        if q.steps[0] is .Show { .. } {
-            // The window's thread must not wait for what the card may never get.
-            w.check_gate()?
-            if w.gates.shut.is_some() {
-                w.card.flush_uploads()?
-                return moved
-            }
-        }
-        let .Some(step) = q.steps.try_remove(0) else {
+        let .Some(step) = q.steps.pop_front() else {
             w.card.flush_uploads()?
             return moved
         }
@@ -537,4 +567,76 @@ priv fn Lane.perform(
         }
         _ => fail Fault { why: "unknown command", value: at }
     }
+}
+
+test "StepQueue preserves FIFO order across peek-gating, wraparound and growth" {
+    let q = StepQueue.new()
+    assert(q.is_empty())
+    assert(q.front().is_none())
+
+    // Interleave pushes and pops across wraparound, then grow beyond initial capacity (16).
+    let next_id: u64 = 1
+    let expected_id: u64 = 1
+    for round in 0..10u64 {
+        let count = if round == 5 { 24u64 } else { 5u64 }
+        for _ in 0..count {
+            if next_id % 3 == 0 {
+                q.push(.Hold { until: nvn_api.Moment.on(1, next_id) })
+            } else {
+                q.push(.Lists { lists: [next_id, next_id + 1000] })
+            }
+            next_id += 1
+        }
+
+        for _ in 0..3u64 {
+            // Verify front() inspection does not consume the oldest item.
+            if expected_id % 3 == 0 {
+                let .Some(.Hold { until }) = q.front() else {
+                    assert(false)
+                    break
+                }
+                assert(until.count() == expected_id)
+            } else {
+                let .Some(.Lists { .. }) = q.front() else {
+                    assert(false)
+                    break
+                }
+            }
+            let .Some(step) = q.pop_front() else {
+                assert(false)
+                break
+            }
+            match move step {
+                .Hold { until } => {
+                    assert(expected_id % 3 == 0)
+                    assert(until.count() == expected_id)
+                }
+                .Lists { lists } => {
+                    assert(expected_id % 3 != 0)
+                    assert(lists.len() == 2)
+                    assert(lists[0] == expected_id)
+                    assert(lists[1] == expected_id + 1000)
+                }
+                _ => assert(false)
+            }
+            expected_id += 1
+        }
+    }
+
+    while q.pop_front() is .Some(step) {
+        match move step {
+            .Hold { until } => {
+                assert(expected_id % 3 == 0)
+                assert(until.count() == expected_id)
+            }
+            .Lists { lists } => {
+                assert(expected_id % 3 != 0)
+                assert(lists[0] == expected_id)
+            }
+            _ => assert(false)
+        }
+        expected_id += 1
+    }
+    assert(expected_id == next_id)
+    assert(q.is_empty())
 }

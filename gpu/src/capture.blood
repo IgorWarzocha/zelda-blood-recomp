@@ -78,13 +78,13 @@ priv struct ReadbackSlot {
 struct CaptureRing {
     slots: Vec<ReadbackSlot>
     /// Slot indices currently in flight on the GPU, in submission order.
-    pending: Vec<u64>
+    pending: std.VecDeque<u64>
     /// Video frames skipped because all readback slots were still in flight.
     dropped: u64
 }
 
 fn CaptureRing.new() -> CaptureRing {
-    CaptureRing { slots: [], pending: [], dropped: 0 }
+    CaptureRing { slots: [], pending: std.VecDeque.with_capacity(MAX_CAPTURE_SLOTS), dropped: 0 }
 }
 
 fn CaptureRing.has_pending(r: CaptureRing) -> bool {
@@ -96,7 +96,7 @@ fn CaptureRing.all_busy(r: CaptureRing) -> bool {
 }
 
 fn CaptureRing.oldest_ready_at(r: CaptureRing) -> u64 {
-    if r.pending.is_empty() { 0 } else { r.slots[r.pending[0]].ready_at }
+    if r.pending.front() is .Some(idx) { r.slots[idx].ready_at } else { 0 }
 }
 
 fn CaptureRing.take_dropped(mut r: CaptureRing) -> u64 {
@@ -194,7 +194,7 @@ fn CaptureRing.record(
 
 fn CaptureRing.mark_submitted(mut r: CaptureRing, idx: u64, value: u64) {
     r.slots[idx].ready_at = value
-    r.pending.push(idx)
+    r.pending.push_back(idx)
 }
 
 /// Drain every readback slot whose GPU submission has completed. When
@@ -207,15 +207,15 @@ fn CaptureRing.drain(
 ) -> Vec<CapturedFrame> needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } fails { Error } {
     if r.pending.is_empty() { return [] }
     if wait_all {
-        let last_idx = r.pending[r.pending.len() - 1]
-        g.wait(r.slots[last_idx].ready_at)?
+        if r.pending.back() is .Some(last_idx) {
+            g.wait(r.slots[last_idx].ready_at)?
+        }
     }
     g.completed = g.timeline.completed(mut g.arena, g.device)?
     let out: Vec<CapturedFrame> = []
-    while !r.pending.is_empty() {
-        let idx = r.pending[0]
-        if r.slots[idx].ready_at > g.completed { break }
-        let _ = r.pending.try_remove(0)
+    while r.pending.front() is .Some(front) {
+        if r.slots[front].ready_at > g.completed { break }
+        let .Some(idx) = r.pending.pop_front() else { break }
         let bytes = r.slots[idx].width.to_u64() * r.slots[idx].height.to_u64() * 4u64
         let pixels = take_pixel_buf(mut pool, bytes)
         r.slots[idx].buffer.read(0, mut pixels)?
