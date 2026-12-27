@@ -931,10 +931,12 @@ pub fn Textures.target(
     gpu.Target { image: image.raw, view: raw, aspect: image.aspect }
 }
 
-/// Dropping a view does not end the lifetime of the bytes in its pool.
-/// Only an exact mirror can supply those bytes to a later view or fetch.
-priv fn owns_guest_bytes(hidden: bool, mirror: Mirror, unsaved: [bool]) -> bool {
-    if hidden || mirror != .Exact { return false }
+/// The game reopens ordinary tiled images from their pool contents. Its
+/// compressible render targets are scratch, not persistent raw texel data.
+priv const COMPRESSIBLE: u32 = 0x08
+
+priv fn owns_guest_bytes(hidden: bool, flags: u32, mirror: Mirror, unsaved: [bool]) -> bool {
+    if hidden || flags & COMPRESSIBLE != 0 || mirror != .Exact { return false }
     for dirty in unsaved {
         if dirty { return true }
     }
@@ -967,7 +969,7 @@ pub fn Textures.let_go(
         t.vacant.push(id)
     } else if t.all[id].hidden {
         t.idle.push(id)
-    } else if !owns_guest_bytes(false, t.all[id].mirror, t.all[id].unsaved) {
+    } else if !owns_guest_bytes(false, t.all[id].desc.flags, t.all[id].mirror, t.all[id].unsaved) {
         // The game may already have put something else there, so memory must
         // not be given what the image holds.
         t.drop_image(mut g, mut r, id)?
@@ -994,7 +996,7 @@ pub fn Textures.tidy(
         if t.all[id].users > 0 {
             continue
         }
-        if t.all[id].live && owns_guest_bytes(t.all[id].hidden, t.all[id].mirror, t.all[id].unsaved) {
+        if t.all[id].live && owns_guest_bytes(t.all[id].hidden, t.all[id].desc.flags, t.all[id].mirror, t.all[id].unsaved) {
             continue
         }
         if t.all[id].live && t.all[id].hidden && t.all[id].used + PATIENCE > g.upcoming() {
@@ -1014,14 +1016,15 @@ pub fn Textures.tidy(
 
 test "a guest texture's last unsaved level outlives the view, not a replacement write" {
     let levels = [true, false, true]
-    assert(owns_guest_bytes(false, .Exact, levels))
+    assert(owns_guest_bytes(false, 0x200, .Exact, levels))
     levels[0] = false
-    assert(owns_guest_bytes(false, .Exact, levels))
-    assert(!owns_guest_bytes(true, .Exact, levels))
-    assert(!owns_guest_bytes(false, .Apart, levels))
-    assert(!owns_guest_bytes(false, .Decoded, levels))
+    assert(owns_guest_bytes(false, 0x200, .Exact, levels))
+    assert(!owns_guest_bytes(false, COMPRESSIBLE, .Exact, levels))
+    assert(!owns_guest_bytes(true, 0, .Exact, levels))
+    assert(!owns_guest_bytes(false, 0, .Apart, levels))
+    assert(!owns_guest_bytes(false, 0, .Decoded, levels))
     levels[2] = false
-    assert(!owns_guest_bytes(false, .Exact, levels))
+    assert(!owns_guest_bytes(false, 0x200, .Exact, levels))
 }
 
 /// Whether the image has something that is nowhere else and that nothing has
