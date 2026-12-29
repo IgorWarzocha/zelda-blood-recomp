@@ -46,7 +46,8 @@ struct Texture {
     layer_size: u64
     alignment: u32
     layers: u32
-    _gap: u64
+    /// Original name for the manager's slot lifetime, preserved only across moves.
+    owner: u64
     tile_h: u32
     tile_d: u32
     address: u64

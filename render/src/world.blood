@@ -279,7 +279,7 @@ priv fn World.note_capture_frame(mut w: World) needs { std.sys.Clock, std.sys.St
 
     let has_resource = d_astc_a != 0 || d_astc_s != 0 || d_tcopy_b != 0
         || d_tex_new != 0 || d_tex_ev != 0 || d_tex_up != 0 || d_tex_pull != 0
-        || d_tex_prom != 0 || d_tex_save != 0
+        || d_tex_prom != 0 || d_tex_save != 0 || d_tex_rel != 0
         || d_pool_add != 0 || d_pool_rem != 0 || d_pool_red != 0
         || d_chunk_in != 0 || d_chunk_out != 0
         || d_sh_prep != 0 || d_sh_var != 0 || d_pipe != 0
@@ -358,7 +358,7 @@ fn World.is_ahead_of(w: World, f: nvn_api.Front, m: nvn_api.Moment) -> bool {
 /// What follows sees everything that was done before, on any queue.
 fn World.wait_on_card(mut w: World) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
     w.card.flush_uploads()?
-    w.card.just_dropped.clear()
+    w.card.just_dropped = .None
     w.card.recorder.barrier(mut w.card.gpu, ALL_BARRIERS)?
     w.card.verdicts.clear()
     w.card.mesh_sizes.clear()
@@ -415,7 +415,7 @@ fn World.report(
     let to = w.card.space.span(mut w.card.gpu, address, REPORT_BYTES)?
     if w.card.upload_overlaps_place(to.place, to.bytes) {
         w.card.flush_uploads()?
-    w.card.just_dropped.clear()
+        w.card.just_dropped = .None
     }
     if head.op == .ReportSamples {
         w.card.recorder.report_samples(mut w.card.gpu, to)?
@@ -473,7 +473,7 @@ fn World.show(
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, fsr_sys.FsrRaw, std.sys.Stdio } fails { gpu.Error } {
     w.lin_r8_checked = false
     w.card.flush_uploads()?
-    w.card.just_dropped.clear()
+    w.card.just_dropped = .None
     w.passed[shown.line().to_u64()] = shown.count()
     w.card.written.clear()
     if w.scene.take() is .Some(s) {
@@ -576,7 +576,7 @@ fn World.submit(
 ) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, vulkan_sys.Udmabuf, std.sys.Clock, std.sys.Stdio } fails { gpu.Error } {
     let sub_t0: u64 = if w.probe.active { std.sys.Clock.now() } else { 0 }
     w.card.flush_uploads()?
-    w.card.just_dropped.clear()
+    w.card.just_dropped = .None
     w.card.textures.tidy(mut w.card.gpu, mut w.card.recorder)?
     w.card.space.catch_up(mut w.card.gpu)?
     w.card.textures.set_bound_wait(w.card.space.memory.bound_wait())

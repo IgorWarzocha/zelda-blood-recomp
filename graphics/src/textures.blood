@@ -201,10 +201,11 @@ priv fn Textures.settle_in(mut t: Textures, id: u64) {
 
 /// Check whether live texture `old_id` can be relocated in place to
 /// `(new_place, new_bytes)` without recreating its `VkImage` or re-decoding.
-/// Returns `old_place` so the caller can prove exact guest-byte equality before
-/// calling `commit_relocate`.
+/// The guest has published equal bytes. Reject any image still reading them
+/// or whose contents have an independent writer.
 pub fn Textures.relocation_source(
     t: Textures,
+    completed: u64,
     old_id: u64,
     desc: guest_layout.TexDesc,
     new_place: u64,
@@ -214,10 +215,11 @@ pub fn Textures.relocation_source(
         return .None
     }
     let x = t.all[old_id]
-    if !x.live || x.hidden || x.drawn || x.desc != desc {
+    if !x.live || x.hidden || x.drawn || !x.is_current() || x.desc != desc || x.mirror == .Apart || x.desc.is_linear() {
         return .None
     }
-    if !x.stale.is_empty() || !x.pulls.is_empty() || !x.shared.is_empty() {
+    // Only the manager's single remaining slot may follow this image.
+    if x.users != 1 || x.visible != 1 || !x.shared.is_empty() || x.used == 0 || x.used > completed {
         return .None
     }
     for w in x.written {
@@ -233,10 +235,12 @@ pub fn Textures.relocation_source(
     if (old_span.place & gpu.GUEST_PLACE) == 0 || old_span.bytes != new_bytes || old_span.bytes != x.layout.size {
         return .None
     }
-    if old_span.place == new_place {
+    if old_span.place < new_place + new_bytes && new_place < old_span.place + new_bytes {
         return .None
     }
-    if t.named.lookup(Name { place: new_place, desc }).is_some() {
+    // Relocation cannot establish aliases or inherit another target's writes.
+    if !t.around(new_place, new_bytes).is_empty()
+        || !t.decoder.unwritten(old_span.place, new_bytes) || !t.decoder.unwritten(new_place, new_bytes) {
         return .None
     }
     .Some(old_span.place)
@@ -267,15 +271,6 @@ pub fn Textures.commit_relocate(mut t: Textures, old_id: u64, move new_spans: Ve
     t.all[old_id].users += 1
     t.named.insert(Name { place: new_place, desc }, old_id)
     t.settle_in(old_id)
-    if !t.linear_r8.is_empty() {
-        let new_off = new_place & ~gpu.GUEST_PLACE
-        for i in 0..t.linear_r8.len() {
-            if t.linear_r8[i].id == old_id {
-                t.linear_r8[i].guest_offset = new_off
-                break
-            }
-        }
-    }
     t.stats.relocated += 1
 }
 
@@ -691,6 +686,9 @@ priv fn Textures.load(
             t.copier.add(mut g, mut r.ordering, memory, area, stale.runs, image, true)?
         }
     }
+    // Even a blank image decoded on async compute has a source read in
+    // flight. The next graphics submission waits on that decode via g.first.
+    t.all[id].used = g.upcoming()
     r.wrote_image(image.raw)
 }
 

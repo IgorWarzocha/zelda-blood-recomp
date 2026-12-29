@@ -136,6 +136,54 @@ priv fn geometry(d: guest_layout.TexDesc, l: guest_layout.Layout, level: u32, la
     }
 }
 
+// Only the known compactor publishes a pair of live allocations under its
+// lock. main+7bbe4c / +7bc680 copy, +777e20 accepts state 1, and +777f00
+// retires the old allocation after this callback. The saved x24 points to
+// the current list slot. Both allocations have a 16-byte header.
+const MOVE_INIT: u64 = 0x70_0077_856c
+const MOVE_CALLER: u64 = 0x70_0077_7ed0
+
+priv fn matches_move(pair: [u64; 2], state: u8, src: u64, dst: u64, bytes: u64) -> bool {
+    state & 3 == 1 && src >= 16 && dst >= 16 && src < CARD_BASE && dst < CARD_BASE
+        && pair[0] == src - 16 && pair[1] == dst - 16
+        && bytes > 0 && bytes <= std.num.max(src, dst) - std.num.min(src, dst)
+}
+
+priv fn texture_move(
+    f: Front,
+    c: cpu.Cpu,
+    address: u64,
+    bytes: u64,
+    data: u64
+) -> Option<TextureMove> needs { std.Unsafe } {
+    if !f.options.knows_manager || c.x[30] != MOVE_INIT || c.x[0] != c.x[22]
+        || data != address || guest.load<u64>(c.x[29] + 8) != MOVE_CALLER {
+        return .None
+    }
+    // Finalize cleared the kind, but not the old generation or its extent.
+    let old = guest.load<Texture>(c.x[0])
+    if old.kind != 0 || old.id == 0 || old.size != bytes { return .None }
+    let item = guest.load<u64>(guest.load<u64>(c.x[29] + 32))
+    if !matches_move(guest.load<[u64; 2]>(item), guest.load<u8>(item + 31), old.address, address, bytes) {
+        return .None
+    }
+    // The game re-registers x22 in slot w21 immediately after initialization.
+    // Check before returning to the guest, never against recycled worker bytes.
+    let .Ok((table, slot)) = try table_slot(c.x[24] + 384, c.x[21]) else { return .None }
+    let completed = f.graphics_done.load(.Acquire)
+    if !guest.equal(old.address, address, bytes) { return .None }
+    .Some(TextureMove { previous: old.id, table, slot, completed })
+}
+
+test "only a complete, still owned compaction pair can move a texture" {
+    let pair: [u64; 2] = [0x1000, 0x2000]
+    assert(matches_move(pair, 1, 0x1010, 0x2010, 0x800))
+    assert(!matches_move(pair, 3, 0x1010, 0x2010, 0x800))
+    assert(!matches_move(pair, 1, 0x2010, 0x1010, 0x800))
+    assert(!matches_move(pair, 1, 0x1010, 0x3010, 0x800))
+    assert(!matches_move(pair, 1, 0x1010, 0x2010, 0x1001))
+}
+
 fn make_texture(f: Front, mut c: cpu.Cpu) needs { std.Unsafe } fails { Stop } {
     let to = c.x[0]
     let b = guest.load<TextureBuilder>(c.x[1])
@@ -145,16 +193,20 @@ fn make_texture(f: Front, mut c: cpu.Cpu) needs { std.Unsafe } fails { Stop } {
     if b.offset % l.alignment != 0 {
         fail .Fault { why: "texture is not aligned", value: b.offset }
     }
+    let relocation = texture_move(f, c, address, l.size, b.data)
     let id = f.name()
+    let owner = if relocation.is_some() { guest.load<u64>(to + 80) } else { id }
     guest.store<Texture>(to, Texture {
         kind: TEXTURE, shape: b.shape, packaged: b.packaged
-        size: l.size, layer_size: l.layer_size, alignment: word(l.alignment), layers: l.layers, _gap: 0
+        size: l.size, layer_size: l.layer_size, alignment: word(l.alignment), layers: l.layers, owner
         tile_h: l.tile_h, tile_d: l.tile_d, address, pool: b.pool, offset: b.offset, id
     })
     if b.data != 0 {
         // The pool may hide its memory from the game and still be made of it.
         if pool_at(b.pool)?.address < CARD_BASE {
-            guest.copy(b.data, address, l.size)
+            // The compactor already wrote this allocation and passed the
+            // destination as its own data. Still publish the write to aliases.
+            if relocation.is_none() { guest.copy(b.data, address, l.size) }
             f.send(.Wrote { address, bytes: l.size })?
         } else {
             let bytes = Vec.filled(l.size, 0u8)
@@ -162,7 +214,7 @@ fn make_texture(f: Front, mut c: cpu.Cpu) needs { std.Unsafe } fails { Stop } {
             f.send(.Upload { address, bytes })?
         }
     }
-    f.send(.TextureMade { texture: id, desc: d, address, swizzle: b.shape.swizzle(), stencil: b.packaged[9] == 1 })?
+    f.send(.TextureMade { texture: id, relocation, desc: d, address, swizzle: b.shape.swizzle(), stencil: b.packaged[9] == 1 })?
     c.x[0] = 1
 }
 
@@ -173,7 +225,7 @@ fn drop_texture(f: Front, c: cpu.Cpu) needs { std.Unsafe } fails { Stop } {
     }
     let id = guest.load<u64>(at + 120)
     guest.store<u32>(at, 0)
-    f.release_managed(c, id)?
+    f.release_managed(c)?
     f.send(.TextureGone { texture: id })?
 }
 

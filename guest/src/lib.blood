@@ -59,22 +59,32 @@ pub fn copy(from: u64, to: u64, bytes: u64) needs { std.Unsafe } {
     }
 }
 
+// Array equality would spill both blocks and call slice_eq for every 32 bytes.
+@inline(always)
+priv fn same_block(x: [u64; 4], y: [u64; 4]) -> bool {
+    ((x[0] ^ y[0]) | (x[1] ^ y[1]) | (x[2] ^ y[2]) | (x[3] ^ y[3])) == 0
+}
+
+test "differences anywhere in a block cannot cancel" {
+    let a: [u64; 4] = [1, 2, 3, 4]
+    assert(same_block(a, a))
+    for i in 0..4 {
+        let b = a
+        b[i] = b[i] ^ (1u64 << 63)
+        assert(!same_block(a, b))
+    }
+    assert(!same_block(a, [0, 3, 3, 4]))
+}
+
 /// True when `bytes` at `a` and `b` are bit-for-bit identical.
 pub fn equal(a: u64, b: u64, bytes: u64) -> bool needs { std.Unsafe } {
     if a == b || bytes == 0 {
         return true
     }
-    // Fast rejection on head, middle, and tail before scanning the full range.
-    if bytes >= 8 {
-        if load<u64>(a) != load<u64>(b) { return false }
-        let mid = (bytes / 2) & ~7u64
-        if load<u64>(a + mid) != load<u64>(b + mid) { return false }
-        if load<u64>(a + bytes - 8) != load<u64>(b + bytes - 8) { return false }
-    }
     let whole = bytes / 32
     for i in 0..whole {
         let off = i * 32
-        if load<[u64; 4]>(a + off) != load<[u64; 4]>(b + off) {
+        if !same_block(load<[u64; 4]>(a + off), load<[u64; 4]>(b + off)) {
             return false
         }
     }

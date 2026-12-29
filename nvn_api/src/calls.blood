@@ -264,7 +264,7 @@ pub fn object_fast(f: Front, op: ObjectCall, mut c: cpu.Cpu, mut out: Pending) -
                         match move f.work.send(.TextureSlot { address, slot, texture, stored }) {
                             .Ok(_) => {
                                 if !stored {
-                                    f.note_managed(c, tex_id, address, slot)
+                                    f.note_managed(c, address, slot)
                                 }
                                 return .Return
                             }
@@ -281,7 +281,7 @@ pub fn object_fast(f: Front, op: ObjectCall, mut c: cpu.Cpu, mut out: Pending) -
             }
             let id = guest.load<u64>(at + 120)
             guest.store<u32>(at, 0)
-            if f.take_managed(c, id) is .Some((address, slot)) {
+            if f.take_managed(c) is .Some((address, slot)) {
                 match move f.work.send(.SlotFree { address, slot }) {
                     .Ok(_) => ()
                     .Err(_) => return out.set_stop(.Fault { why: "graphics have stopped", value: 0 })

@@ -369,12 +369,13 @@ priv fn World.change(
         }
         .PoolGone { pool } => w.card.drop_pool(pool)?
         .Placed { pieces } => w.card.place(pieces)?
-        .TextureMade { texture, desc, address, swizzle, stencil } => {
-            w.card.add_texture(texture, Known { id: UNBACKED, desc, swizzle, stencil, address, bytes: 0 }, w.base)?
+        .TextureMade { texture, relocation, desc, address, swizzle, stencil } => {
+            w.card.add_texture(texture, relocation, Known { id: UNBACKED, desc, swizzle, stencil, address, bytes: 0 })?
         }
         .TextureGone { texture } => w.card.drop_texture(texture)?
         .Wrote { address, bytes } => {
-            w.card.just_dropped.clear()
+            // The manager can publish the destination before initialization.
+            // Overwrites of the source still evict or stale the actual image.
             for (place, n) in w.card.space.places(address, bytes) {
                 if place & gpu.GUEST_PLACE != 0 {
                     w.card.evict_orphans(place, n, .None)?
@@ -412,6 +413,7 @@ fn watch(
         while !timeline.wait_for(mut a, device, next.value, SLOW_NS)? {
             std.sys.Stdio.eprintln("render: the card has been at it for five seconds")
         }
+        f.graphics_done.store(next.value, .Release)
         for m in next.moments {
             f.board.finish(m)
         }

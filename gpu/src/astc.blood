@@ -301,6 +301,15 @@ pub fn AstcDecoder.note_gpu_write(mut d: AstcDecoder, place: u64, bytes: u64, up
     d.gpu_writes.push((place, hi, upcoming))
 }
 
+/// Only the async path tracks graphics writes across submissions.
+pub fn AstcDecoder.unwritten(d: AstcDecoder, place: u64, bytes: u64) -> bool {
+    if !d.is_async() { return false }
+    for (lo, hi, _) in d.gpu_writes {
+        if place < hi && lo < place + bytes { return false }
+    }
+    true
+}
+
 pub fn AstcDecoder.clear_recorded(mut d: AstcDecoder, completed: u64) {
     d.recorded = 0
     d.sync_recorded = 0

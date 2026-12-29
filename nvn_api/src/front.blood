@@ -40,6 +40,16 @@ pub struct ShaderSource {
     pub code: Vec<u8>
 }
 
+/// A published move of the same texture, not another use of its object.
+@derive(Copy)
+pub struct TextureMove {
+    pub previous: u64
+    pub table: u64
+    pub slot: u32
+    /// Graphics timeline already complete while the manager held both allocations.
+    pub completed: u64
+}
+
 /// Something for the thread that owns the card, in the order it must see it.
 pub enum Work {
     PoolMade { pool: u64, address: u64, bytes: u64, backing: Backing }
@@ -47,7 +57,7 @@ pub enum Work {
     /// The game set an event itself.
     Signalled { address: u64 }
     Placed { pieces: Vec<Piece> }
-    TextureMade { texture: u64, desc: guest_layout.TexDesc, address: u64, swizzle: [u8; 4], stencil: bool }
+    TextureMade { texture: u64, relocation: Option<TextureMove>, desc: guest_layout.TexDesc, address: u64, swizzle: [u8; 4], stencil: bool }
     TextureGone { texture: u64 }
     /// The game wrote memory itself.
     Wrote { address: u64, bytes: u64 }
@@ -107,6 +117,8 @@ fn Used.clear(u: Used) {
 
 pub struct Front {
     pub board: Board
+    /// Published by the graphics timeline watcher before waking guest waiters.
+    pub graphics_done: std.sync.Atomic<u64>
     priv work: std.sync.Sink<Work>
     priv names: std.sync.Atomic<u64>
     priv next_place: std.sync.Atomic<u64>
@@ -135,6 +147,7 @@ pub fn Front.new(move work: std.sync.Sink<Work>, options: Options) -> Front {
     }
     Front {
         board: Board.new()
+        graphics_done: std.sync.Atomic.new(0)
         work
         names: std.sync.Atomic.new(1)
         next_place: std.sync.Atomic.new(CARD_BASE)
@@ -152,7 +165,7 @@ pub fn Front.new(move work: std.sync.Sink<Work>, options: Options) -> Front {
 
 /// Once the render thread has stopped.
 pub fn Front.close(move f: Front) {
-    let Front { board, work, names: _, next_place: _, queues: _, windows, managed, used: _, options: _, asking, drawn, drawn_lo: _, drawn_hi: _ } = f
+    let Front { board, work, graphics_done: _, names: _, next_place: _, queues: _, windows, managed, used: _, options: _, asking, drawn, drawn_lo: _, drawn_hi: _ } = f
     board.close()
     work.release()
     windows.into_inner()
