@@ -238,7 +238,7 @@ fn overlay_of(drawn: Option<player.Canvas>, version: u64) -> Option<gpu.OverlayP
 /// Compile the game's shaders before its first start, with something to look
 /// at. False if the player closed the window.
 fn prepare(mut s: Screen, g: gpu.Gpu, mut presenter: gpu.Presenter, instance: u64, settings: Settings) -> bool needs {
-    AllocatorStats,
+    std.os.Libc, AllocatorStats,
     player.FontRaw, sdl_sys.Sdl3, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, vma_sys.Vma,
     vulkan_sys.VulkanMemory, vulkan_sys.VulkanRaw
 } fails { Halt } {
@@ -308,7 +308,7 @@ fn warm(
     problem: std.sync.Mutex<str>,
     over: std.sync.Atomic<bool>
 ) needs {
-    std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, vulkan_sys.VulkanMemory, vulkan_sys.VulkanRaw
+    std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, vulkan_sys.VulkanMemory, vulkan_sys.VulkanRaw
 } {
     let why = ""
     render.warm(g, romfs, directory, progress) catch {

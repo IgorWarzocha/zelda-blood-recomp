@@ -123,7 +123,7 @@ fn play_on(
 /// The card with everything on it that the game needs, or nothing if the
 /// player closed the window meanwhile.
 fn open_card(mut screen: Screen, settings: Settings) -> Option<Card> needs {
-    AllocatorStats,
+    std.os.Libc, AllocatorStats,
     player.FontRaw, sdl_sys.Sdl3, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, vma_sys.Vma,
     vulkan_sys.VulkanMemory, vulkan_sys.VulkanRaw
 } fails { Halt } {

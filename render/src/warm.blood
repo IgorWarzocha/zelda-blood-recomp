@@ -71,7 +71,7 @@ pub fn warm(
     directory: str,
     progress: Progress
 ) needs {
-    vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks
+    std.os.Libc, vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks
 } fails { shader_prep.Error, std.sys.IoError } {
     let start = std.sys.Clock.now()
     std.sys.Fs.make_dir_all(directory)?

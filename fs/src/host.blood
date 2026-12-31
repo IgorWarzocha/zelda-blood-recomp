@@ -439,7 +439,7 @@ pub fn HostFs.unmount(mut fs: HostFs, name: str) needs { std.sys.Fs } fails { Ca
     }
 }
 
-priv fn raw_fd_sync(raw_fd: i32) needs { std.sys.Fs } fails { CallError } {
+priv fn raw_fd_sync(raw_fd: i32) needs { std.os.Libc, std.sys.Fs } fails { CallError } {
     let fd = std.os.from_raw(raw_fd)
     let ok = try {
         std.sys.Fs.sync(fd, .Stable)?
@@ -453,7 +453,7 @@ priv fn raw_fd_sync(raw_fd: i32) needs { std.sys.Fs } fails { CallError } {
     }
 }
 
-priv fn host_sync_open_writers(fs: HostFs) needs { std.sys.Fs } fails { CallError } {
+priv fn host_sync_open_writers(fs: HostFs) needs { std.os.Libc, std.sys.Fs } fails { CallError } {
     for i in 0..fs.files.len() {
         if fs.files[i] is .Some(open) && open.meta.mode.contains(OpenMode.write()) {
             raw_fd_sync(open.fd)?
@@ -462,14 +462,14 @@ priv fn host_sync_open_writers(fs: HostFs) needs { std.sys.Fs } fails { CallErro
 }
 
 /// Exit wait point. This never publishes dirty work as an implicit commit.
-pub fn HostFs.flush_save(fs: HostFs) needs { std.sys.Fs } fails { CallError } {
+pub fn HostFs.flush_save(fs: HostFs) needs { std.os.Libc, std.sys.Fs } fails { CallError } {
     host_sync_open_writers(fs)?
     if fs.save is .Some(tx) {
         tx.flush()
     }
 }
 
-pub fn HostFs.commit(mut fs: HostFs, name: str) needs { std.sys.Fs, std.sys.Clock } fails { CallError } {
+pub fn HostFs.commit(mut fs: HostFs, name: str) needs { std.os.Libc, std.sys.Fs, std.sys.Clock } fails { CallError } {
     let found_kind: Option<MountKind> = .None
     for i in 0..fs.mounts.len() {
         if fs.mounts[i].name.value == name {
@@ -712,7 +712,7 @@ priv fn open_how_for_mode(mode: OpenMode) -> std.sys.OpenHow {
     }
 }
 
-pub fn HostFs.open_file(mut fs: HostFs, path: str, mode: OpenMode) -> Handle needs { std.sys.Fs, std.sys.Clock } fails { CallError } {
+pub fn HostFs.open_file(mut fs: HostFs, path: str, mode: OpenMode) -> Handle needs { std.os.Libc, std.sys.Fs, std.sys.Clock } fails { CallError } {
     let (kind, host_path) = try { resolve_host_path(fs.mounts.view_of(), path)? } catch { c => fail .Guest(c) }
     let st = try { std.sys.Fs.stat(host_path)? } catch {
         std.sys.IoError { kind: .NotFound, .. } => fail .Guest(FsResult.path_not_found()),
@@ -754,7 +754,7 @@ pub fn HostFs.open_file(mut fs: HostFs, path: str, mode: OpenMode) -> Handle nee
     handle
 }
 
-pub fn HostFs.close_file(mut fs: HostFs, handle: Handle) needs { std.sys.Fs, std.sys.Clock } fails { CallError } {
+pub fn HostFs.close_file(mut fs: HostFs, handle: Handle) needs { std.os.Libc, std.sys.Fs, std.sys.Clock } fails { CallError } {
     let slot = host_file_slot(handle)?
     if slot >= fs.files.len() {
         fail .Guest(FsResult.invalid_argument())
@@ -805,7 +805,7 @@ pub fn HostFs.rename_file(mut fs: HostFs, from: str, to: str) needs { std.sys.Fs
     try { disk_rename_path(from_host, to_host)? } catch { e => fail map_io(e) }
 }
 
-priv fn raw_fd_size(raw_fd: i32) -> u64 needs { std.sys.Fs } fails { CallError } {
+priv fn raw_fd_size(raw_fd: i32) -> u64 needs { std.os.Libc, std.sys.Fs } fails { CallError } {
     let fd = std.os.from_raw(raw_fd)
     let res: Result<u64, CallError> = try { .Ok(std.sys.Fs.size(fd)?) } catch { std.sys.IoError { .. } => .Err(CallError.Host(.Storage)) }
     let _ = std.os.into_raw(move fd)
@@ -815,7 +815,7 @@ priv fn raw_fd_size(raw_fd: i32) -> u64 needs { std.sys.Fs } fails { CallError }
     }
 }
 
-priv fn raw_fd_write_all_at(raw_fd: i32, offset: u64, data: [u8]) needs { std.sys.Fs } fails { CallError } {
+priv fn raw_fd_write_all_at(raw_fd: i32, offset: u64, data: [u8]) needs { std.os.Libc, std.sys.Fs } fails { CallError } {
     let fd = std.os.from_raw(raw_fd)
     let ok = try {
         let _ = std.sys.Fs.write_at(fd, offset, data)?
@@ -829,7 +829,7 @@ priv fn raw_fd_write_all_at(raw_fd: i32, offset: u64, data: [u8]) needs { std.sy
     }
 }
 
-priv fn raw_fd_truncate(raw_fd: i32, len: u64) needs { std.sys.Fs } fails { CallError } {
+priv fn raw_fd_truncate(raw_fd: i32, len: u64) needs { std.os.Libc, std.sys.Fs } fails { CallError } {
     let fd = std.os.from_raw(raw_fd)
     let res: Result<(), CallError> = try {
         std.sys.Fs.truncate(fd, len)?
@@ -865,7 +865,7 @@ pub fn HostFs.write(
     offset: i64,
     data: [u8],
     option: WriteOption,
-) needs { std.sys.Fs, std.sys.Clock } fails { CallError } {
+) needs { std.os.Libc, std.sys.Fs, std.sys.Clock } fails { CallError } {
     if offset < 0 {
         fail .Guest(FsResult.invalid_argument())
     }
@@ -897,7 +897,7 @@ pub fn HostFs.write(
     }
 }
 
-pub fn HostFs.file_size(fs: HostFs, handle: Handle) -> i64 needs { std.sys.Fs } fails { CallError } {
+pub fn HostFs.file_size(fs: HostFs, handle: Handle) -> i64 needs { std.os.Libc, std.sys.Fs } fails { CallError } {
     let slot = host_file_slot(handle)?
     if slot >= fs.files.len() {
         fail .Guest(FsResult.invalid_argument())
@@ -910,7 +910,7 @@ pub fn HostFs.file_size(fs: HostFs, handle: Handle) -> i64 needs { std.sys.Fs } 
     len.to_i64()
 }
 
-pub fn HostFs.set_file_size(mut fs: HostFs, handle: Handle, size: i64) needs { std.sys.Fs, std.sys.Clock } fails { CallError } {
+pub fn HostFs.set_file_size(mut fs: HostFs, handle: Handle, size: i64) needs { std.os.Libc, std.sys.Fs, std.sys.Clock } fails { CallError } {
     if size < 0 {
         fail .Guest(FsResult.invalid_argument())
     }
@@ -930,7 +930,7 @@ pub fn HostFs.set_file_size(mut fs: HostFs, handle: Handle, size: i64) needs { s
     raw_fd_truncate(raw_fd, size.to_u64())?
 }
 
-pub fn HostFs.flush_file(fs: HostFs, handle: Handle) needs { std.sys.Fs } fails { CallError } {
+pub fn HostFs.flush_file(fs: HostFs, handle: Handle) needs { std.os.Libc, std.sys.Fs } fails { CallError } {
     let slot = host_file_slot(handle)?
     if slot >= fs.files.len() {
         fail .Guest(FsResult.invalid_argument())
@@ -1070,7 +1070,7 @@ pub fn HostFs.close_cache_list(mut fs: HostFs, handle: u64) fails { CallError } 
 }
 
 /// Close all open host file descriptors cleanly.
-pub fn HostFs.close_all(mut fs: HostFs) needs { std.sys.Fs } {
+pub fn HostFs.close_all(mut fs: HostFs) needs { std.os.Libc, std.sys.Fs } {
     for i in 0..fs.files.len() {
         let prev = try { fs.files.replace(i, .None)? } catch { NotFound => .None }
         if prev is .Some(open) {

@@ -51,7 +51,7 @@ fn no_decoder(key: u64) -> Halt {
 }
 
 fn Host.movie_call(h: Host, mut t: Thread, call: MovieCall) -> u64 needs {
-    lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs,
+    std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs,
     std.sys.Stdio, std.Unsafe
 } fails { Halt } {
     let x = t.lane.state.cpu.x
@@ -307,7 +307,7 @@ fn Host.submit(h: Host, number: u64, key: u64, data: u64, size: u64, time: i64, 
 
 /// Give the game a slot for the next picture, and a ticket to wait for it.
 fn Host.acquire(h: Host, mut t: Thread, index: u64, ticket: u64, key: u64) -> u64 needs {
-    lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs,
+    std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs,
     std.sys.Stdio, std.Unsafe
 } fails { Halt } {
     let news: Vec<kernel.EventId> = []
@@ -349,7 +349,7 @@ fn Host.acquire(h: Host, mut t: Thread, index: u64, ticket: u64, key: u64) -> u6
 
 /// The SDK event that stands for one of the game's objects.
 fn Host.game_event(h: Host, mut t: Thread, key: u64) -> GameEvent needs {
-    lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
+    std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
 } fails { Halt } {
     if h.movies.with({ mut m => m.events.lookup(key) }) is .Some(made) { return made }
     let placed = std.sync.Shared.with_mutex(h.space) { mut space => try space.kernel_alloc(0x100, 16) }

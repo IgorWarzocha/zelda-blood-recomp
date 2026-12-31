@@ -207,7 +207,7 @@ fn Network.ready(n: Network, polled: [Polled]) -> Option<Vec<u32>> {
 }
 
 fn Host.network_call(h: Host, mut t: Thread, call: NetworkCall) -> u64 needs {
-    lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
+    std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
 } fails { Halt } {
     let first = t.lane.state.cpu.x[0]
     let second = t.lane.state.cpu.x[1]
@@ -315,14 +315,14 @@ fn Host.network_call(h: Host, mut t: Thread, call: NetworkCall) -> u64 needs {
 
 /// Where this thread's error number is, which only the game's library knows.
 fn Host.error_address(h: Host, mut t: Thread) -> u64 needs {
-    lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
+    std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
 } fails { Halt } {
     h.call(mut t, h.sdk.error_address, [])?
 }
 
 /// Fail a call the way the C library does.
 fn Host.refuse(h: Host, mut t: Thread, why: u32) -> u64 needs {
-    lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
+    std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
 } fails { Halt } {
     let address = h.error_address(mut t)?
     h.store_u32(address, why)?
@@ -330,7 +330,7 @@ fn Host.refuse(h: Host, mut t: Thread, why: u32) -> u64 needs {
 }
 
 fn Host.take_event(h: Host, mut t: Thread, descriptor: u32, address: u64, moved: u64) -> u64 needs {
-    lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
+    std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
 } fails { Halt } {
     if !h.writable(address, 8) { return h.refuse(mut t, EFAULT)? }
     match h.move_event(mut t, descriptor, .None)? {
@@ -343,7 +343,7 @@ fn Host.take_event(h: Host, mut t: Thread, descriptor: u32, address: u64, moved:
 }
 
 fn Host.add_event(h: Host, mut t: Thread, descriptor: u32, value: u64, moved: u64) -> u64 needs {
-    lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
+    std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
 } fails { Halt } {
     match h.move_event(mut t, descriptor, .Some(value))? {
         .Ok(_) => moved
@@ -361,7 +361,7 @@ fn Host.move_event(h: Host, mut t: Thread, descriptor: u32, value: Option<u64>) 
 }
 
 fn Host.poll(h: Host, mut t: Thread, address: u64, count: u64, limit_ms: u32) -> u64 needs {
-    lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
+    std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
 } fails { Halt } {
     let started = h.network.with { mut n => n.started }
     if count > MOST_POLLED || (address == 0 && count != 0) || !started { return h.refuse(mut t, EINVAL)? }

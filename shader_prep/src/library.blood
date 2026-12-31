@@ -38,7 +38,7 @@ priv fn holds_shaders(path: str) -> bool {
 }
 
 /// `romfs` is the directory with the prepared image and its index.
-pub fn Library.open(romfs: str) -> Library needs { std.sys.Fs } fails { Error } {
+pub fn Library.open(romfs: str) -> Library needs { std.os.Libc, std.sys.Fs } fails { Error } {
     let rom = fs.RomFs.open_prepared(romfs) catch {
         e => fail Error { detail: e.message() }
     }

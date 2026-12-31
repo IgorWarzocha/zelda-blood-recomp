@@ -260,7 +260,7 @@ fn Host.new(
 }
 
 /// Every guest thread must have ended.
-fn Host.close(move h: Host) needs { media_codecs.CodecsRaw, platform.OsMem, std.sys.Fs, std.sys.Stdio } {
+fn Host.close(move h: Host) needs { std.os.Libc, media_codecs.CodecsRaw, platform.OsMem, std.sys.Fs, std.sys.Stdio } {
     let Host { kernel, space, memory, starts, openings, fibers, failure, sessions, system, network, files, front, work, window, pad, sound, opus, movies, display, waiting, log_ring, capture, .. } = move h
     memory.release()
     Vec.drain_with(kernel.into_inner()) { move k => k.close() }

@@ -491,7 +491,7 @@ priv fn open_image_fd(path: str, image_size: u64) -> i32 needs { std.sys.Fs } fa
     std.os.into_raw(move fd)
 }
 
-pub fn RomFs.load(options: LoadOptions) -> RomFs needs { std.sys.Fs } fails { LoadError } {
+pub fn RomFs.load(options: LoadOptions) -> RomFs needs { std.os.Libc, std.sys.Fs } fails { LoadError } {
     let index = parse_index(options.index.view_of(), options.expected)?
     let image_fd = open_image_fd(options.image, options.expected.image_size)?
     let res = try {
@@ -538,7 +538,7 @@ pub fn RomFs.load(options: LoadOptions) -> RomFs needs { std.sys.Fs } fails { Lo
 }
 
 /// Open `dir/index.json` and `dir/romfs.bin`.
-pub fn RomFs.open_prepared(dir: str) -> RomFs needs { std.sys.Fs } fails { LoadError } {
+pub fn RomFs.open_prepared(dir: str) -> RomFs needs { std.os.Libc, std.sys.Fs } fails { LoadError } {
     let listed = read_prepared_manifest(std.path.join(dir, "index.json"))?
     let image = std.path.join(dir, "romfs.bin")
     let file_count = listed.files.len()
@@ -626,7 +626,7 @@ priv fn read_fd_range(fd: std.os.Fd, offset: u64, size: u64) -> Vec<u8> needs { 
 }
 
 /// Read the raw bytes of an indexed RomFS file by mount-relative path.
-pub fn RomFs.read_relative(rom: RomFs, relative: str) -> Vec<u8> needs { std.sys.Fs } fails { LoadError } {
+pub fn RomFs.read_relative(rom: RomFs, relative: str) -> Vec<u8> needs { std.os.Libc, std.sys.Fs } fails { LoadError } {
     let .Some(loc) = rom_locate(rom, relative) else { fail .OverlayMissing }
     if loc.has_overlay {
         return try { std.sys.Fs.read(loc.overlay_path)? } catch { std.sys.IoError { .. } => fail .OverlayMissing }
@@ -751,7 +751,7 @@ priv fn rom_alloc_file(mut files: Vec<Option<OpenRom>>, mut free: Vec<u32>) -> u
     slot
 }
 
-pub fn RomFs.open(mut rom: RomFs, path: str, mode: OpenMode) -> Handle needs { std.sys.Fs } fails { CallError } {
+pub fn RomFs.open(mut rom: RomFs, path: str, mode: OpenMode) -> Handle needs { std.os.Libc, std.sys.Fs } fails { CallError } {
     if !mode.is_read_only() {
         fail .Guest(FsResult.unsupported_open())
     }
@@ -829,7 +829,7 @@ pub fn RomFs.size(rom: RomFs, handle: Handle) -> i64 fails { CallError } {
     guest_file_size(open.size)
 }
 
-pub fn RomFs.close(mut rom: RomFs, handle: Handle) needs { std.sys.Fs } fails { CallError } {
+pub fn RomFs.close(mut rom: RomFs, handle: Handle) needs { std.os.Libc, std.sys.Fs } fails { CallError } {
     let slot = rom_file_slot(handle)?
     if slot >= rom.files.len() {
         fail .Guest(FsResult.invalid())
@@ -1070,7 +1070,7 @@ pub fn RomFs.close_directory(mut rom: RomFs, handle: Handle) fails { CallError }
 }
 
 /// Close all open RomFS file descriptors and the image descriptor.
-pub fn RomFs.close_all(mut rom: RomFs) needs { std.sys.Fs } {
+pub fn RomFs.close_all(mut rom: RomFs) needs { std.os.Libc, std.sys.Fs } {
     for i in 0..rom.files.len() {
         let prev = try { rom.files.replace(i, .None)? } catch { NotFound => .None }
         if prev is .Some(open) && open.overlay_fd >= 0 {

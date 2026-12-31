@@ -56,7 +56,7 @@ pub fn apply_button_glyphs(
     profile_dir: str,
     slots: [u8; 10],
     xbox_style: bool
-) needs { std.sys.Fs, std.sys.Stdio } {
+) needs { std.os.Libc, std.sys.Fs, std.sys.Stdio } {
     if is_identity(slots) && !xbox_style { return }
     let cache_dir = std.path.join(std.path.join(profile_dir, "cache"), "glyphs")
     let made = try std.sys.Fs.make_dir_all(cache_dir)
@@ -110,7 +110,7 @@ priv fn ensure_external_font(
     path: str,
     slots: [u8; 10],
     xbox_style: bool
-) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+) -> bool needs { std.os.Libc, std.sys.Fs, std.sys.Stdio } {
     if file_exists(path) { return true }
     let res = try build_external_font(rom, slots, xbox_style)
     match move res {
@@ -136,7 +136,7 @@ priv fn ensure_common_bntx(
     name: str,
     path: str,
     slots: [u8; 10]
-) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+) -> bool needs { std.os.Libc, std.sys.Fs, std.sys.Stdio } {
     if file_exists(path) { return true }
     let res = try build_and_write_common_bntx(rom, cache_dir, name, path, slots)
     if res is .Err(err) {
@@ -153,7 +153,7 @@ priv fn glyph_err_text(err: GlyphError) -> str {
     }
 }
 
-priv fn build_external_font(rom: RomFs, slots: [u8; 10], xbox_style: bool) -> Vec<u8> needs { std.sys.Fs } fails { GlyphError } {
+priv fn build_external_font(rom: RomFs, slots: [u8; 10], xbox_style: bool) -> Vec<u8> needs { std.os.Libc, std.sys.Fs } fails { GlyphError } {
     let pack_zs = rom.read_relative(ZSDIC_PACK) catch {
         e => fail GlyphError.Io { why: "read $ZSDIC_PACK: ${e.message()}" }
     }
@@ -182,7 +182,7 @@ priv fn build_and_write_common_bntx(
     name: str,
     path: str,
     slots: [u8; 10]
-) needs { std.sys.Fs } fails { GlyphError } {
+) needs { std.os.Libc, std.sys.Fs } fails { GlyphError } {
     let raw_zs = rom.read_relative(COMMON_BNTX) catch {
         e => fail GlyphError.Io { why: "read $COMMON_BNTX: ${e.message()}" }
     }

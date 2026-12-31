@@ -65,7 +65,7 @@ fn Display.new() -> Display {
 }
 
 fn Host.graphics_call(h: Host, mut t: Thread, call: GraphicsCall) -> u64 needs {
-    lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
+    std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
 } fails { Halt } {
     let first = t.lane.state.cpu.x[0]
     let second = t.lane.state.cpu.x[1]
@@ -157,7 +157,7 @@ fn Host.name_part(h: Host, out: u64, of: Option<u64>, part: u64) -> u64 needs { 
 }
 
 fn Host.find_vsync(h: Host, mut t: Thread, address: u64, display: u64) -> u64 needs {
-    lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
+    std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
 } fails { Halt } {
     if address == 0 || !h.is_named(display, 0) { return NO_DISPLAY }
     if h.display.with({ mut d => d.vsync }) == .Some(address) { return 0 }
@@ -191,7 +191,7 @@ fn Host.refresh(h: Host) needs { lifted.LiftedRaw, std.sys.Clock, std.tasks.Task
 /// Carry out one of the game's graphics functions. Its answer is in the
 /// registers.
 fn Host.nvn_call(h: Host, mut t: Thread, call: nvn_api.Call) needs {
-    lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
+    std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
 } fails { Halt } {
     let status = nvn_api.call_fast(h.front, call, mut t.lane.state.cpu, mut t.nvn_pending)
     if status == .Return {
@@ -208,7 +208,7 @@ fn Host.nvn_call(h: Host, mut t: Thread, call: nvn_api.Call) needs {
 /// Kept out of `Host.call` and `Host.nvn_call` so the `.Return` path avoids
 /// the ~1 KiB stack frame needed to save `cpu.x` and `cpu.v` across callbacks.
 fn Host.nvn_slow(h: Host, mut t: Thread, call: nvn_api.Call, first: nvn_api.Status) needs {
-    lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
+    std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
 } fails { Halt } {
     let status = first
     let retries: u32 = 0

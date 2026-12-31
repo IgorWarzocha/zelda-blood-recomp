@@ -82,7 +82,7 @@ fn Host.insist(h: Host) needs { std.sys.Stdio, std.tasks.Tasks, std.os.Libc } {
 
 /// Give every guest thread a host thread until the game ends.
 fn Host.run_threads(h: Host) needs {
-    lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe, std.tasks.Tasks
+    std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe, std.tasks.Tasks
 } {
     scope {
         let running: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
@@ -95,7 +95,7 @@ fn Host.run_threads(h: Host) needs {
 }
 
 fn Host.run_next(h: Host) needs {
-    lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
+    std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
 } {
     let s = h.starts.recv() catch { std.sync.ChannelClosed { .. } => return }
     match try h.run_thread(s) {
@@ -107,7 +107,7 @@ fn Host.run_next(h: Host) needs {
 }
 
 fn Host.run_thread(h: Host, s: Start) needs {
-    lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
+    std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
 } fails { Halt } {
     let t = h.open_thread(s.id)?
     let ended = try h.run_opened(mut t, s)
@@ -116,7 +116,7 @@ fn Host.run_thread(h: Host, s: Start) needs {
 }
 
 fn Host.run_opened(h: Host, mut t: Thread, s: Start) needs {
-    lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
+    std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
 } fails { Halt } {
     t.lane.state.cpu.sp = s.stack_top
     t.lane.state.cpu.tpidr = s.tls
@@ -136,7 +136,7 @@ fn Host.run_opened(h: Host, mut t: Thread, s: Start) needs {
 
 /// Run each module's constructors.
 fn Host.construct(h: Host, mut t: Thread) needs {
-    lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
+    std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
 } fails { Halt } {
     for i in 0..h.modules.len() {
         let _ = h.call(mut t, h.modules[i].entry, [])?
@@ -149,7 +149,7 @@ fn Host.construct(h: Host, mut t: Thread) needs {
 
 /// Call a guest function and see it through.
 pub fn Host.call(h: Host, mut t: Thread, entry: u64, arguments: [u64]) -> u64 needs {
-    lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
+    std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
 } fails { Halt } {
     for i in 0..arguments.len() {
         t.lane.state.cpu.x[i] = arguments[i]
@@ -336,7 +336,7 @@ pub fn Host.call(h: Host, mut t: Thread, entry: u64, arguments: [u64]) -> u64 ne
 }
 
 fn Host.answer(h: Host, mut t: Thread, event: lifted.Event) needs {
-    lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
+    std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
 } fails { Halt } {
     match event {
         .HostCall { address } => h.host_call(mut t, address)?

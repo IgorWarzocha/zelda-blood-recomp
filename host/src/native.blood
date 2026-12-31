@@ -67,7 +67,7 @@ fn address_of(function: u64) -> u64 {
 
 /// Carry out the function at `address`.
 fn Host.host_call(h: Host, mut t: Thread, address: u64) needs {
-    lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
+    std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
 } fails { Halt } {
     if address == GUEST_ZSTD_DECOMPRESS_MULTI_FRAME {
         h.zstd_decompress_call(mut t)?
