@@ -1,29 +1,22 @@
 namespace kernel
 
-// Virtual cores (0..CORE_COUNT) and cooperative core acquisition, release,
-// handoff, migration, host-away suspension, and spin-loop handoff.
-// Mirrors `kernel/src/core.rs` and `kernel/src/coresched.rs`.
-
 priv const SPIN_GAP_NS: u64 = 20000
 priv const SPIN_HANDOFF_NS: u64 = 50000
 
-/// `SetThreadCoreMask` ideal-core argument.
 @derive(Copy, Eq, Hash, Show)
 pub enum IdealCoreArg {
-    /// Non-negative ideal core, stored as given.
     Index { core: u32 }
-    /// `-1` (`IdealCoreDontCare`). The kernel stores core 0.
+    /// Horizon's DontCare. Stored as core 0.
     ProcessDefault
-    /// `-2` (`IdealCoreUseProcessValue`). Ideal becomes core 0 and affinity is core 0 alone.
+    /// Also limits affinity to core 0.
     ProcessIdeal
-    /// `-3` (`IdealCoreNoUpdate`) and any other negative. Ideal core stays unchanged.
     Keep
 }
 
 @derive(Copy, Eq, Hash, Show)
 pub struct CoreMaskUpdate {
     pub ideal: IdealCoreArg
-    /// Guest affinity. Zero keeps the current mask.
+    /// 0 keeps the current mask.
     pub affinity: u64
 }
 
@@ -67,14 +60,12 @@ priv fn vec_remove_tid(mut v: Vec<ThreadId>, target: ThreadId) -> bool {
     false
 }
 
-/// Packed per-core minimum waiter priority when no core has any waiter (0xFF per core 0..5).
+/// waiting_best_prio holds one byte per core, 0xFF meaning no waiter.
 pub const NO_WAITERS_PRIO: u64 = 0x0000_FFFF_FFFF_FFFFu64
 
-/// Owners of virtual cores 0..5, plus threads waiting for a core.
-/// Linear because it owns the shared `waiting_best_prio` atomic.
 pub linear struct VirtualCores {
     pub owners: [Option<ThreadId>; 6]
-    /// Core-wait order (`cseq`).
+    /// Newest first. eligible keeps the same order per core.
     pub wait: Vec<ThreadId>
     pub eligible: Vec<Vec<ThreadId>>
     priv waiting_best_prio: std.sync.Shared<std.sync.Atomic<u64>>
@@ -130,7 +121,6 @@ pub fn VirtualCores.clear(mut vc: VirtualCores, core: CoreId) {
     vc.owners[core.index().to_u64()] = .None
 }
 
-/// Free core: the ideal core when allowed and idle, else the lowest idle allowed core.
 pub fn VirtualCores.find_free(vc: VirtualCores, ideal: i32, affinity: AffinityMask) -> Option<CoreId> {
     if ideal >= 0i32 && ideal.to_u64() < CORE_COUNT {
         let idx = ideal.to_u64()
@@ -170,7 +160,6 @@ pub fn VirtualCores.enqueue(mut vc: VirtualCores, thread: ThreadId, mask: Affini
     }
 }
 
-/// An affinity change does not re-enqueue a waiter or change its `core_seq`.
 pub fn VirtualCores.reindex(mut vc: VirtualCores, thread: ThreadId, old_mask: AffinityMask, new_mask: AffinityMask) {
     if old_mask == new_mask || !vc.wait.contains(thread) {
         return
@@ -207,10 +196,6 @@ pub fn VirtualCores.dequeue(mut vc: VirtualCores, thread: ThreadId) {
         }
     }
 }
-
-// ============================================================================
-// Virtual-core scheduler transitions on `Kernel` (`coresched.rs`)
-// ============================================================================
 
 pub fn Kernel.bump_seq(mut k: Kernel) -> u64 {
     k.seq += 1u64
@@ -310,7 +295,7 @@ pub fn Kernel.core_grant(
     k.refresh_progress(chosen)
 }
 
-/// Returns `true` when the thread may run immediately; queued waiters stay queued until `core_grant`.
+/// Returns whether the thread is running. A thread already queued waits for core_grant.
 pub fn Kernel.core_take(
     mut k: Kernel,
     id: ThreadId
@@ -338,7 +323,6 @@ pub fn Kernel.core_take(
     false
 }
 
-/// Parks the thread in `Phase.CoreWait` without seizing a free core.
 pub fn Kernel.enqueue_core_wait(
     mut k: Kernel,
     id: ThreadId
@@ -357,7 +341,7 @@ pub fn Kernel.enqueue_core_wait(
     k.core_kick()?
 }
 
-/// Releases the virtual core around a blocking host call (suspend from cores).
+/// Lends the core to others during slow host work. Call core_back afterwards.
 pub fn Kernel.core_away(
     mut k: Kernel,
     id: ThreadId
@@ -374,7 +358,6 @@ pub fn Kernel.core_away(
     true
 }
 
-/// Resumes a thread previously suspended via `core_away`.
 pub fn Kernel.core_back(
     mut k: Kernel,
     id: ThreadId
@@ -389,7 +372,8 @@ pub fn Kernel.core_back(
     k.settle()?
 }
 
-/// One pass of a guest spin loop. Hands the core to any waiter after the threshold.
+/// Called on each pass of the guest spin loop at head. Hands the core to any waiter once spinning
+/// lasts SPIN_HANDOFF_NS.
 pub fn Kernel.spin_gate(
     mut k: Kernel,
     id: ThreadId,

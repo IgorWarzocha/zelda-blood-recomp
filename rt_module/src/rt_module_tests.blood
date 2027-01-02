@@ -1,6 +1,5 @@
 namespace rt_module
 
-// Helper to write little-endian u32 into a Vec<u8>
 priv fn put_u32(mut buf: Vec<u8>, off: u64, val: u32) {
     assert(write_u32_le(mut buf, off, val))
 }
@@ -13,11 +12,7 @@ priv fn put_bytes(mut buf: Vec<u8>, off: u64, src: [u8]) {
     let _ = std.slice.copy_bytes(mut buf[off..(off + src.len())], src)
 }
 
-/// Builds a synthetic 0x3000-byte NSO0 module with:
-/// - `.text` at 0x0000 (size 0x100, optional LZ4 compression) containing MOD0 pointer + DT_INIT ADRP/LDR
-/// - `.rodata` at 0x1000 (size 0x800) containing MOD0, PT_DYNAMIC (DT_HASH or DT_GNU_HASH), symtab, strtab, rela, jmprel, relr
-/// - `.data` at 0x2000 (size 0x200) + bss 0x200 -> aligned image_size = 0x3000
-/// - Optional SHA-256 segment hashes (flags bits 3..5) and 32-byte build_id at 0x40..0x60.
+/// .text at 0x0, .rodata at 0x1000, .data at 0x2000.
 priv fn build_synthetic_nso(
     use_gnu_hash: bool,
     compress_text: bool,
@@ -28,34 +23,24 @@ priv fn build_synthetic_nso(
     include_unresolved_import: bool,
     build_id_byte: u8
 ) -> Vec<u8> {
-    // 1) Build .text (0x100 bytes)
     let text: Vec<u8> = Vec.with_capacity(0x100)
     for _ in 0u64..0x100 { text.push(0) }
-    // Offset 0x04: MOD0 offset = 0x1000 (start of .rodata)
+    // MOD0 offset
     put_u32(mut text, 0x04, 0x1000)
-    // DT_INIT at 0x20: PACIBSP at +0, ADRP X8, +0x2000 at +20 (0x34), LDR W0, [X8, #4] at +24 (0x38)
+    // DT_INIT: PACIBSP, then ADRP X8, +0x2000 and LDR W0, [X8, #4]
     put_u32(mut text, 0x20, 0xd503237fu32)
     let adrp: u32 = 0x90000000u32 | (2u32 << 29u32) | 8u32
     let ldr: u32 = 0xb9400000u32 | (1u32 << 10u32) | (8u32 << 5u32)
     put_u32(mut text, 0x34, adrp)
     put_u32(mut text, 0x38, ldr)
-    // Patch target instruction at 0x80: NOP (0xd503201f)
+    // NOP used as a patch target
     put_u32(mut text, 0x80, 0xd503201fu32)
 
-    // 2) Build .rodata (0x800 bytes, mapped at 0x1000)
     let ro: Vec<u8> = Vec.with_capacity(0x800)
     for _ in 0u64..0x800 { ro.push(0) }
-    // MOD0 at ro+0x00 (mem 0x1000): "MOD0", dynamic_rel = +0x20 (mem 0x1020)
     put_bytes(mut ro, 0x00, b"MOD0")
     put_u32(mut ro, 0x04, 0x20)
 
-    // String table at ro+0x300 (mem 0x1300):
-    //   0: ""
-    //   1: "nnMain\0"
-    //   8: "ext_fn\0"
-    //   15: "weak_fn\0"
-    //   23: "hook_fn\0"
-    //   31: "missing_strong\0"
     let strtab_mem: u64 = 0x1300
     put_bytes(mut ro, 0x301, b"nnMain\0")
     put_bytes(mut ro, 0x308, b"ext_fn\0")
@@ -63,68 +48,51 @@ priv fn build_synthetic_nso(
     put_bytes(mut ro, 0x317, b"hook_fn\0")
     put_bytes(mut ro, 0x31f, b"missing_strong\0")
 
-    // Symbol table at ro+0x200 (mem 0x1200): 6 entries * 24 bytes = 144 bytes
-    //   0: STN_UNDEF
-    //   1: nnMain (shndx=1 if defined else 0, value=0x40, STB_GLOBAL=1 => info=0x12)
-    //   2: ext_fn (shndx=0 undefined strong, STB_GLOBAL => info=0x12)
-    //   3: weak_fn (shndx=0 undefined weak, STB_WEAK=2 => info=0x22)
-    //   4: hook_fn (shndx=1 defined value=0x60, STB_GLOBAL => info=0x12)
-    //   5: missing_strong (shndx=0 undefined strong, STB_GLOBAL => info=0x12)
+    // Symbols 1 to 5: nnMain, ext_fn, weak_fn, hook_fn, missing_strong.
     let symtab_mem: u64 = 0x1200
     let nsyms: u64 = 6
-    // Sym 1: nnMain
     put_u32(mut ro, 0x200 + 24 * 1, 1)
     let nn_shndx: u32 = if include_nnmain_def { 1 } else { 0 }
     put_u32(mut ro, 0x200 + 24 * 1 + 4, 0x12u32 | (nn_shndx << 16u32))
     put_u64(mut ro, 0x200 + 24 * 1 + 8, 0x40)
-    // Sym 2: ext_fn
     put_u32(mut ro, 0x200 + 24 * 2, 8)
     put_u32(mut ro, 0x200 + 24 * 2 + 4, 0x12u32)
-    // Sym 3: weak_fn (STB_WEAK = 2 -> info = 0x22)
     put_u32(mut ro, 0x200 + 24 * 3, 15)
     put_u32(mut ro, 0x200 + 24 * 3 + 4, 0x22u32)
-    // Sym 4: hook_fn
     put_u32(mut ro, 0x200 + 24 * 4, 23)
     put_u32(mut ro, 0x200 + 24 * 4 + 4, 0x12u32 | (1u32 << 16u32))
     put_u64(mut ro, 0x200 + 24 * 4 + 8, 0x60)
-    // Sym 5: missing_strong
     put_u32(mut ro, 0x200 + 24 * 5, 31)
     put_u32(mut ro, 0x200 + 24 * 5 + 4, 0x12u32)
 
-    // Hash table at ro+0x400 (mem 0x1400)
     let hash_mem: u64 = 0x1400
     if use_gnu_hash {
-        // nbuckets=1, symoffset=1, bloom_size=1, bloom_shift=0
         put_u32(mut ro, 0x400, 1)
         put_u32(mut ro, 0x404, 1)
         put_u32(mut ro, 0x408, 1)
         put_u32(mut ro, 0x40c, 0)
-        // bloom[0] at +0x10 (8 bytes)
         put_u64(mut ro, 0x410, 0)
-        // bucket[0] at +0x18 -> starts at sym 1
         put_u32(mut ro, 0x418, 1)
-        // chains at +0x1c for syms 1..5 (last entry has bit 0 = 1 -> nsyms = 6)
+        // Bit 0 ends the chain.
         put_u32(mut ro, 0x41c, 0)
         put_u32(mut ro, 0x420, 0)
         put_u32(mut ro, 0x424, 0)
         put_u32(mut ro, 0x428, 0)
         put_u32(mut ro, 0x42c, 1)
     } else {
-        // SysV DT_HASH: nbucket=1, nchain=nsyms
         put_u32(mut ro, 0x400, 1)
         put_u32(mut ro, 0x404, nsyms.to_u32())
     }
 
-    // RELA table at ro+0x500 (mem 0x1500)
     let rela_mem: u64 = 0x1500
     let rela_count: u64 = 0
-    // Entry 0: R_AARCH64_RELATIVE at data+0x00 (0x2000), addend = 0x1234
+    // R_AARCH64_RELATIVE
     put_u64(mut ro, 0x500 + rela_count * 24, 0x2000)
     put_u64(mut ro, 0x500 + rela_count * 24 + 8, 1027u64)
     put_u64(mut ro, 0x500 + rela_count * 24 + 16, 0x1234)
     rela_count += 1
 
-    // Entry 1: R_AARCH64_ABS64 -> nnMain (sym 1) at data+0x08 (0x2008), addend = 0
+    // R_AARCH64_ABS64 nnMain
     if include_nnmain_ref {
         put_u64(mut ro, 0x500 + rela_count * 24, 0x2008)
         put_u64(mut ro, 0x500 + rela_count * 24 + 8, (1u64 << 32) | 257u64)
@@ -132,13 +100,13 @@ priv fn build_synthetic_nso(
         rela_count += 1
     }
 
-    // Entry 2: R_AARCH64_GLOB_DAT -> weak_fn (sym 3) at data+0x10 (0x2010), addend = 0
+    // R_AARCH64_GLOB_DAT weak_fn
     put_u64(mut ro, 0x500 + rela_count * 24, 0x2010)
     put_u64(mut ro, 0x500 + rela_count * 24 + 8, (3u64 << 32) | 1025u64)
     put_u64(mut ro, 0x500 + rela_count * 24 + 16, 0)
     rela_count += 1
 
-    // Entry 3: R_AARCH64_ABS64 -> hook_fn (sym 4) at data+0x18 (0x2018), addend = 0
+    // R_AARCH64_ABS64 hook_fn
     put_u64(mut ro, 0x500 + rela_count * 24, 0x2018)
     put_u64(mut ro, 0x500 + rela_count * 24 + 8, (4u64 << 32) | 257u64)
     put_u64(mut ro, 0x500 + rela_count * 24 + 16, 0)
@@ -151,57 +119,54 @@ priv fn build_synthetic_nso(
         rela_count += 1
     }
 
-    // JMPREL table at ro+0x600 (mem 0x1600): R_AARCH64_JUMP_SLOT -> hook_fn (sym 4) at data+0x28 (0x2028)
+    // R_AARCH64_JUMP_SLOT hook_fn
     let jmprel_mem: u64 = 0x1600
     put_u64(mut ro, 0x600, 0x2028)
     put_u64(mut ro, 0x608, (4u64 << 32) | 1026u64)
     put_u64(mut ro, 0x610, 0)
     let jmprel_count: u64 = 1
 
-    // RELR table at ro+0x680 (mem 0x1680): 2 entries patching 0x2030 and 0x2038
+    // Relocates 0x2030 and 0x2038.
     let relr_mem: u64 = 0x1680
     put_u64(mut ro, 0x680, 0x2030)
     put_u64(mut ro, 0x688, 0x3)
 
-    // PT_DYNAMIC at ro+0x20 (mem 0x1020)
     let d: u64 = 0x20
-    put_u64(mut ro, d, 6); put_u64(mut ro, d + 8, symtab_mem); d += 16 // DT_SYMTAB
-    put_u64(mut ro, d, 5); put_u64(mut ro, d + 8, strtab_mem); d += 16 // DT_STRTAB
+    put_u64(mut ro, d, 6); put_u64(mut ro, d + 8, symtab_mem); d += 16
+    put_u64(mut ro, d, 5); put_u64(mut ro, d + 8, strtab_mem); d += 16
     if use_gnu_hash {
-        put_u64(mut ro, d, 0x6ffffef5); put_u64(mut ro, d + 8, hash_mem); d += 16 // DT_GNU_HASH
+        put_u64(mut ro, d, 0x6ffffef5); put_u64(mut ro, d + 8, hash_mem); d += 16
     } else {
-        put_u64(mut ro, d, 4); put_u64(mut ro, d + 8, hash_mem); d += 16 // DT_HASH
+        put_u64(mut ro, d, 4); put_u64(mut ro, d + 8, hash_mem); d += 16
     }
-    put_u64(mut ro, d, 7); put_u64(mut ro, d + 8, rela_mem); d += 16 // DT_RELA
+    put_u64(mut ro, d, 7); put_u64(mut ro, d + 8, rela_mem); d += 16
     put_u64(mut ro, d, 8); put_u64(mut ro, d + 8, rela_count * 24); d += 16 // DT_RELASZ
-    put_u64(mut ro, d, 23); put_u64(mut ro, d + 8, jmprel_mem); d += 16 // DT_JMPREL
+    put_u64(mut ro, d, 23); put_u64(mut ro, d + 8, jmprel_mem); d += 16
     put_u64(mut ro, d, 2); put_u64(mut ro, d + 8, jmprel_count * 24); d += 16 // DT_PLTRELSZ
-    put_u64(mut ro, d, 0x24); put_u64(mut ro, d + 8, relr_mem); d += 16 // DT_RELR
+    put_u64(mut ro, d, 0x24); put_u64(mut ro, d + 8, relr_mem); d += 16
     put_u64(mut ro, d, 0x23); put_u64(mut ro, d + 8, 16); d += 16 // DT_RELRSZ
     put_u64(mut ro, d, 12); put_u64(mut ro, d + 8, 0x20); d += 16 // DT_INIT
     put_u64(mut ro, d, 25); put_u64(mut ro, d + 8, 0x2040); d += 16 // DT_INIT_ARRAY
     put_u64(mut ro, d, 27); put_u64(mut ro, d + 8, 16); d += 16 // DT_INIT_ARRAYSZ
-    put_u64(mut ro, d, 0); put_u64(mut ro, d + 8, 0) // DT_NULL
+    put_u64(mut ro, d, 0); put_u64(mut ro, d + 8, 0)
 
-    // 3) Build .data (0x200 bytes, mapped at 0x2000)
     let data: Vec<u8> = Vec.with_capacity(0x200)
     for _ in 0u64..0x200 { data.push(0) }
-    // Seed addends for RELR slots at 0x2030 and 0x2038
+    // RELR addends
     put_u64(mut data, 0x30, 0x55)
     put_u64(mut data, 0x38, 0x66)
 
-    // Optionally LZ4-encode `.text` as a single literal block (0x100 = 15 + 241 literals)
+    // One literal-only LZ4 block of 15 + 241 bytes.
     let text_payload: Vec<u8> = if compress_text {
         let b = std.bytes.Bytes.with_capacity(0x102)
-        b.push_byte(0xf0u8) // lit_len = 15 (extended), match_len = 0
-        b.push_byte(241u8)  // +241 = 256 literals, then end of block
+        b.push_byte(0xf0u8)
+        b.push_byte(241u8)
         b.push_bytes(text)
         b.into_vec()
     } else {
         text.clone()
     }
 
-    // 4) Assemble NSO0 header (0x100 bytes) + payloads
     let text_off: u64 = 0x100
     let ro_off: u64 = text_off + text_payload.len()
     let data_file_off: u64 = ro_off + ro.len()
@@ -213,32 +178,26 @@ priv fn build_synthetic_nso(
     let flags: u32 = (if compress_text { 1u32 } else { 0u32 })
         | (if with_hashes { 0x38u32 } else { 0u32 })
     put_u32(mut nso, 0x0c, flags)
-    // text segment header at 0x10
     put_u32(mut nso, 0x10, text_off.to_u32())
     put_u32(mut nso, 0x14, 0x0000)
     put_u32(mut nso, 0x18, 0x0100)
-    // ro segment header at 0x20
     put_u32(mut nso, 0x20, ro_off.to_u32())
     put_u32(mut nso, 0x24, 0x1000)
     put_u32(mut nso, 0x28, 0x0800)
-    // data segment header at 0x30
     put_u32(mut nso, 0x30, data_file_off.to_u32())
     put_u32(mut nso, 0x34, 0x2000)
     put_u32(mut nso, 0x38, 0x0200)
-    // bss size at 0x3c -> 0x2000 + 0x200 + 0x200 = 0x2400 -> page aligned = 0x3000
+    // bss size
     put_u32(mut nso, 0x3c, 0x0200)
 
-    // 32-byte build_id at 0x40..0x60
     for i in 0u64..32 {
         nso[0x40 + i] = build_id_byte
     }
 
-    // Compressed sizes at 0x60..0x6c
     put_u32(mut nso, 0x60, text_payload.len().to_u32())
     put_u32(mut nso, 0x64, ro.len().to_u32())
     put_u32(mut nso, 0x68, data.len().to_u32())
 
-    // Segment SHA-256 hashes at 0xa0, 0xc0, 0xe0
     if with_hashes {
         let h0 = std.crypto.sha256(text)
         let h1 = std.crypto.sha256(ro)
@@ -259,13 +218,11 @@ priv fn build_synthetic_nso(
 }
 
 test "lz4 decompress literals, match, overlapping RLE, and corrupt rejection" {
-    // 1) Pure literals: "Hello" (token 0x50, 5 literals)
     let lit = [0x50u8, 0x48u8, 0x65u8, 0x6cu8, 0x6cu8, 0x6fu8]
     let out1 = [0u8; 5]
     assert(decompress_block(lit, mut out1) == 5)
     assert(out1[0] == 'H' && out1[4] == 'o')
 
-    // 2) Overlapping RLE: offset=1, literal 'A' + match len=4+6=10 + 0-lit end => 11 'A's
     let rle = [0x16u8, 0x41u8, 0x01u8, 0x00u8, 0x00u8]
     let out2 = [0u8; 11]
     assert(decompress_block(rle, mut out2) == 11)
@@ -273,7 +230,6 @@ test "lz4 decompress literals, match, overlapping RLE, and corrupt rejection" {
         assert(out2[i] == 'A')
     }
 
-    // 2a) Overlapping RLE with offset=2 ("AB" repeated 6 times = 12 bytes)
     let rle2 = [0x26u8, 0x41u8, 0x42u8, 0x02u8, 0x00u8, 0x00u8]
     let out_rle2 = [0u8; 12]
     assert(decompress_block(rle2, mut out_rle2) == 12)
@@ -282,7 +238,6 @@ test "lz4 decompress literals, match, overlapping RLE, and corrupt rejection" {
         assert(out_rle2[i] == expected)
     }
 
-    // 2b) Extended literal (15 + 1 = 16) + extended match (15 + 4 + 1 = 20) + trailing literal
     let ext = [
         0xffu8, 0x01u8,
         0x42u8, 0x42u8, 0x42u8, 0x42u8, 0x42u8, 0x42u8, 0x42u8, 0x42u8,
@@ -294,7 +249,6 @@ test "lz4 decompress literals, match, overlapping RLE, and corrupt rejection" {
     assert(decompress_block(ext, mut out_ext) == 37)
     assert(out_ext[0] == 'B' && out_ext[35] == 'B' && out_ext[36] == 'C')
 
-    // 2c) Multi-hundred-byte round-trip exercising SIMD fast path + non-overlapping/RLE matches
     let large_plain: Vec<u8> = Vec.with_capacity(512)
     for i in 0u64..512 {
         let v: u8 = if i < 200 {
@@ -312,7 +266,6 @@ test "lz4 decompress literals, match, overlapping RLE, and corrupt rejection" {
     assert(decompress_block(large_comp, mut large_out) == 512)
     assert(large_out[0..512].eq(large_plain[0..512]))
 
-    // 3) Zero-length inputs (both empty slice and canonical 0x00 block)
     let empty: [u8; 0] = []
     let out3: [u8; 0] = []
     assert(decompress_block(empty, mut out3) == 0)
@@ -323,20 +276,16 @@ test "lz4 decompress literals, match, overlapping RLE, and corrupt rejection" {
     assert(non_empty_dst[0] == 0xeeu8)
     assert(decompress_block(lit, mut out3) == LZ4_ERR_CORRUPT)
 
-    // 4) Zero match offset is rejected
     let bad_zero_off = [0x10u8, 0x41u8, 0x00u8, 0x00u8, 0x00u8]
     let out4 = [0u8; 16]
     assert(decompress_block(bad_zero_off, mut out4) == LZ4_ERR_CORRUPT)
 
-    // 5) Back-reference past start of block is rejected (and cannot read prior buffer bytes)
     let bad_past_start = [0x10u8, 0x41u8, 0x02u8, 0x00u8, 0x00u8]
     assert(decompress_block(bad_past_start, mut out4) == LZ4_ERR_CORRUPT)
     let guarded_dst = [0x99u8; 32]
     assert(decompress_range(bad_past_start, 0, bad_past_start.len(), mut guarded_dst, 16, 16) == LZ4_ERR_CORRUPT)
     assert(guarded_dst[15] == 0x99u8)
 
-    // 6) Truncated inputs: literal payload, extended literal length, 1-byte offset,
-    //    extended match length, and match without trailing literal token
     let trunc_lit = [0x50u8, 0x48u8, 0x65u8]
     assert(decompress_block(trunc_lit, mut out4) == LZ4_ERR_CORRUPT)
     let trunc_lit_ext = [0xf0u8]
@@ -350,13 +299,11 @@ test "lz4 decompress literals, match, overlapping RLE, and corrupt rejection" {
     let trunc_after_match = [0x10u8, 0x41u8, 0x01u8, 0x00u8]
     assert(decompress_block(trunc_after_match, mut out4) == LZ4_ERR_CORRUPT)
 
-    // 7) Insufficient destination capacity (literals and matches)
     let short_lit_dst = [0u8; 4]
     assert(decompress_block(lit, mut short_lit_dst) == LZ4_ERR_CORRUPT)
     let short_rle_dst = [0u8; 10]
     assert(decompress_block(rle, mut short_rle_dst) == LZ4_ERR_CORRUPT)
 
-    // 8) Out-of-bounds range offsets/lengths rejected cleanly
     assert(decompress_range(lit, 7, 0, mut out4, 0, 16) == LZ4_ERR_CORRUPT)
     assert(decompress_range(lit, 0, 7, mut out4, 0, 16) == LZ4_ERR_CORRUPT)
     assert(decompress_range(lit, 0, lit.len(), mut out4, 17, 0) == LZ4_ERR_CORRUPT)
@@ -406,7 +353,6 @@ test "nso0 decoding, lz4 decompression, sha256 hash verification, and build-id" 
     let bad = [0u8; 0x100]
     assert(nso_probe(bad, 0x3000, mut info) == NSO_ERR_NOT_NSO)
 
-    // Valid compressed NSO with SHA-256 segment hashes and build-id 0xab...
     let raw = build_synthetic_nso(false, true, true, -1, true, true, false, 0xabu8)
     let expected_bid = [0xabu8; 32]
     assert(verify_build_id(raw, expected_bid))
@@ -414,23 +360,19 @@ test "nso0 decoding, lz4 decompression, sha256 hash verification, and build-id" 
     assert(img.bytes.len() == 0x3000 && img.text_end == 0x100 && img.data_off == 0x2000)
     assert(read_u32_le(img.bytes, 0x04) == .Some(0x1000))
 
-    // Wrong build-id fails BuildIdMismatch
     let wrong_bid = [0xcdu8; 32]
     let bid_res = try decode_nso_with_build_id(raw, .Main, 0x3000, wrong_bid)
     assert(bid_res.err() == .Some(.BuildIdMismatch { name: .Main }))
 
-    // Corrupted segment 1 SHA-256 hash fails HashMismatch { segment: 1 }
     let bad_hash = build_synthetic_nso(false, true, true, 1, true, true, false, 0xabu8)
     let hash_res = try decode_nso(bad_hash, .Main, 0x3000)
     assert(hash_res.err() == .Some(.HashMismatch { name: .Main, segment: 1 }))
 
-    // Wrong layout size fails ImageSize
     let size_res = try decode_nso(raw, .Main, 0x4000)
     assert(size_res.err() == .Some(.ImageSize { name: .Main, image: 0x3000, layout: 0x4000 }))
 }
 
 test "nso0 lz4 segment isolation, exact length, zero-length, and multi-segment compression" {
-    // 1) All 3 segments compressed with pkg/lz4 + SHA-256 hashes verified
     let plain_nso = build_synthetic_nso(false, false, false, -1, true, true, false, 0x44u8)
     let text = plain_nso[0x100..0x200]
     let ro = plain_nso[0x200..0xa00]
@@ -447,7 +389,7 @@ test "nso0 lz4 segment isolation, exact length, zero-length, and multi-segment c
     let multi: Vec<u8> = Vec.with_capacity(total)
     for _ in 0..total { multi.push(0) }
     put_bytes(mut multi, 0x00, b"NSO0")
-    // flags: compress seg 0,1,2 (0x07) | verify hashes seg 0,1,2 (0x38)
+    // All segments compressed and hashed.
     put_u32(mut multi, 0x0c, 0x3fu32)
     put_u32(mut multi, 0x10, t_off.to_u32()); put_u32(mut multi, 0x14, 0x0000); put_u32(mut multi, 0x18, 0x0100)
     put_u32(mut multi, 0x20, r_off.to_u32()); put_u32(mut multi, 0x24, 0x1000); put_u32(mut multi, 0x28, 0x0800)
@@ -468,15 +410,13 @@ test "nso0 lz4 segment isolation, exact length, zero-length, and multi-segment c
     assert(decoded_multi.bytes[0x1000..0x1800].eq(ro))
     assert(decoded_multi.bytes[0x2000..0x2200].eq(data))
 
-    // 2) Segment isolation: compressed .rodata (mem_off=0x1000) trying to back-reference
-    //    before its segment base into .text must fail with LoadError.Lz4 { segment: 1 }
-    //    Payload: 1 literal 'X' + match offset=0x1000 (reaches into .text if unbounded!) + 0-lit tail
+    // Match offset 0x1000 reaches back before this segment.
     let cross_seg_ro = [0x10u8, 0x58u8, 0x00u8, 0x10u8, 0x00u8]
     let iso_total: u64 = 0x100 + 0x100 + cross_seg_ro.len() + 0x200
     let iso_nso: Vec<u8> = Vec.with_capacity(iso_total)
     for _ in 0..iso_total { iso_nso.push(0) }
     put_bytes(mut iso_nso, 0x00, b"NSO0")
-    put_u32(mut iso_nso, 0x0c, 0x02u32) // only .rodata compressed
+    put_u32(mut iso_nso, 0x0c, 0x02u32)
     put_u32(mut iso_nso, 0x10, 0x100); put_u32(mut iso_nso, 0x14, 0x0000); put_u32(mut iso_nso, 0x18, 0x0100)
     put_u32(mut iso_nso, 0x20, 0x200); put_u32(mut iso_nso, 0x24, 0x1000); put_u32(mut iso_nso, 0x28, 5)
     let iso_d_off: u64 = 0x200 + cross_seg_ro.len()
@@ -489,13 +429,13 @@ test "nso0 lz4 segment isolation, exact length, zero-length, and multi-segment c
     let iso_res = try decode_nso(iso_nso, .Main, 0x3000)
     assert(iso_res.err() == .Some(.Lz4 { name: .Main, segment: 1 }))
 
-    // 3) Exact segment length enforcement: valid LZ4 decoding to 4 bytes when header says 0x100
+    // Valid LZ4 that decodes to fewer bytes than the header says.
     let short_text = [0x40u8, 0x01u8, 0x02u8, 0x03u8, 0x04u8]
     let short_total: u64 = 0x100 + short_text.len() + 0x800 + 0x200
     let short_nso: Vec<u8> = Vec.with_capacity(short_total)
     for _ in 0..short_total { short_nso.push(0) }
     put_bytes(mut short_nso, 0x00, b"NSO0")
-    put_u32(mut short_nso, 0x0c, 0x01u32) // .text compressed
+    put_u32(mut short_nso, 0x0c, 0x01u32)
     put_u32(mut short_nso, 0x10, 0x100); put_u32(mut short_nso, 0x14, 0x0000); put_u32(mut short_nso, 0x18, 0x0100)
     let sr_off: u64 = 0x100 + short_text.len()
     let sd_off: u64 = sr_off + 0x800
@@ -509,11 +449,10 @@ test "nso0 lz4 segment isolation, exact length, zero-length, and multi-segment c
     let short_res = try decode_nso(short_nso, .Main, 0x3000)
     assert(short_res.err() == .Some(.Lz4 { name: .Main, segment: 0 }))
 
-    // 4) Zero-length compressed segment: empty payload with size 0 succeeds; non-empty payload fails
     let z_nso: Vec<u8> = Vec.with_capacity(0x100 + 0x100 + 0x200)
     for _ in 0..(0x100u64 + 0x100 + 0x200) { z_nso.push(0) }
     put_bytes(mut z_nso, 0x00, b"NSO0")
-    put_u32(mut z_nso, 0x0c, 0x02u32) // .rodata compressed with size=0, file_len=0
+    put_u32(mut z_nso, 0x0c, 0x02u32)
     put_u32(mut z_nso, 0x10, 0x100); put_u32(mut z_nso, 0x14, 0x0000); put_u32(mut z_nso, 0x18, 0x0100)
     put_u32(mut z_nso, 0x20, 0x200); put_u32(mut z_nso, 0x24, 0x1000); put_u32(mut z_nso, 0x28, 0)
     put_u32(mut z_nso, 0x30, 0x200); put_u32(mut z_nso, 0x34, 0x2000); put_u32(mut z_nso, 0x38, 0x0200)
@@ -525,7 +464,6 @@ test "nso0 lz4 segment isolation, exact length, zero-length, and multi-segment c
     assert(z_img.bytes[0x0000..0x0100].eq(text))
     assert(z_img.bytes[0x2000..0x2200].eq(data))
 
-    // Non-empty compressed payload (2 bytes -> 1 literal 'A') into size=0 fails .Lz4 { segment: 1 }
     let z_bad: Vec<u8> = Vec.with_capacity(0x100 + 0x100 + 2 + 0x200)
     for _ in 0..(0x100u64 + 0x100 + 2 + 0x200) { z_bad.push(0) }
     put_bytes(mut z_bad, 0x00, b"NSO0")
@@ -564,32 +502,23 @@ test "full mod0 elf64 load, relocations, overrides/observers, patches, and MemFs
         assert(m.name == .Main && m.base == GuestAddr.new(base) && m.size == 0x3000)
         assert(m.init == .Some(GuestAddr.new(base + 0x20)))
         assert(m.init_array == .Some(GuestAddr.new(base + 0x2040)) && m.init_array_size == 16)
-        // PACIBSP + ADRP(+0x2000) + LDR(+4) => base + 0x2004
         assert(m.ctor_flag == .Some(GuestAddr.new(base + 0x2004)))
         assert(m.build_id[0] == 0x11u8 && m.build_id[31] == 0x11u8)
 
-        // Symbol table holds guest definitions
         assert(syms.get("nnMain") == .Some(GuestAddr.new(base + 0x40)))
         assert(syms.get("hook_fn") == .Some(GuestAddr.new(base + 0x60)))
 
-        // Verify all relocated slots in `.data`:
-        // 0x2000: R_AARCH64_RELATIVE (base + 0x1234)
         assert(read_u64_le(mods[0].image, 0x2000) == .Some(base + 0x1234))
-        // 0x2008: R_AARCH64_ABS64 -> nnMain (base + 0x40)
         assert(read_u64_le(mods[0].image, 0x2008) == .Some(base + 0x40))
-        // 0x2010: R_AARCH64_GLOB_DAT -> weak_fn unresolved => 0
+        // Unresolved weak_fn
         assert(read_u64_le(mods[0].image, 0x2010) == .Some(0))
-        // 0x2018: R_AARCH64_ABS64 -> hook_fn override (0x5000000000)
         assert(read_u64_le(mods[0].image, 0x2018) == .Some(0x5000000000))
-        // 0x2028: R_AARCH64_JUMP_SLOT -> hook_fn observer wins over override (0x6000000000)
+        // The observer wins on jump slots.
         assert(read_u64_le(mods[0].image, 0x2028) == .Some(0x6000000000))
-        // 0x2030, 0x2038: RELR relative slots
         assert(read_u64_le(mods[0].image, 0x2030) == .Some(base + 0x55))
         assert(read_u64_le(mods[0].image, 0x2038) == .Some(base + 0x66))
-        // 0x80: validated image patch applied
         assert(read_u32_le(mods[0].image, 0x80) == .Some(0xd503203fu32))
 
-        // DT_GNU_HASH variant also loads cleanly
         let raw_gnu = build_synthetic_nso(true, false, true, -1, true, true, false, 0x22u8)
         std.sys.Fs.write("/exefs/main", raw_gnu)?
         let gnu_mods = load("/exefs", layout, RelocationBindings.none())?
@@ -602,22 +531,18 @@ test "elf error paths: unresolved strong import, nnMain identity, and patch conf
     let layout = [LayoutEntry { name: .Main, base: GuestAddr.new(base), size: 0x3000 }]
     let empty_patches: [ImagePatch; 0] = []
 
-    // 1) Unresolved strong import
     let raw_unres = build_synthetic_nso(false, false, false, -1, true, true, true, 0x00u8)
     let r_unres = try load_from_raw([move raw_unres], layout, RelocationBindings.none(), empty_patches)
     assert(r_unres.err() == .Some(.Unresolved { name: .Main, symbol: "missing_strong" }))
 
-    // 2) Missing nnMain definition -> IdentityMissing
     let raw_no_def = build_synthetic_nso(false, false, false, -1, false, false, false, 0x00u8)
     let r_no_def = try load_from_raw([move raw_no_def], layout, RelocationBindings.none(), empty_patches)
     assert(r_no_def.err() == .Some(.IdentityMissing))
 
-    // 3) No nnMain relocation reference -> IdentityAbsent
     let raw_no_ref = build_synthetic_nso(false, false, false, -1, true, false, false, 0x00u8)
     let r_no_ref = try load_from_raw([move raw_no_ref], layout, RelocationBindings.none(), empty_patches)
     assert(r_no_ref.err() == .Some(.IdentityAbsent))
 
-    // 4) Overriding nnMain on non-jump relocation -> IdentityMismatch
     let raw_ok = build_synthetic_nso(false, false, false, -1, true, true, false, 0x00u8)
     let bad_bind = RelocationBindings {
         overrides: [HostSymbol { name: "nnMain", address: GuestAddr.new(0x9999) }],
@@ -631,7 +556,6 @@ test "elf error paths: unresolved strong import, nnMain identity, and patch conf
         expected: base + 0x40
     }))
 
-    // 5) Patch mismatch & unaligned patch address
     let bad_patch = [ImagePatch { address: base + 0x80, original: 0x11111111u32, replacement: 0 }]
     let r_patch = try load_from_raw([raw_ok.clone()], layout, RelocationBindings.none(), bad_patch)
     assert(r_patch.err() == .Some(.ImagePatch {
@@ -644,7 +568,6 @@ test "elf error paths: unresolved strong import, nnMain identity, and patch conf
     let r_un = try load_from_raw([move raw_ok], layout, RelocationBindings.none(), unaligned_patch)
     assert(r_un.err() == .Some(.ImagePatch { address: base + 0x81, expected: 0, actual: .None }))
 
-    // 6) LoadError Show formatting
     assert(std.text.show(LoadError.EmptyLayout) == "layout is empty")
     assert(std.text.show(LoadError.Unresolved { name: .Main, symbol: "foo" }) == "main strong import foo is unresolved")
     assert(std.text.show(LoadError.IdentityMissing) == "nnMain is not defined")
@@ -661,7 +584,7 @@ test "relr relocation and ctor_flag extraction" {
     assert(read_u64_le(img, 0x2000) == .Some(0x7000000010))
     assert(read_u64_le(img, 0x2008) == .Some(0x7000000020))
 
-    // ADRP X8, +0x2000 at 0x10 (no PACIBSP) + LDR W0, [X8, #4] at 0x14
+    // ADRP X8, +0x2000 and LDR W0, [X8, #4] without PACIBSP
     let adrp: u32 = 0x90000000u32 | (2u32 << 29u32) | 8u32
     let ldr: u32 = 0xb9400000u32 | (1u32 << 10u32) | (8u32 << 5u32)
     assert(write_u32_le(mut img, 0x10, adrp))

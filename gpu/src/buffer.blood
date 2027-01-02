@@ -1,13 +1,9 @@
 namespace gpu
 
-// Buffers, with their memory bound.
-
-/// Destroy with `Buffer.destroy` once the GPU is finished with it.
 @derive(Copy)
 pub struct Buffer {
     pub raw: u64
     pub size: u64
-    /// Where shaders see it, or zero without device-address usage.
     pub address: u64
     pub memory: Allocation
 }
@@ -41,8 +37,6 @@ pub fn Buffer.new(
     Buffer { raw, size, address, memory }
 }
 
-/// Memory the processor fills in order for the GPU to copy from, kept out of
-/// the card's own memory when the machine has a type for that.
 pub fn Buffer.staging(
     device: Device,
     allocator: Allocator,
@@ -54,7 +48,6 @@ pub fn Buffer.staging(
         return try {
             Buffer.new(device, allocator, size, usage, system)?
         } catch {
-            // The buffer cannot live in any of those types.
             Error.Unsupported => Buffer.new(device, allocator, size, usage, Request { required: HOST_COHERENT, map: true })?
             e => fail e
         }
@@ -62,7 +55,6 @@ pub fn Buffer.staging(
     Buffer.new(device, allocator, size, usage, Request { required: HOST_COHERENT, map: true })?
 }
 
-/// Memory the GPU copies to for the processor to read.
 pub fn Buffer.readback(
     device: Device,
     allocator: Allocator,
@@ -73,8 +65,7 @@ pub fn Buffer.readback(
     Buffer.new(device, allocator, size, usage, Request { required: HOST_COHERENT | cached, map: true })?
 }
 
-/// The card's own memory, filled by the processor for shaders to read. The
-/// processor must never read it back.
+/// Write-only from the CPU: reading back uncached device memory is very slow.
 pub fn Buffer.operands(
     device: Device,
     allocator: Allocator,
@@ -122,7 +113,6 @@ pub fn Buffer.read(b: Buffer, offset: u64, mut out: [u8]) needs { vulkan_sys.Vul
     }
 }
 
-/// The GPU must be finished with it.
 pub fn Buffer.destroy(
     move b: Buffer,
     device: Device,

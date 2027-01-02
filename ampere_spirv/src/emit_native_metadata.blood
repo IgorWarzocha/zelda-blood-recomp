@@ -29,7 +29,7 @@ fn Gen.native_metadata64(mut g: Gen, address: u32) -> u32 {
     g.module.load_aligned(n.uint64, pointer, 8)
 }
 
-/// The caller proves private, immutable bytes for this invocation.
+/// Caller guarantees the bytes are immutable during the invocation.
 fn Gen.native_readonly_data(mut g: Gen, ty: u32, address: u32, alignment: u32) -> u32 {
     let block = g.native.metadata.readonly.get_cloned(ty)
     let block = (if block is .Some(found) { found } else { {

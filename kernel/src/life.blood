@@ -1,8 +1,5 @@
 namespace kernel
 
-// Creating, starting, sleeping, yielding, exiting, and reaping guest threads.
-// Mirrors `kernel/src/life.rs`.
-
 @derive(Copy)
 pub struct NewThread {
     pub entry: u64
@@ -15,7 +12,6 @@ pub struct NewThread {
     pub is_main: bool
 }
 
-/// Spawns the initial main guest thread on core 0 with `MAIN_STACK_BYTES`.
 pub fn Kernel.spawn_main(
     mut k: Kernel,
     region_base: u64,
@@ -35,7 +31,6 @@ pub fn Kernel.spawn_main(
         stack_top: base + MAIN_STACK_BYTES
         priority: Priority.main()
         ideal: CoreId.main().index().to_i32()
-        // Horizon starts the main thread on its ideal core alone.
         affinity: AffinityMask.single(CoreId.main())
         started: true
         is_main: true

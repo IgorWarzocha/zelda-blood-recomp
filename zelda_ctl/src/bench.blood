@@ -1,8 +1,5 @@
 namespace zelda_ctl
 
-// Headless Gamescope Kokiri Forest benchmark supervisor in pure Blood.
-// Replaces `tools/run-game.py` + `tools/profile_causal.py` + `tools/run_gamescope.py`.
-
 fn find_child_zelda_pid(root_pid: u32) -> Option<u32> needs { std.sys.Fs } {
     let entries = std.sys.Fs.list("/proc") catch { _ => return .None }
     let target = root_pid.to_u64()
@@ -11,7 +8,6 @@ fn find_child_zelda_pid(root_pid: u32) -> Option<u32> needs { std.sys.Fs } {
         let pid = std.num.parse_u64(nm) catch { _ => continue }
         let comm = (std.sys.Fs.read_text("/proc/$nm/comm") catch { _ => continue }).trim()
         if comm != "zelda" { continue }
-        // Walk up parent chain to confirm it belongs to our gamescope instance.
         let cur = pid
         let depth: u64 = 0u64
         while cur > 1u64 && depth < 12u64 {
@@ -152,7 +148,7 @@ fn capture_screenshot(zelda_pid: u32, out_dir: str, tag: str) -> bool needs { st
     let res = std.sys.run_bytes(cmd, 0u64) catch { _ => return false }
     if res.status != (std.sys.Exit.Code { code: 0u8 }) { return false }
 
-    // Wait briefly for gamescope's PNG writer to finish flushing.
+    // Wait for the PNG's IEND chunk.
     for _ in 0..30 {
         let sz = (std.sys.Fs.stat(png_path) catch { _ => { std.sys.Clock.sleep(std.time.Duration { ns: 50_000_000 }); continue } }).len
         if sz > 12u64 {
@@ -344,7 +340,6 @@ pub fn run_bench_once(root: str, opts_b: BenchOpts) -> RunSummary needs { std.sy
             zelda_pid = find_child_zelda_pid(gs_pid)
         }
 
-        // Tail game.err for milestones & present counter.
         let err_txt = std.sys.Fs.read_text(game_err) catch { _ => "" }
         if !saw_first_present && err_txt.contains("zelda: the game's first picture") {
             saw_first_present = true
@@ -372,7 +367,7 @@ pub fn run_bench_once(root: str, opts_b: BenchOpts) -> RunSummary needs { std.sy
             }
         }
 
-        // Drive the 3 timed A presses (Continue -> save -> Load).
+        // Continue, save, Load.
         if saw_first_present && a3_done_el.is_none() && elapsed >= first_present_el + 30.0 {
             if !held && press_count < 3u64 && (press_count == 0u64 || elapsed >= last_edge_el + 4.0) {
                 held = true
@@ -399,7 +394,6 @@ pub fn run_bench_once(root: str, opts_b: BenchOpts) -> RunSummary needs { std.sy
             }
         }
 
-        // Detect transition out of load into Forest.
         if a3_done_el is .Some(a3_el) {
             let gl_lines = err_txt.lines()
             let cur_frames = last_frame_count
@@ -453,14 +447,12 @@ pub fn run_bench_once(root: str, opts_b: BenchOpts) -> RunSummary needs { std.sy
             }
         }
 
-        // Hard safety ceiling (5 minutes) so a stalled boot never hangs forever.
         if elapsed > 300.0 {
             println("bench: reached 300s safety ceiling")
             break
         }
     }
 
-    // Stop child cleanly.
     if !ended_early {
         if zelda_pid is .Some(zp) {
             std.sys.Process.kill(zp.to_u64(), 15) catch { _ => () }

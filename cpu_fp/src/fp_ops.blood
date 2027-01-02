@@ -1,11 +1,8 @@
 namespace cpu_fp
 
-// Pure-Blood IEEE-754 bit classification, NaN propagation, minmax, compare,
-// rounding-to-integral, and FP-to-integer saturation helpers.
 // Ported from `cpu/src/fp_format.rs`, `cpu/src/fp_arith.rs`, and `cpu/src/fp_int.rs`
 // (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
 
-/// Scalar FP / AdvSIMD arithmetic kind matching `FOP_*`.
 pub const FOP_ADD: i32 = 0
 pub const FOP_SUB: i32 = 1
 pub const FOP_MUL: i32 = 2
@@ -419,7 +416,6 @@ pub fn fix_d(fpcr: u64, op: i32, a: f64, b: f64, d: f64) -> f64 {
     nan2_d(fpcr, a, b)
 }
 
-/// `cmp_s`. NZCV for FCMP: equal `Z|C`, less `N`, greater `C`, unordered `C|V`.
 @inline(always)
 pub fn cmp_s(fpcr: u64, a_in: f32, b_in: f32) -> u64 {
     let a = fz_s(fpcr, a_in)
@@ -435,7 +431,6 @@ pub fn cmp_s(fpcr: u64, a_in: f32, b_in: f32) -> u64 {
     }
 }
 
-/// `cmp_d`.
 @inline(always)
 pub fn cmp_d(fpcr: u64, a_in: f64, b_in: f64) -> u64 {
     let a = fz_d(fpcr, a_in)
@@ -451,7 +446,7 @@ pub fn cmp_d(fpcr: u64, a_in: f64, b_in: f64) -> u64 {
     }
 }
 
-/// AdvSIMD scalar lane FP compare: `op` 0 eq, 1 ge, 2 gt, 3 abs-ge, 4 abs-gt.
+/// `op`: 0 eq, 1 ge, 2 gt, 3 abs ge, 4 abs gt.
 @inline(always)
 pub fn vcmp_lane_s(fpcr: u64, op: i32, a_in: f32, b_in: f32) -> u32 {
     let a = fz_s(fpcr, a_in)
@@ -470,7 +465,6 @@ pub fn vcmp_lane_s(fpcr: u64, op: i32, a_in: f32, b_in: f32) -> u32 {
     if hold { 0xffff_ffffu32 } else { 0u32 }
 }
 
-/// AdvSIMD scalar lane FP64 compare.
 @inline(always)
 pub fn vcmp_lane_d(fpcr: u64, op: i32, a_in: f64, b_in: f64) -> u64 {
     let a = fz_d(fpcr, a_in)
@@ -519,7 +513,7 @@ pub fn rnd_d(v: f64, rm: i32) -> f64 {
     }
 }
 
-/// `frint_s`. `rm` 0 nearest, 1 +inf, 2 -inf, 3 zero, 4 away, 5 and 6 use FPCR.
+/// `rm_in`: 0 nearest, 1 +inf, 2 -inf, 3 zero, 4 away, 5 and up use FPCR.
 pub fn frint_s(fpcr: u64, value_in: f32, rm_in: i32) -> f32 {
     let value = fz_s(fpcr, value_in)
     let rm = if rm_in >= 5i32 { fpcr_rmode(fpcr).to_i32() } else { rm_in }
@@ -527,7 +521,6 @@ pub fn frint_s(fpcr: u64, value_in: f32, rm_in: i32) -> f32 {
     if is_nan_bits_s(rounded.to_bits()) { nan1_s(fpcr, value) } else { rounded }
 }
 
-/// `frint_d`.
 pub fn frint_d(fpcr: u64, value_in: f64, rm_in: i32) -> f64 {
     let value = fz_d(fpcr, value_in)
     let rm = if rm_in >= 5i32 { fpcr_rmode(fpcr).to_i32() } else { rm_in }
@@ -535,7 +528,6 @@ pub fn frint_d(fpcr: u64, value_in: f64, rm_in: i32) -> f64 {
     if is_nan_bits_d(rounded.to_bits()) { nan1_d(fpcr, value) } else { rounded }
 }
 
-/// `toint_s`. Saturating FP32-to-integer. NaN becomes 0. `fbits` is fixed-point scale.
 @overflow(wrap)
 pub fn toint_s(fpcr: u64, value_in: f32, rm: i32, fbits: u32, ib: i32, uns: bool) -> u64 {
     let value = fz_s(fpcr, value_in)
@@ -573,7 +565,6 @@ pub fn toint_s(fpcr: u64, value_in: f32, rm: i32, fbits: u32, ib: i32, uns: bool
     }
 }
 
-/// `toint_d`. Saturating FP64-to-integer. NaN becomes 0. `fbits` is fixed-point scale.
 @overflow(wrap)
 pub fn toint_d(fpcr: u64, value_in: f64, rm: i32, fbits: u32, ib: i32, uns: bool) -> u64 {
     let value = fz_d(fpcr, value_in)

@@ -1,8 +1,5 @@
 namespace rt_module
 
-// NSO0 header validation, layout sizing, segment placement, BSS clearing,
-// SHA-256 segment hash verification, build-id extraction, and ExeFS intake.
-
 pub const LZ4_ERR_CORRUPT: i64 = -1
 pub const NSO_ERR_HASH_BASE: i64 = -40
 pub const NSO_BUILD_ID_OFF: u64 = 0x40
@@ -10,9 +7,6 @@ pub const NSO_BUILD_ID_LEN: u64 = 32
 pub const NSO_HASH_OFF: u64 = 0xa0
 const EXEFS_SLACK: u64 = 1u64 << 20
 
-/// Decompresses an LZ4 raw block from `src[src_off..src_off+src_len]` into the
-/// independently bounded slice `dst[dst_off..dst_off+dst_len]`.
-/// Returns bytes written or `LZ4_ERR_CORRUPT` (-1).
 pub fn decompress_range(
     src: [u8],
     src_off: u64,
@@ -46,8 +40,7 @@ pub fn decompress_range(
     decoded.to_i64()
 }
 
-/// Decompresses an LZ4 raw block from `src` into `dst`.
-/// Returns the exact number of bytes written, or `LZ4_ERR_CORRUPT` (-1).
+/// Returns bytes written or `LZ4_ERR_CORRUPT`.
 pub fn decompress_block(src: [u8], mut dst: [u8]) -> i64 {
     decompress_range(src, 0, src.len(), mut dst, 0, dst.len())
 }
@@ -88,8 +81,6 @@ priv fn read_seg(
     (true, file_off, mem_off, size, file_len, compressed)
 }
 
-/// Validates an NSO0 image header and segment table against `layout_size`.
-/// Populates `info` and returns `NSO_OK` (0) or a negative `NSO_ERR_*` code.
 pub fn nso_probe(raw: [u8], layout_size: u64, mut info: NsoInfo) -> i64 {
     if raw.len() < 0x100 {
         return NSO_ERR_TRUNCATED
@@ -142,8 +133,7 @@ pub fn nso_probe(raw: [u8], layout_size: u64, mut info: NsoInfo) -> i64 {
     NSO_OK
 }
 
-/// Decompresses/copies all 3 NSO0 segments into zeroed `image`.
-/// Returns `NSO_OK` (0) or a negative `NSO_ERR_*` code.
+/// `image` must be zeroed, since gaps and bss are left untouched.
 pub fn nso_place(raw: [u8], mut image: [u8]) -> i64 {
     if raw.len() < 0x100 {
         return NSO_ERR_TRUNCATED
@@ -190,7 +180,6 @@ pub fn nso_place(raw: [u8], mut image: [u8]) -> i64 {
     NSO_OK
 }
 
-/// Extracts the 32-byte NSO0 module build-id at header offset `0x40..0x60`.
 pub fn nso_build_id(raw: [u8]) -> Option<[u8; 32]> {
     if raw.len() < 0x100 || !raw[0..4].eq(b"NSO0") {
         return .None
@@ -202,14 +191,11 @@ pub fn nso_build_id(raw: [u8]) -> Option<[u8; 32]> {
     .Some(out)
 }
 
-/// Returns `true` iff `raw` is an NSO0 image whose 32-byte build-id matches `expected`.
 pub fn verify_build_id(raw: [u8], expected: [u8; 32]) -> bool {
     let .Some(actual) = nso_build_id(raw) else { return false }
     actual[0..32].eq(expected[0..32])
 }
 
-/// Verifies SHA-256 hashes for any NSO0 segment whose hash-check flag bit (bits 3..5) is set.
-/// Returns `NSO_OK` (0) or `NSO_ERR_HASH_BASE - segment` on mismatch.
 pub fn verify_nso_hashes(raw: [u8], image: [u8]) -> i64 {
     if raw.len() < 0x100 {
         return NSO_ERR_TRUNCATED
@@ -279,7 +265,6 @@ priv fn io_kind_detail(kind: std.sys.IoKind) -> str {
     }
 }
 
-/// Reads one ExeFS file, capped at `2 * entry.size + 1 MiB` so a huge file cannot exhaust memory.
 pub fn exefs_read(dir: str, entry: LayoutEntry) -> Vec<u8> needs { std.sys.Fs } fails { LoadError } {
     let path = std.path.join(dir, entry.name.as_str())
     let name = entry.name
@@ -303,7 +288,6 @@ pub fn exefs_read(dir: str, entry: LayoutEntry) -> Vec<u8> needs { std.sys.Fs } 
     }
 }
 
-/// Probes, places, decompresses, and verifies SHA-256 segment hashes of an NSO0 image.
 pub fn decode_nso(raw: [u8], name: ModuleName, layout_size: u64) -> NsoImage fails { LoadError } {
     let info = NsoInfo { image_size: 0, text_end: 0, data_off: 0 }
     let rc = nso_probe(raw, layout_size, mut info)
@@ -331,7 +315,6 @@ pub fn decode_nso(raw: [u8], name: ModuleName, layout_size: u64) -> NsoImage fai
     }
 }
 
-/// Decodes an NSO0 image and verifies its 32-byte build-id matches `expected_build_id`.
 pub fn decode_nso_with_build_id(
     raw: [u8],
     name: ModuleName,

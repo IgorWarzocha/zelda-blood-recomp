@@ -1,8 +1,5 @@
 namespace guest_lift
 
-// `.eh_frame_hdr`, CIE/FDE procedure extents, and LSDA landing pads
-// (matching `compiled-guest/codegen/recomp/unwind.py`, `module.py`, and `jumptables.py`).
-
 @derive(Copy, Eq)
 pub struct RangeU64 {
     pub start: u64
@@ -194,7 +191,6 @@ fn fde_encoding(img: [u8], cie: u64, record: u64) -> Option<u8> {
     if aug_end == aug_start || img[aug_start] != 'z' {
         return .None
     }
-    // Check uniqueness of augmentation chars.
     for i in aug_start..aug_end {
         for j in (i + 1u64)..aug_end {
             if img[i] == img[j] {

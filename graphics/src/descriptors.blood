@@ -1,24 +1,16 @@
 namespace graphics
 
-// The tables shaders look textures and samplers up in.
-//
-// The game fills slots of its pools and hands shaders their numbers. Every pool
-// has a run of the device's own table, so a shader adds the pool's start to the
-// game's number. Slots the game leaves empty hold null descriptors.
-
 @derive(Copy)
 priv struct Table {
-    /// The memory the game set aside for the pool. We never write there, but it
-    /// tells pools apart.
     place: u64
     count: u32
     sampler: bool
-    /// First slot in the device's table.
+    /// First slot in the device heap.
     base: u32
     live: bool
-    /// Where shaders find what descriptors cannot tell them.
+    /// Sideband address of the per-slot metadata shaders read.
     facts: u64
-    /// The image of ours in the last slot, if any.
+    /// Host image placed in the extra last slot, or 0.
     lent: u64
 }
 
@@ -26,20 +18,18 @@ priv struct Table {
 priv struct Entry {
     texture: u64
     look: Look
-    /// The game put it there for shaders to store to.
+    /// The game registered it as a storage image.
     stored: bool
-    /// Shaders can store to it.
+    /// A storage descriptor is in place.
     open: bool
 }
 
-/// What the game put in a slot.
 @derive(Copy)
 pub struct Placed {
     pub texture: u64
     pub parts: Parts
 }
 
-/// A sampler as shaders of fractions and of whole numbers need it.
 priv struct Pair {
     fraction: gpu.Sampler
     whole: gpu.Sampler
@@ -47,26 +37,25 @@ priv struct Pair {
 
 pub struct Descriptors {
     priv tables: Vec<Table>
-    /// By table and slot.
+    /// Keyed by `key(table, slot)`.
     priv entries: Map<u64, Entry>
-    /// Reverse index from texture ID to packed `(table << 32) | slot` keys.
     priv by_texture: Map<u64, Vec<u64>>
-    /// The game uses few different samplers, so they are kept.
     priv samplers: Map<SamplerSpec, Pair>
     priv placed: Map<u64, SamplerSpec>
+    /// Slots shaders have stored through. The game refills them every frame, so they reopen eagerly.
+    priv stores: Set<u64>
     priv arena: vulkan_sys.CallArena
 }
 
 pub fn Descriptors.new() -> Descriptors {
-    Descriptors { tables: [], entries: Map.new(), by_texture: Map.new(), samplers: Map.new(), placed: Map.new(), arena: vulkan_sys.CallArena.new() }
+    Descriptors { tables: [], entries: Map.new(), by_texture: Map.new(), samplers: Map.new(), placed: Map.new(), stores: Set.new(), arena: vulkan_sys.CallArena.new() }
 }
 
 priv fn key(table: u64, slot: u32) -> u64 {
     (table << 32) | slot.to_u64()
 }
 
-/// The table for a pool of `count` slots at a place in memory. One for textures
-/// has a slot more, which the game does not know of.
+/// Texture tables get one extra slot, hidden from the game, for `lend`.
 pub fn Descriptors.open(
     mut d: Descriptors,
     mut g: gpu.Gpu,
@@ -99,7 +88,7 @@ pub fn Descriptors.open(
     d.tables.len() - 1
 }
 
-/// First slot of a table in the device's own, and how many it has.
+/// Returns (first slot in the device heap, slot count).
 pub fn Descriptors.size(d: Descriptors, table: u64) -> (u32, u32) {
     (d.tables[table].base, d.tables[table].count)
 }
@@ -108,8 +97,7 @@ pub fn Descriptors.facts(d: Descriptors, table: u64) -> u64 {
     d.tables[table].facts
 }
 
-/// Put a texture in a slot for shaders to sample, or to store to. Shaders may
-/// use it the other way as well, as they can on the console.
+/// As on the console, shaders may store to a sampled slot and sample a stored one.
 pub fn Descriptors.put_texture(
     mut d: Descriptors,
     mut t: Textures,
@@ -145,6 +133,8 @@ pub fn Descriptors.put_texture(
             }
         }
         let _ = d.open_slot(t, mut g, table, slot)?
+    } else if d.stores.contains(at) {
+        let _ = d.open_slot(t, mut g, table, slot)?
     }
     let spec = try {
         t.view(g.device, texture, look, .Sampled)?
@@ -167,8 +157,6 @@ pub fn Descriptors.put_texture(
     d.tell(mut g, to, slot, t.facts(texture, spec), ordered)?
 }
 
-/// Re-encode existing descriptor slots referencing a texture after its backing
-/// image was replaced (e.g. promoted to include `VK_IMAGE_USAGE_STORAGE_BIT`).
 priv fn Descriptors.refresh_texture(
     mut d: Descriptors,
     t: Textures,
@@ -211,13 +199,11 @@ priv fn Descriptors.refresh_texture(
     }
 }
 
-/// The texture in a slot.
 pub fn Descriptors.shown(d: Descriptors, table: u64, slot: u32) -> Option<u64> {
     if d.entries.lookup(key(table, slot)) is .Some(e) { .Some(e.texture) } else { .None }
 }
 
-/// Have an opaque picture of ours in the slot the game does not know of, and
-/// say which that is.
+/// Puts an opaque host image in the extra last slot and returns that slot.
 pub fn Descriptors.lend(
     mut d: Descriptors,
     mut g: gpu.Gpu,
@@ -242,7 +228,6 @@ pub fn Descriptors.lend(
     slot
 }
 
-/// Let shaders store to the texture in a slot. Says no if they cannot.
 priv fn Descriptors.open_slot(
     mut d: Descriptors,
     t: Textures,
@@ -262,7 +247,6 @@ priv fn Descriptors.open_slot(
     true
 }
 
-/// Set what shaders know about a texture slot.
 priv fn Descriptors.tell(
     d: Descriptors,
     mut g: gpu.Gpu,
@@ -284,8 +268,6 @@ priv fn push_word(mut bytes: Vec<u8>, word: u32) {
     }
 }
 
-/// Take away what a texture slot has. The game must know that the card has
-/// finished with it, as it must before reusing one.
 pub fn Descriptors.empty(
     mut d: Descriptors,
     mut t: Textures,
@@ -314,8 +296,6 @@ pub fn Descriptors.empty(
     t.let_go(mut g, mut r, old.texture)?
 }
 
-/// Evict every descriptor slot referencing an orphaned finalized texture whose
-/// guest memory has been overwritten or reallocated.
 pub fn Descriptors.evict_texture(
     mut d: Descriptors,
     mut t: Textures,
@@ -331,7 +311,6 @@ pub fn Descriptors.evict_texture(
     }
 }
 
-/// Put a sampler in a slot.
 pub fn Descriptors.put_sampler(
     mut d: Descriptors,
     mut g: gpu.Gpu,
@@ -363,7 +342,6 @@ pub fn Descriptors.put_sampler(
     d.placed.insert(at, spec)
 }
 
-/// The texture in a slot shaders store to, and which parts of it they reach.
 pub fn Descriptors.find_stored(
     mut d: Descriptors,
     mut t: Textures,
@@ -380,11 +358,14 @@ pub fn Descriptors.find_stored(
             d.refresh_texture(t, mut g, e.texture, std.u64.MAX)?
         }
     }
-    if !d.open_slot(t, mut g, table, slot)? { return .None }
+    if !e.open {
+        if !d.open_slot(t, mut g, table, slot)? { return .None }
+        let _ = d.stores.insert(at)
+    }
     .Some(Placed { texture: e.texture, parts: t.parts_of(e.texture, e.look, true) })
 }
 
-/// The memory behind some pools, or behind textures in them, is gone.
+/// Call after `Textures` has marked the textures in this range lost.
 pub fn Descriptors.forget(
     mut d: Descriptors,
     mut t: Textures,
@@ -426,8 +407,7 @@ pub fn Descriptors.forget(
     }
 }
 
-/// Let go of everything once the commands recorded so far have finished.
-/// The textures go on their own.
+/// Does not release the textures held by entries.
 pub fn Descriptors.retire(
     move d: Descriptors,
     mut g: gpu.Gpu

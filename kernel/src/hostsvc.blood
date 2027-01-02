@@ -1,11 +1,5 @@
 namespace kernel
 
-// SVC entry cases from `svc.c` that are not core scheduler primitives:
-// - Memory SVC routing + main-stack overlap rejection + direct memory SVC helper
-// - IPC SVC routing
-// - ExitProcess (0x07), Break (0x26), OutputDebugString (0x27), GetInfo (0x29)
-// Mirrors `kernel/src/hostsvc.rs`.
-
 priv const PROGRAM_ID: u64 = 0x0400_4860_24de_c000u64
 priv const SYSTEM_RESOURCE_BUDGET: u64 = 32u64 << 20
 
@@ -51,7 +45,6 @@ priv fn Kernel.guest_break(
     mut k: Kernel,
     mut regs: Registers
 ) -> Exec needs { memory.GuestIo } fails { KernelError } {
-    // Break's payload is diagnostic, not an obligatory guest-memory load.
     let result: Option<u32> = if regs.x[1] != 0u64 && regs.x[2] >= 4u64 {
         match try k.words.read_u32(regs.x[1]) {
             .Ok(v) => .Some(v)

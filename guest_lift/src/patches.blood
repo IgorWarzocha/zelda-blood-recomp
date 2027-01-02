@@ -1,7 +1,5 @@
 namespace guest_lift
 
-// Patch table parser, validator, and image overlay (matching `compiled-guest/codegen/recomp/patches.py`).
-
 pub const PATCH_PAGE_SIZE: u64 = 0x1000u64
 
 @derive(Eq)
@@ -358,7 +356,6 @@ pub fn parse_patches(text: str, path: str, mods: [PlacedModule]) -> PatchTable f
     }
     table.page = page
 
-    // Validate build guards and conflicts.
     for i in 0..table.images.len() {
         let mname = table.images[i].mod_name
         if !table.builds.contains(mname) {
@@ -472,7 +469,6 @@ pub fn check_and_apply_patches(
             fail err_msg("$mod_name+0x${hex_lower(sp.back_edge)}: not a direct branch to spin head")
         }
     }
-    // Apply unconditional image patches.
     for i in 0..table.images.len() {
         let im = table.images[i]
         if im.mod_name != mod_name {

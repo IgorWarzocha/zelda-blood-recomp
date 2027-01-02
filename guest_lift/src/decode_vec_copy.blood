@@ -1,8 +1,5 @@
 namespace guest_lift
 
-// Value-only vector copies, fixed lane routing, and GPR/vector transfers.
-// Reuses `cpu_runtime.decode_float` and `cpu_runtime.decode_vector_copy`.
-
 fn vc_narrow(mut insn: Insn, e: u32, size: u32) -> u32 {
     match size {
         8u32 => insn.op1(.Zext8, e)

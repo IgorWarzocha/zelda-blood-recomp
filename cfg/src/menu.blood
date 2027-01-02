@@ -1,28 +1,20 @@
 namespace cfg
 
-// Menu rows (`CfgMeta`) combining `menu_screen`, `menu_play`, and runtime rows.
-
-/// When a menu setting is read.
 @derive(Copy, Eq)
 pub enum Apply {
-    /// The menu can change it while the game runs.
     Live
-    /// Read at start.
     Restart
 }
 
-/// One menu row (`CfgMeta`).
 @derive(Eq)
 pub struct SettingMeta {
     pub key: str
-    /// What the consumer uses when the key is unset. Empty means no fixed default.
     pub default_value: str
-    /// `0|1`, `mailbox|fifo|immediate`, a range `0..300`, or `.None` for free text.
+    /// `a|b|c` choices or a `min..max` range; `.None` is free text.
     pub values: Option<str>
     pub apply: Apply
 }
 
-/// Screen and frame-rate menu rows (`cfg/src/menu/menu_screen.rs`).
 pub fn menu_screen_rows() -> Vec<SettingMeta> {
     [
         SettingMeta { key: "FULLSCREEN", default_value: "0", values: .Some("0|1"), apply: .Live },
@@ -42,7 +34,6 @@ pub fn menu_screen_rows() -> Vec<SettingMeta> {
     ]
 }
 
-/// Gameplay, audio, language, and input menu rows (`cfg/src/menu/menu_play.rs`).
 pub fn menu_play_rows() -> Vec<SettingMeta> {
     [
         SettingMeta {
@@ -67,19 +58,16 @@ pub fn menu_play_rows() -> Vec<SettingMeta> {
     ]
 }
 
-/// Runtime-only rows (`cfg/src/menu/mod.rs`).
 pub fn menu_runtime_rows() -> Vec<SettingMeta> {
     [
         SettingMeta { key: "INPUT_RECORD", default_value: "", values: .None, apply: .Restart }
     ]
 }
 
-/// Total number of menu metadata rows.
 pub fn menu_len() -> u64 {
     menu_screen_rows().len() + menu_play_rows().len() + menu_runtime_rows().len()
 }
 
-/// Looks up one menu row by normalized uppercase key (without `ZELDA_`).
 pub fn menu_by_key(key: str) -> Option<SettingMeta> {
     let screen = menu_screen_rows()
     for row in screen {
@@ -102,7 +90,6 @@ pub fn menu_by_key(key: str) -> Option<SettingMeta> {
     .None
 }
 
-/// Looks up one menu row by zero-based index across `menu_screen`, `menu_play`, and runtime rows.
 pub fn menu_at(index: u64) -> Option<SettingMeta> {
     let screen = menu_screen_rows()
     if index < screen.len() {

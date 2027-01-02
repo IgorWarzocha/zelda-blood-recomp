@@ -1,14 +1,11 @@
 namespace nvn_api
 
-// The window: a few textures the game draws to and shows in turn.
-
 const WINDOW: u32 = 0x444e_4957
 const PICTURES: u64 = 4
 
 priv struct Picture {
     texture: Bound
     taken: bool
-    /// When the card is done showing it.
     free: Moment
 }
 
@@ -16,7 +13,6 @@ struct Window {
     address: u64
     native: u64
     interval: u32
-    /// How many of its pictures take turns.
     active: u64
     next: u64
     crop: Option<[u32; 4]>
@@ -55,7 +51,6 @@ fn builder_texture(at: u64, raw: u64) -> u64 needs { std.Unsafe } {
     if i < guest.load<u32>(at + 16) && i < 4 { guest.load<u64>(at + 32 + i.to_u64() * 8) } else { 0 }
 }
 
-/// How many take turns, which is all of them unless the game said otherwise.
 fn builder_turns(at: u64) -> u32 needs { std.Unsafe } {
     let said = guest.load<u32>(at + 24)
     if said == 0 { guest.load<u32>(at + 16) } else { said }
@@ -89,7 +84,7 @@ fn make_window(f: Front, mut c: cpu.Cpu) needs { std.Unsafe } fails { Stop } {
     }
     guest.store<u32>(to, WINDOW)
     f.windows.with { mut all =>
-        // A window the game threw away without saying so.
+        // The game may reuse a window's memory without finalizing it.
         all.retain { old => old.address != to }
         all.push(move w)
     }
@@ -158,8 +153,6 @@ fn window_get_crop(f: Front, at: u64, to: u64) needs { std.Unsafe } fails { Stop
     guest.store<[u32; 4]>(to, crop)
 }
 
-/// Lends the game the next picture, and tells it, through a sync or by
-/// waiting, when the card is done showing it.
 fn acquire(f: Front, mut c: cpu.Cpu) -> After needs { std.Unsafe } fails { Stop } {
     let at = c.x[0]
     let taken: Option<(u64, Moment)> = f.windows.with { mut all =>
@@ -193,8 +186,7 @@ fn acquire(f: Front, mut c: cpu.Cpu) -> After needs { std.Unsafe } fails { Stop 
     .Wait { until: free, limit: std.u64.MAX, next: .Carry }
 }
 
-/// How many pictures may be on their way to the screen when the game waits for
-/// the display, and when it doesn't.
+/// Maximum frames in flight.
 const PACED: u64 = 1
 const UNPACED: u64 = 4
 

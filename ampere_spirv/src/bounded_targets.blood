@@ -1,8 +1,5 @@
 namespace ampere_spirv
 
-// A bounded source-table domain for indirect branches, conditional on the
-// immutable C1 descriptor. Mirrors Rust `blocks/constant_targets/bounded.rs`.
-
 @derive(Eq)
 pub struct QualifiedSite {
     pub at: u64
@@ -16,7 +13,7 @@ pub struct QualifiedTargets {
     pub sites: Vec<QualifiedSite>
     /// C1 extent the proof reads.
     pub bytes: u32
-    /// Sorted unique byte offsets of the table loads.
+    /// Sorted unique code byte offsets of the table load instructions.
     pub loads: Vec<u32>
 }
 
@@ -37,7 +34,6 @@ pub fn QualifiedTargets.at(q: QualifiedTargets, site: u64) -> Option<Vec<u64>> {
     .None
 }
 
-/// True when a sorted entry lies in `first..=last`.
 priv fn entry_between(entries: [u64], first: u64, last: u64) -> bool {
     let at = lower_bound_u64(entries, first)
     at < entries.len() && entries[at] <= last
@@ -99,8 +95,7 @@ pub fn QualifiedTargets.prove(
         let .Some(domain) = found else {
             return .None
         }
-        // No direct or source-table entry may bypass the definition. The
-        // unqualified certificate includes the failing load's zero path.
+        // No entry may bypass the definition.
         if entry_between(entries, domain.definition + 1, at) {
             return .None
         }
@@ -193,7 +188,6 @@ priv fn uniform_reg(operand: Operand) -> Option<u8> {
     }
 }
 
-/// Reject wrap instead of narrowing the domain.
 priv fn TableDomain.shifted(d: TableDomain, shift: u32) -> Option<TableDomain> {
     if d.last > (std.u32.MAX >> shift) || d.stride > (std.u32.MAX >> shift) {
         return .None
@@ -206,7 +200,6 @@ priv fn TableDomain.shifted(d: TableDomain, shift: u32) -> Option<TableDomain> {
     })
 }
 
-/// Scale a table domain by an immediate unsigned multiplier, rejecting wrap.
 priv fn TableDomain.scaled(d: TableDomain, factor: u32) -> Option<TableDomain> {
     if factor == 0 {
         return .Some(TableDomain { first: 0, last: 0, stride: 1, definition: d.definition })
@@ -236,8 +229,6 @@ priv fn register_domain(guest: Guest, insts: [Inst], at: u64, register: u8, dept
         match insts[cur] {
             .Alu { dest: .Reg { index }, op: .IMnmx { signed, select }, a, b, guard, .. } => {
                 if index == register && !signed && guard.is_always() && select.is_always() {
-                    // An unsigned minimum is bounded even when the other operand
-                    // is arbitrary. Preserve its actual arithmetic and predicate.
                     let left = register_immediate(a)
                     let right = register_immediate(b)
                     let limit = if left is .Some(l) {
@@ -251,8 +242,7 @@ priv fn register_domain(guest: Guest, insts: [Inst], at: u64, register: u8, dept
                 }
             }
             .Native { guard, .. } => {
-                // SHF.L.U32 with a zero high word, immediate shift and low
-                // result is a left shift.
+                // SHF.L.U32 with a zero high word, immediate shift and low result.
                 if word.opcode() == 0x819
                     && guard.is_always()
                     && word.bits(16, 8) == register.to_u32()
@@ -264,7 +254,7 @@ priv fn register_domain(guest: Guest, insts: [Inst], at: u64, register: u8, dept
                     }
                     return value.shifted(word.word(1))
                 }
-                // IMAD rd, ra, imm, RZ (no carry-in/negate/carry-out) scales by `imm`.
+                // IMAD rd, ra, imm, RZ without carry or negation.
                 if word.opcode() == 0x824
                     && guard.is_always()
                     && word.bits(16, 8) == register.to_u32()
@@ -332,8 +322,6 @@ priv fn uniform_domain(guest: Guest, insts: [Inst], at: u64, register: u8, depth
             }
             .Sel { dest: .Ur { index }, floating, cond, a, b, guard } => {
                 if index == register && !floating && guard.is_always() && cond.uniform && cond.slot < 7 {
-                    // `UISETP.LT/LE/GT/GE.U32 UP, UR, limit` paired with
-                    // `USEL UR, UR, limit, UP` is an unsigned clamp to `[0..=limit]`.
                     let (src, limit, take_src_when_true) = if uniform_reg(a) is .Some(s) && uniform_immediate(b) is .Some(l) {
                         (s, l, !cond.negate)
                     } else if uniform_immediate(a) is .Some(l) && uniform_reg(b) is .Some(s) {
@@ -356,7 +344,6 @@ priv fn uniform_domain(guest: Guest, insts: [Inst], at: u64, register: u8, depth
     .None
 }
 
-/// True when `inst` cannot write uniform predicate `pred`.
 pub fn preserves_upred(inst: Inst, pred: u8) -> bool {
     match inst {
         .SetPred { dest, second, uniform, .. } => !uniform || (dest != pred && second != pred)
@@ -367,7 +354,7 @@ pub fn preserves_upred(inst: Inst, pred: u8) -> bool {
             0x290 | 0x890 | 0x291 | 0x891 | 0x292 | 0x892 | 0x2a4 | 0x4a4 | 0x8a4 | 0x2a5
             | 0x8a5 | 0x886 => word.bits(81, 3) != pred.to_u32()
             0x299 | 0x499 | 0x899 | 0xab9 | 0xabb | 0x3c2 | 0x3c4 => true
-            // Rejects instructions with unknown effects.
+            // URZ is never written, so this admits only known instructions.
             _ => preserves_ur(inst, 63)
         }
         .Branch { .. } | .Exit { .. } | .Kill { .. } | .Indirect { .. } => false
@@ -393,7 +380,6 @@ priv fn find_unsigned_clamp(
                 && (dest == pred || second == pred)
             {
                 let select_src = if dest == pred { take_src_when_true } else { !take_src_when_true }
-                // `src` is selected only when `src <= limit`, otherwise `limit`.
                 let bounded = if uniform_reg(a) == .Some(src) && uniform_immediate(b) is .Some(c) {
                     match (select_src, cmp) {
                         (true, .Lt) | (false, .Ge) => c <= above

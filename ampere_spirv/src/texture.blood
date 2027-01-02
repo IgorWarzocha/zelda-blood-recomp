@@ -1,6 +1,5 @@
 namespace ampere_spirv
 
-/// Native TEX operand/result packing, shared by provenance and emission.
 pub struct TexOperands {
     pub coordinates: Vec<u8>
     pub handle: Option<u8>
@@ -11,8 +10,7 @@ pub struct TexOperands {
 
 const TEX_DIM_COORD_COUNTS: [u32; 8] = [1, 2, 3, 3, 2, 3, 0, 4]
 
-/// Only ordinary TEX.LZ has an instruction-defined zero LOD independent of
-/// fragment derivatives or a guest LOD/bias register.
+/// Plain 2D TEX.LZ: implicit zero LOD, no derivatives.
 pub fn tex_normalized_base_sample(w: Word) -> bool {
     let op = w.opcode()
     if op != 0xb60 && op != 0xf60 && op != 0x361 {
@@ -28,7 +26,6 @@ pub fn tex_normalized_base_sample(w: Word) -> bool {
         && ops.lod.is_none()
 }
 
-/// Packed result registers, including the optional second pair and FP16 pack.
 pub fn tex_destinations(w: Word, count: u64) -> Vec<u8> {
     let first = w.bits(16, 8)
     let second = w.bits(64, 8)

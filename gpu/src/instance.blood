@@ -1,33 +1,22 @@
 namespace gpu
 
-// The Vulkan instance and the choice of graphics card.
-//
-// Only a discrete card on RADV will do. RADV older than Mesa 26.1.4 is refused:
-// it starts a draw's task shaders before the cache flushes queued ahead of them,
-// and the game's draws then stall the GPU until the kernel resets it.
-
 pub const API_VERSION: u32 = vulkan_sys.VK_API_VERSION_1_4
 
-/// The chosen card and what is fixed about it.
 pub struct Adapter {
     pub physical: u64
     pub name: str
-    /// Queue family that can draw, compute and present.
     pub family: u32
     pub memory: vulkan_sys.VkPhysicalDeviceMemoryProperties
     pub limits: vulkan_sys.VkPhysicalDeviceLimits
     pub api_version: u32
 }
 
-/// Mesa defaults for this process. A value the user set wins.
-/// Call before anything else starts a thread or loads Vulkan.
+/// Call before starting threads or loading Vulkan.
 pub fn configure_driver(cache: std.ffi.CStr) needs { vulkan_sys.VulkanRaw } {
     vulkan_sys.VulkanRaw.default_env(c"MESA_SHADER_CACHE_DIR", cache)
-    // Keep the game's pipelines beyond Mesa's 1 GB cache.
     vulkan_sys.VulkanRaw.default_env(c"MESA_SHADER_CACHE_MAX_SIZE", c"10G")
-    // Let Mesa submit to the kernel while we record.
     vulkan_sys.VulkanRaw.default_env(c"MESA_VK_ENABLE_SUBMIT_THREAD", c"true")
-    // FSR's 8-bit matrix path on RDNA 4.
+    // Needed for FSR's FP8 path.
     vulkan_sys.VulkanRaw.default_env(c"radv_cooperative_matrix2_nv", c"true")
 }
 
@@ -62,7 +51,6 @@ fn device_extensions(
     extension_names(vulkan_sys.VkExtensionProperties.read_all(a, list, a.read_u32(n).to_u64()))
 }
 
-/// Copy names in and return the address of the array of their addresses.
 fn put_names(mut a: vulkan_sys.CallArena, names: [str]) -> u64 needs { vulkan_sys.VulkanMemory } {
     let at: Vec<u64> = []
     for name in names {
@@ -71,7 +59,6 @@ fn put_names(mut a: vulkan_sys.CallArena, names: [str]) -> u64 needs { vulkan_sy
     a.put_u64s(at)
 }
 
-/// Open the instance with the extensions the window system asked for.
 pub fn open_instance(
     required: [str]
 ) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
@@ -91,7 +78,7 @@ pub fn open_instance(
     if available.contains("VK_KHR_wayland_surface") {
         names.push("VK_KHR_wayland_surface")
     }
-    // Gamescope may add swapchain maintenance to the device, which needs both.
+    // Gamescope may enable swapchain maintenance, which needs both.
     if available.contains("VK_KHR_get_surface_capabilities2") && available.contains("VK_EXT_surface_maintenance1") {
         names.push("VK_KHR_get_surface_capabilities2")
         names.push("VK_EXT_surface_maintenance1")
@@ -119,8 +106,7 @@ pub fn open_instance(
     instance
 }
 
-/// Mesa's own version is older than the first with ordered task shaders.
-/// A version that cannot be read is allowed.
+/// RADV before 26.1.4 starts task shaders ahead of queued cache flushes, hanging the GPU.
 priv fn before_task_flush(info: str) -> bool {
     let parts: Vec<u64> = []
     let current = Option<u64>.None
@@ -158,7 +144,6 @@ priv fn before_task_flush(info: str) -> bool {
     parts[2] < 4
 }
 
-/// The first family that can draw, compute and present to `surface`.
 priv fn present_family(
     mut a: vulkan_sys.CallArena,
     physical: u64,
@@ -252,7 +237,6 @@ priv fn local_bytes(m: vulkan_sys.VkPhysicalDeviceMemoryProperties) -> u64 {
     best
 }
 
-/// The usable card with the most memory of its own.
 pub fn select_adapter(
     instance: u64,
     surface: u64

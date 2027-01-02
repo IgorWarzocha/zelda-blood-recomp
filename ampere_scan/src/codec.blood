@@ -1,7 +1,5 @@
 namespace ampere_scan
 
-// How a shard spells the choices a shader was compiled with.
-
 @derive(Eq, Show)
 struct Garbled {
     detail: str

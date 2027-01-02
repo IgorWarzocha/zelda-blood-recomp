@@ -12,7 +12,7 @@ I still have not played through the whole game. Kokiri Forest, the Lost Woods, m
 
 ## Performance: Blood + LLVM-23 vs Rust
 
-Measured on an AMD Ryzen 7 5800X3D (`znver3`) with an AMD Radeon RX 9070 XT on Mesa RADV `26.3.1` at native 1080p with FSR 4.1 Native AA and uncapped presentation, using the same Kokiri Forest save:
+Measured in December 2026 on an AMD Ryzen 7 5800X3D (`znver3`) with an AMD Radeon RX 9070 XT on Mesa RADV `26.3.1` at native 1080p with FSR 4.1 Native AA and uncapped presentation, using the same Kokiri Forest save. Current numbers are in [PERF-REPORT.md](PERF-REPORT.md).
 
 | Metric | Blood + LLVM-23 (`blood` branch) | Earlier Blood + Cranelift | Rust (`rust` branch, Dec 2026) |
 | --- | --- | --- | --- |
@@ -24,18 +24,18 @@ Measured on an AMD Ryzen 7 5800X3D (`znver3`) with an AMD Radeon RX 9070 XT on M
 | Guest `.text` size | **437.8 MiB** | 477.0 MiB | — |
 | Live shader compiles | **0** | 0 | 0 |
 
-Guest code compiles in one command (`zelda build guest`) in about four minutes across 16 threads with native `znver3` tuning, hot-cluster `-O2` cross-function inlining, and a fast `mem2reg` + `CodeGenLevelNone` tier for gigantic cold functions. The host builds with `BLOOD_CPU=znver3 --release --opt 3 --lto thin --symbols` in about 25 seconds.
+Guest code compiles in one command (`zelda build guest`) in about four minutes across 16 threads with native `znver3` tuning, hot-cluster `-O2` cross-function inlining when given `--layout-profile`, and a fast `mem2reg` + `CodeGenLevelNone` tier for gigantic cold functions. The host builds with `BLOOD_CPU=znver3 --release --opt 3 --lto thin --symbols` in about 25 seconds.
 
 ## Requirements
 
 - **OS and CPU:** x86-64 Linux with `/dev/udmabuf` readable by your user for zero-copy guest memory sharing.
 - **GPU and driver:** Vulkan 1.4 GPU with descriptor heaps, graphics pipeline libraries, sparse buffer residency, and cooperative matrix support on RDNA 4. Tested on AMD Radeon RX 9070 XT with Mesa RADV `26.3.1`.
 - **Toolchains:**
-  - [Blood](https://github.com/anomalyco/blood) `0.0.23` at `~/.blood/bin/blood`.
+  - [Blood](https://github.com/anomalyco/blood) `0.0.30` at `~/.blood/bin/blood`.
   - System `libLLVM-23` (`/usr/include/llvm-c`), Clang, and LLD for `llvm_sys/` and `guest_lift/`.
   - `glslc` from `shaderc` for `zelda gen-kernels`.
-- **System libraries:** `SDL3`, `libopus`, `libavcodec`, `libavutil`, `libvulkan`, and `SPIRV-Tools`.
-- **Benchmarking and screenshots:** `gamescope`, `gamescopectl`, `ffmpeg`, and optional `perf`.
+- **System libraries:** `SDL3`, `libopus`, `libavcodec`, `libavutil`, `libzstd`, `jemalloc`, and `libvulkan`.
+- **Benchmarking and screenshots:** `gamescope`, `gamescopectl`, `ffmpeg`, and optional `perf`. Validating shaders by hand needs `spirv-val` and `spirv-dis` from `SPIRV-Tools`.
 - **Optional FSR:** AMD FidelityFX SDK 2.4 Vulkan binaries and [DuIslingr/ffx-vk-linux](https://github.com/DuIslingr/ffx-vk-linux) in `private-game/fsr-sdk/`. Without them, the game runs at native 1080p without FSR upscaling.
 - **Maintainer-only Python scripts:** Python 3 is only used by the two offline codegen scripts kept in [tools/](tools/) (`gen_blood_vulkan.py` for regenerating bindings from `vk.xml` and `bake-hud-font.py` for rasterising Roboto HUD glyphs).
 
@@ -64,6 +64,7 @@ Build `zelda` and `zelda-ctl` first, then run the full guest and host build:
 BLOOD_CPU=znver3 ~/.blood/bin/blood build host.main --release --opt 3 --lto thin --symbols -o build/blood/zelda
 ln -sfn "$PWD/build/blood/zelda" ~/.local/bin/zelda
 zelda build all
+ln -sfn result-blood-znver3/oot-rust-native.so build/compiled-guest/oot-rust-native.so
 ```
 
 `zelda build guest` runs manifest generation, parallel tiered LLVM-23 + entry shim emission, in-process ELF metadata (`guest_image/`), gateway assembly, `ld.lld` linking, and receipt generation in one command. See [compiled-guest/README.md](compiled-guest/README.md) for layout profiles, patch files, and individual `guest-lift` subcommands.
@@ -73,17 +74,19 @@ zelda build all
 One `zelda` command covers playing, building, and profiling:
 
 ```sh
-zelda                                        # play directly on your desktop (zero logging overhead)
+zelda                                        # play directly on your desktop
 zelda build [host|bridge|lift|ctl|guest|all] # rebuild host (znver3, opt=3, ThinLTO), bridge, lift, or guest .so
 zelda bench --static --no-build              # headless Gamescope Forest benchmark + verdict + screenshots
 zelda bench --static --no-build --gpu-stats --gpu-shaders --profile-cpu
-zelda ab LIB_A LIB_B --rounds 2              # alternating A/B comparison to cancel clock drift
+zelda ab LIB_A LIB_B --rounds 2              # alternating A/B comparison of two guest libraries to cancel clock drift
 zelda verdict [RUN]                          # headline FPS, GPU busy/bubble, clocks, memory, warnings
 zelda report [RUN]                           # write committed PERF-REPORT.md from a clean bench run
-zelda compare [BASE] [CAND]                  # compare candidate against pinned baseline
+zelda compare [BASE] [CAND]                  # compare candidate against pinned baseline, or two given runs
 zelda pin [RUN]                              # pin a run as the new baseline
 zelda runs                                   # list recent performance runs
 zelda gen-kernels                            # compile gpu/shaders/ into gpu/src/kernels.blood
+zelda watch                                  # follow live events from a running game
+zelda notify MESSAGE                         # show a message in a running game
 ```
 
 Host `zelda build host --pgo generate` and `--pgo use=PATH` pass straight through to Blood's built-in PGO flags.
@@ -100,7 +103,7 @@ On the first launch after a driver update or host rebuild, the runtime compiles 
 
 - **`/dev/udmabuf refused ...`:** grant your user access to `/dev/udmabuf` with a udev rule or membership in `kvm` or `render`.
 - **`playing without FSR`:** `private-game/fsr-sdk/` is missing or incomplete, or the GPU lacks required FSR features. The game continues at native resolution.
-- **Shader cache rebuilds after updating:** preparation keys on the host binary, `romfs.bin`, and Vulkan driver pipeline cache UUID. Clearing `build/profile-blood/shaders/` forces a clean pre-compile without touching saves.
+- **Shader cache rebuilds after updating:** preparation keys on the host binary, `romfs.bin`, and Vulkan driver pipeline key. Clearing `build/profile-blood/shaders/` forces a clean pre-compile without touching saves.
 - **Low headless `mclk` warning:** `zelda verdict` warns when median GPU memory clock sits below 900 MHz during a run so clock-floor quirks do not silently skew comparisons.
 
 ## Contributing

@@ -1,7 +1,5 @@
 namespace gpu
 
-// Variable rate shading: one fragment shader run covering several pixels.
-
 @derive(Copy)
 pub struct Rate {
     pub width: u32
@@ -14,18 +12,16 @@ pub struct RateCaps {
     pub combiners: bool
     pub texel_width: u32
     pub texel_height: u32
-    /// Fragment sizes the card can shade at, in the driver's order.
     pub rates: Vec<Rate>
     pub with_shader_sample_mask: bool
 }
 
-/// Vulkan's packed size: two bits of log2 height, then two of log2 width.
+/// Bits 0-1 log2 height, bits 2-3 log2 width.
 pub fn rate_extent(encoded: u32) -> (u32, u32) {
     (1u32 << ((encoded >> 2) & 3), 1u32 << (encoded & 3))
 }
 
-/// The guest's rate if the card has it, otherwise the largest one that tiles it.
-/// Coverage never changes; a finer rate only shades more often than the guest would.
+/// Falls back to the largest rate that tiles the guest's; coverage is unaffected.
 pub fn RateCaps.refine(c: RateCaps, encoded: u32, full_rate: bool, samples: u32) -> u32 fails { Error } {
     if encoded & (std.u32.MAX ^ 15) != 0 {
         fail .Unsupported
@@ -38,7 +34,6 @@ pub fn RateCaps.refine(c: RateCaps, encoded: u32, full_rate: bool, samples: u32)
         if !fits || (full_rate && (r.width != 1 || r.height != 1)) {
             continue
         }
-        // Largest area, then squarest, then widest; the last of equals wins.
         let better = if best is .Some(b) {
             let (w, h) = b
             let area = r.width * r.height
@@ -55,7 +50,6 @@ pub fn RateCaps.refine(c: RateCaps, encoded: u32, full_rate: bool, samples: u32)
     (w.trailing_zeros() << 2) | h.trailing_zeros()
 }
 
-/// None unless rates can come from an image we can also write from a shader.
 fn query_rates(s: Support, physical: u64) -> Option<RateCaps> needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
     if s.rate.pipeline_fragment_shading_rate == 0 || s.rate.attachment_fragment_shading_rate == 0 {
         return .None
@@ -72,7 +66,7 @@ fn query_rates(s: Support, physical: u64) -> Option<RateCaps> needs { vulkan_sys
         || limits.fragment_shading_rate_with_sample_mask == 0 {
         return .None
     }
-    // The guest's rate cells are 16 pixels square and must not split ours.
+    // Host cells must tile the guest's 16x16 cells.
     let texel = limits.min_fragment_shading_rate_attachment_texel_size
     if texel.width == 0 || texel.height == 0 || 16 % texel.width != 0 || 16 % texel.height != 0 {
         return .None

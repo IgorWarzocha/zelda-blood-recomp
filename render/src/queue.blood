@@ -1,29 +1,22 @@
 namespace render
 
-// Running the game's queues.
-//
-// Every queue is a list of steps. They take turns on the one queue the card
-// has, each going on until it is out of work or must wait for something that
-// has not been handed to the card yet. What has been handed over runs in
-// order, so waiting for that takes no more than a barrier.
+// Guest queues interleave on one Vulkan queue. Waiting on already recorded work needs only a barrier.
 
-/// Launches that are worth handing over at once, and those that are when what
-/// is drawn into changes anyway.
+/// Launch counts that trigger a submission at once, and at a pass boundary.
 priv const FULL: u64 = 768
 priv const PLENTY: u64 = 384
-/// What is worth it at a pass boundary when the card is idle.
+/// Thresholds to submit at a pass boundary when the GPU is starving.
 priv const HUNGRY_DRAWS: u64 = 64
 priv const HUNGRY_DISPATCHES: u64 = 16
-/// What is worth splitting an open pass for when the card is truly idle.
+/// Thresholds to split an open pass when the GPU is starving.
 priv const MID_PASS_DRAWS: u64 = 128
 priv const MID_PASS_DISPATCHES: u64 = 32
-/// Launches between mid-pass checks for an idle card.
+/// Launches between mid-pass starvation checks.
 priv const GLANCE: u64 = 64
-/// Lists called from lists called from lists.
 priv const DEEPEST: u64 = 8
-/// Bits of a barrier that show others arguments and shader writes.
+/// NVN barrier bits ORDER_INDIRECT_DATA and INVALIDATE_SHADER.
 const SHOWS_WRITES: u32 = 0x28
-/// What a list's control memory counts for.
+/// Control memory bytes charged per list.
 priv const CONTROL_BYTES: u64 = 64
 enum Step {
     Lists { lists: Vec<u64> }
@@ -64,15 +57,13 @@ fn StepQueue.pop_front(mut s: StepQueue) -> Option<Step> {
 struct Queue {
     number: u32
     lane: Lane
-    /// Oldest first.
     steps: StepQueue
-    /// Lists of the step being run that are still to come, last first.
+    /// Remaining lists of the current step, in reverse order.
     lists: Vec<u64>
-    /// Next command address in the list being run and in those that called it.
+    /// Call stack of next command addresses, innermost last.
     calls: Vec<u64>
-    /// Reusable scratch list of readers for `Lane.foresee`.
     ahead: Vec<nvn_api.Reader>
-    /// Bytes of commands and control run since the game was last told.
+    /// Unreported (command, control) bytes.
     ran: (u64, u64)
 }
 
@@ -84,7 +75,6 @@ priv fn Queue.count(mut q: Queue, commands: u64, control: u64) {
     q.ran = (q.ran.0 + commands, q.ran.1 + control)
 }
 
-/// Tell the game how much has been run.
 fn Queue.report(mut q: Queue, f: nvn_api.Front) {
     let (commands, control) = std.mem.replace(mut q.ran, (0, 0))
     if commands + control > 0 {
@@ -122,8 +112,6 @@ priv fn hash_guest_bytes(base_ptr: u64, bytes: u64) -> u64 needs { std.Unsafe } 
     h ^ (h >> 33)
 }
 
-/// Detect in-place CPU repaints of visible pitch-linear R8 2D glyph atlases
-/// once per frame without heap allocations.
 priv fn World.refresh_linear_r8(mut w: World) needs { std.Unsafe } {
     let n = w.card.textures.linear_r8_count()
     if n == 0 {
@@ -138,8 +126,6 @@ priv fn World.refresh_linear_r8(mut w: World) needs { std.Unsafe } {
     }
 }
 
-/// Run until there is nothing left or something to wait for. Says whether
-/// anything was done.
 fn Queue.run(
     mut q: Queue,
     mut w: World,
@@ -156,7 +142,7 @@ fn Queue.run(
         }
         if !q.lists.is_empty() {
             q.calls.push(q.lists.pop() ?? nvn_api.EMPTY_LIST)
-            // Nobody knows yet whether the samples will be asked for.
+            // Not yet known whether samples will be queried.
             q.lane.counting = true
             continue
         }
@@ -172,7 +158,7 @@ fn Queue.run(
                 }
                 w.wait_on_card()?
             } else if front is .Show { .. } {
-                // The window's thread must not wait for what the card may never get.
+                // The present thread must not wait on withheld work.
                 w.check_gate()?
                 if w.gates.shut.is_some() {
                     w.card.flush_uploads()?
@@ -206,8 +192,7 @@ fn Queue.run(
     }
 }
 
-/// Run the list on top. False when it has to wait, which it then does before
-/// the same command.
+/// False if blocked. The same command is retried next time.
 priv fn Queue.run_list(
     mut q: Queue,
     mut w: World,
@@ -321,8 +306,6 @@ priv fn Queue.run_list(
                     Fault { why, value } => w.complain(why, value)
                     _ => w.check_card(head.op)?
                 }
-                // Stopping halfway through a pass only pays off for huge passes
-                // or when the card is completely idle with enough work to feed it.
                 let launches = w.draws + w.dispatches
                 if launches != launches_before {
                     if w.gates.shut.is_none() {
@@ -340,7 +323,7 @@ priv fn Queue.run_list(
     }
 }
 
-/// Whether anything up to the next reset asks how many samples passed.
+/// Conservatively true if a call or the end of the list comes before a reset.
 priv fn wants_samples(start: u64) -> bool needs { std.Unsafe } {
     let ahead = nvn_api.Reader.new(start)
     while ahead.read() is .Some(head) {
@@ -365,9 +348,6 @@ priv fn addr_hits_written(written: [(u64, u64)], addr: u64) -> bool {
     false
 }
 
-/// Pre-patch `[count, 1, 1]` indirect mesh arguments for the current and
-/// upcoming `DrawMeshIndirect { one: true }` commands up to the next barrier
-/// or unknown-range write, preventing mid-pass `patch_operand` render-pass splits.
 priv fn Lane.foresee_mesh_sizes(
     q: Lane,
     mut w: World,
@@ -456,12 +436,10 @@ priv fn Lane.foresee_mesh_sizes(
     res?
 }
 
-/// Two words that share one of a command's.
 priv fn halves(word: u64) -> (u32, u32) {
     ((word & 0xffff_ffff).to_u32(), (word >> 32).to_u32())
 }
 
-/// Do what a command asks of the card.
 priv fn Lane.perform(
     mut q: Lane,
     mut w: World,
@@ -548,7 +526,6 @@ priv fn Lane.perform(
         .Barrier => {
             w.card.flush_uploads()?
             w.card.recorder.barrier(mut w.card.gpu, head.b)?
-            // Arguments and shader writes that others may now see.
             if head.b & SHOWS_WRITES != 0 {
                 w.card.verdicts.clear()
                 w.card.mesh_sizes.clear()
@@ -574,7 +551,6 @@ test "StepQueue preserves FIFO order across peek-gating, wraparound and growth" 
     assert(q.is_empty())
     assert(q.front().is_none())
 
-    // Interleave pushes and pops across wraparound, then grow beyond initial capacity (16).
     let next_id: u64 = 1
     let expected_id: u64 = 1
     for round in 0..10u64 {
@@ -589,7 +565,6 @@ test "StepQueue preserves FIFO order across peek-gating, wraparound and growth" 
         }
 
         for _ in 0..3u64 {
-            // Verify front() inspection does not consume the oldest item.
             if expected_id % 3 == 0 {
                 let .Some(.Hold { until }) = q.front() else {
                     assert(false)

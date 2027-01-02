@@ -1,9 +1,5 @@
 namespace gpu
 
-// What the renderer turns on, decided from what the driver offers.
-
-/// Dynamic state the driver lets us set while recording. Whatever is off stays
-/// baked into each graphics pipeline.
 @derive(Copy, Eq, Show)
 pub struct DynamicState {
     pub depth_clamp: bool
@@ -14,14 +10,13 @@ pub struct DynamicState {
     pub alpha_to_one: bool
     pub logic_op_enable: bool
     pub logic_op: bool
-    /// Blend enable, equation and write mask, which are only useful together.
+    /// Blend enable, equation and write mask together.
     pub color_blend: bool
     pub provoking_vertex: bool
     pub depth_clip_range: bool
     pub any_topology: bool
 }
 
-/// Whether any state of the third dynamic state extension is usable.
 pub fn DynamicState.any(d: DynamicState) -> bool {
     d.depth_clamp || d.polygon_mode || d.samples || d.sample_mask || d.alpha_to_coverage || d.alpha_to_one
         || d.logic_op_enable || d.color_blend || d.provoking_vertex || d.depth_clip_range
@@ -56,7 +51,6 @@ pub struct MeshLimits {
     pub mesh_total: u32
 }
 
-/// Everything enabled on the device.
 pub struct Caps {
     pub core: vulkan_sys.VkPhysicalDeviceFeatures
     pub dynamic: DynamicState
@@ -70,9 +64,8 @@ pub struct Caps {
     pub max_compute_subgroups: u32
     pub host_query_reset: bool
     pub float16: bool
-    /// 16-bit maths keeps small values and rounds to even, as the guest does.
+    /// Denormals preserved and round-to-even, as on the guest.
     pub preserved_float16: bool
-    /// Shaders may ask for 32-bit denormals to become zero.
     pub flush_denorm32: bool
     pub fma16: bool
     pub fma32: bool
@@ -86,8 +79,6 @@ pub struct Caps {
     pub maintenance10: bool
     pub maintenance9: bool
     pub vertex_input: bool
-    /// A shader may read a vertex attribute as another kind of number, and
-    /// buffers may put it at any address, as the game's card allows.
     pub legacy_vertices: bool
     pub divisors: bool
     pub max_divisor: u32
@@ -131,7 +122,6 @@ priv fn power_of_two(v: u64) -> bool {
     v != 0 && v & (v - 1) == 0
 }
 
-/// The heap needs the push space and alignments our shaders are compiled for.
 priv fn heap_usable(s: Support) -> bool {
     let h = s.heap_limits
     let aligned = [
@@ -146,7 +136,7 @@ priv fn heap_usable(s: Support) -> bool {
     s.heap.descriptor_heap != 0 && s.maintenance5.maintenance5 != 0 && h.max_push_data_size >= 32
 }
 
-/// The 16x16x16 half-float tile the shader compiler lowers matrices to.
+/// The tile shape the shader compiler emits.
 priv fn matrix_usable(
     s: Support,
     physical: u64
@@ -184,14 +174,12 @@ priv fn matrix_usable(
     false
 }
 
-/// FSR's 8-bit matrix path, the one made for RDNA 4.
 priv fn fsr_fp8(s: Support) -> bool {
     s.matrix.cooperative_matrix != 0 && s.float8.shader_float8 != 0 && s.float8.shader_float8_cooperative_matrix != 0
         && s.matrix2.cooperative_matrix_conversions != 0 && s.v11.storage_buffer16_bit_access != 0
         && s.v11.variable_pointers != 0 && s.v12.vulkan_memory_model != 0
 }
 
-/// What FSR lacks on this device, or none when it can run.
 priv fn fsr_missing(s: Support, limits: vulkan_sys.VkPhysicalDeviceProperties) -> Option<str> {
     let rdna4 = limits.device_id == 0x7550
     let fp8 = fsr_fp8(s)
@@ -221,7 +209,6 @@ priv fn fsr_missing(s: Support, limits: vulkan_sys.VkPhysicalDeviceProperties) -
     .None
 }
 
-/// Decide what to enable.
 pub fn choose_caps(
     s: Support,
     adapter: Adapter

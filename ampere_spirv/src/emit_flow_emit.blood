@@ -1,13 +1,10 @@
 namespace ampere_spirv
 
-// Structured control flow emission. Mirrors Rust `emit/flow/loops.rs` and
-// `emit/flow/acyclic.rs`. Identifier allocation order is part of the contract.
-
-/// Labels of the innermost synthetic loop. `merge` is zero outside any loop.
+/// merge is zero outside any loop.
 struct LoopExits {
     merge: u32
     continued: Option<u32>
-    /// Tail choice and predecessor label pairs for the merge phi.
+    /// (value, predecessor) pairs for the merge phi.
     selection: Option<Vec<u32>>
     epilogue: Option<Epilogue>
 }
@@ -25,7 +22,7 @@ fn LoopExits.record(mut this: LoopExits, value: u32, predecessor: u32) {
     }
 }
 
-/// Opens a loop header and its body, returning (header, continue target, merge).
+/// Returns (header, continue, merge).
 priv fn Gen.open_loop(mut g: Gen) -> (u32, u32, u32) {
     let header = g.module.id()
     let run = g.module.id()
@@ -56,7 +53,7 @@ fn Gen.single_pass_scope(mut g: Gen, p: Prepared, plan: FlowPlan, body: [Node], 
     if falls {
         g.module.branch(merge)
     }
-    // This backedge is structurally required and dynamically unreachable.
+    // Structurally required, never reached.
     g.module.label_id(continued)
     g.module.branch(header)
     g.module.label_id(merge)
@@ -89,7 +86,6 @@ fn Gen.natural_loop(
     if g.shared_branch_barrier.contains(latch) {
         g.subgroup_shared_barrier()
     }
-    // Read a do/while predicate after the body and the original barrier.
     let .Branch { guard, .. } = p.insts[latch] else {
         fail .Code
     }
@@ -119,7 +115,6 @@ fn Gen.continue_loop(
         selection: if select_tail { Option<Vec<u32>>.Some([]) } else { .None }
         epilogue: .None
     }
-    // Each original backedge evaluates its own predicate and barrier in the body.
     g.loop_depth += 1
     g.forward_nodes(p, plan, body, mut exits)?
     g.loop_depth -= 1
@@ -130,7 +125,6 @@ fn Gen.continue_loop(
         exits.record(g.false_id, fall)
         g.module.branch(merge)
     }
-    // One synthetic continuation owns the only SPIR-V backedge.
     g.module.label_id(continued)
     g.module.branch(header)
     g.module.label_id(merge)
@@ -176,9 +170,6 @@ fn Gen.loop_exit_tails(mut g: Gen, p: Prepared, primary_start: u64, selection: O
     g.module.label_id(join)
 }
 
-// --- Acyclic regions ---
-
-/// Per-block reaching conditions, joined in arrival order.
 struct Arrivals {
     incoming: Vec<Vec<u32>>
 }
@@ -194,7 +185,6 @@ fn Arrivals.new(blocks: u64, entry: u32) -> Arrivals {
     Arrivals { incoming }
 }
 
-/// Adds an edge into a later block of the region.
 priv fn Arrivals.edge(mut this: Arrivals, blocks: [AcyclicBlock], from_block: u64, destination: u64, value: u32) -> () fails { Error } {
     for next in 0..blocks.len() {
         if blocks[next].start == destination {
@@ -226,7 +216,6 @@ struct BlockLabels {
     merge: u32
 }
 
-/// Opens a block that runs only when reached.
 priv fn Gen.open_block(mut g: Gen, reached: u32) -> BlockLabels {
     let header = g.module.id()
     let run = g.module.id()
@@ -246,8 +235,6 @@ priv fn Gen.close_block(mut g: Gen, labels: BlockLabels) {
     g.module.branch(labels.merge)
 }
 
-/// Splits a predicated branch into its taken and fallen conditions. The false
-/// incoming value stands for a block which did not execute.
 priv fn Gen.split_edge(mut g: Gen, reached: u32, condition: u32, labels: BlockLabels) -> (u32, u32) {
     let taken = g.module.result(OP_PHI, g.bool_ty, [condition, labels.done, g.false_id, labels.header])
     let not_taken = g.module.result(OP_LOGICAL_NOT, g.bool_ty, [taken])
@@ -255,7 +242,6 @@ priv fn Gen.split_edge(mut g: Gen, reached: u32, condition: u32, labels: BlockLa
     (taken, fell)
 }
 
-/// Register or uniform register holding a byte address, as an instruction index.
 fn Gen.indirect_pc(mut g: Gen, reg: u8, uniform: bool) -> u32 fails { Error } {
     let raw = if uniform {
         g.operand(Operand { val: .Ur { index: reg }, abs: false, neg: false }, false)?
@@ -266,7 +252,6 @@ fn Gen.indirect_pc(mut g: Gen, reg: u8, uniform: bool) -> u32 fails { Error } {
     g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [raw, shift])
 }
 
-/// Reports execution at an instruction index no source path can produce.
 fn Gen.report_wild_pc(mut g: Gen, pc: u32) {
     if g.native_fault_reporting() {
         let shift = g.uconst(4)
@@ -325,7 +310,6 @@ fn Gen.acyclic_scope(mut g: Gen, p: Prepared, blocks: [AcyclicBlock], end: u64) 
         let block = blocks[ordinal].clone()
         let reached = g.any_of(arrivals.incoming[ordinal].clone())
         let labels = g.open_block(reached)
-        // Nothing is speculated, copied or moved off its original path.
         g.guest_span(p, block.start, block.end)?
         let branch = g.block_branch(p, block)?
         if !(branch is .Exit { always: true }) {
@@ -382,7 +366,6 @@ fn Gen.acyclic_scope(mut g: Gen, p: Prepared, blocks: [AcyclicBlock], end: u64) 
     }
 }
 
-/// Runs the router blocks and yields the entry of the case they select.
 fn Gen.acyclic_router(mut g: Gen, p: Prepared, blocks: [AcyclicBlock], router_end: u64, targets: [u64]) -> u32 fails { Error } {
     if targets.len() == 0 {
         fail .Code
@@ -527,7 +510,7 @@ fn Gen.natural_loop_break(
     }
 }
 
-/// Opens a predicated arm; returns its merge label, or zero when unconditional.
+/// Returns the merge label, or zero when unconditional.
 fn Gen.open_arm(mut g: Gen, guard: BranchGuard) -> u32 {
     if guard.is_always() {
         return 0

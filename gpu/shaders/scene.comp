@@ -1,9 +1,4 @@
-// Everything FSR needs to know about a frame besides its depth: its colours
-// without surprises, and where each pixel was in the frame before.
-//
-// Only the camera's movement is known. A pixel follows it if the surface it
-// would come from has the depth and brightness it should; any other gets a
-// motion that points outside the picture, which tells FSR to start it afresh.
+// Only camera motion is known. Pixels it does not explain get off-screen motion so FSR drops their history.
 #version 460
 #extension GL_EXT_samplerless_texture_functions : require
 #extension GL_EXT_buffer_reference : require
@@ -27,17 +22,13 @@ layout(push_constant) uniform Root {
     uint history;
 };
 
-// A surface is its brightness and distance, both as logarithms. Sixteen bits
-// over a fixed range keep distances apart that half floats would merge.
+// (log2 brightness, log2 distance) in 16-bit unorm, finer than half floats.
 const vec2 SCALE = vec2(1.0 / 16.0, 1.0 / 32.0), OFFSET = vec2(0, 0.25);
 const float LAYER = 0.006;
 
-// 10x10 workgroup tile of current-frame surfaces and depths (8x8 core + 1-pixel halo),
-// eliminating redundant neighbor texelFetches and per-thread Function scratch arrays.
 shared vec2 s_now[10][10];
 shared float s_depth[10][10];
-// How fast the surface comes closer from pixel to pixel, relative to itself.
-// One over the distance of a plane is linear on the screen, in both frames.
+// Relative per-pixel change of inverse distance, which is linear across a plane.
 vec2 slope;
 
 float beside(vec2 off) {
@@ -70,15 +61,9 @@ vec4 clip_point(ivec2 xy, ivec2 size, float d) {
 vec2 pixel(vec4 clip, ivec2 size) {
     return (vec2(clip.x, -clip.y) / clip.w * 0.5 + 0.5) * vec2(size) - 0.5;
 }
-// The whole neighbourhood is one smooth surface that was there before. No
-// filter may reach across an edge, in either frame.
-// Matches Rust scene_motion.comp compatible_surface: strict per-tap residual
-// and cumulative contrast-scaled bound prevent mismatched history smears.
 bool same_surface(ivec2 lid, ivec2 corner, vec2 f, float expected, vec2 c00, vec2 c10, vec2 c01, vec2 c11) {
     const float SPREAD = 0.015;
     vec2 center = s_now[lid.y + 1][lid.x + 1];
-    // Reject depth edges from LDS and the already-fetched 2x2 center before
-    // fetching the 12 outer texels of the 4x4 history neighbourhood.
     for (int y = 0; y < 3; y++) for (int x = 0; x < 3; x++) {
         if (!(abs(s_now[lid.y + y][lid.x + x].y - center.y - beside(vec2(x, y) - 1.0)) < SPREAD)) return false;
     }
@@ -112,8 +97,6 @@ bool same_surface(ivec2 lid, ivec2 corner, vec2 f, float expected, vec2 c00, vec
     return error < 9.0 * (0.003 + 0.25 * contrast);
 }
 
-// The old surface at one distance from an already-fetched 2x2 quad, ignoring
-// others beside it. Too little of it, or something in front of it, is not good enough.
 bool old_layer_quad(vec2 c00, vec2 c10, vec2 c01, vec2 c11, vec2 f, float expected, out vec2 found) {
     vec2 sum = vec2(0);
     float covered = 0, hidden = 0;
@@ -146,19 +129,17 @@ bool old_layer(ivec2 size, vec2 prev, float expected, out vec2 found) {
     );
 }
 
-// At edges, compare only what lies at the pixel's own distance.
 bool same_layer(ivec2 xy, ivec2 lid, ivec2 size, vec2 prev, float old_w, vec4 clip, vec2 c00, vec2 c10, vec2 c01, vec2 c11) {
     vec2 center = s_now[lid.y + 1][lid.x + 1], old_center;
     float expected = log2(old_w);
-    // FSR reads its history without knowing about layers, so the nearest old
-    // pixel must be of this one.
+    // FSR ignores layers, so the nearest old pixel must match.
     vec2 f = fract(prev);
     ivec2 nearest = ivec2(floor(f + 0.5));
     vec2 near_tap = (nearest.y == 0) ? (nearest.x == 0 ? c00 : c10) : (nearest.x == 0 ? c01 : c11);
     if (!(abs(near_tap.y - expected - beside(vec2(nearest) - f)) < LAYER)
         || !old_layer_quad(c00, c10, c01, c11, f, expected, old_center)) return false;
 
-    // Go back from the old depth to today's screen, and end up here.
+    // Reproject the old depth back to this frame.
     vec4 back = mix(camera.old_eye_in_clip, clip, exp2(old_center.y) / old_w);
     if (!(back.w > 0.0) || !(length(pixel(back, size) - vec2(xy)) <= 0.35)) return false;
 
@@ -207,7 +188,7 @@ vec2 motion(ivec2 xy, ivec2 lid, ivec2 size) {
     vec2 c11 = old_at(anchor + ivec2(1, 1));
     if (!same_surface(lid, corner, fract(prev), log2(then.w), c00, c10, c01, c11)
         && !same_layer(xy, lid, size, prev, then.w, clip / world.w, c00, c10, c01, c11)) return none;
-    // FSR wants to hear of movement, not of jitter.
+    // FSR expects motion without jitter.
     return prev - vec2(xy) - camera.jitter;
 }
 

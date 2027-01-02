@@ -1,6 +1,5 @@
 namespace cpu_runtime
 
-// AdvSIMD fixed-point conversions, immediate shifts, and narrowing/widening shifts.
 // Ported from `lifter/src/runtime/vector_shift.rs` (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
 
 @derive(Copy, Eq)

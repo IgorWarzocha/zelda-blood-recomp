@@ -1,8 +1,5 @@
 namespace ampere_spirv
 
-// Source resource analysis: constant banks & read ranges, image uses,
-// metadata queries, SSBO direct pointer provenance.
-
 pub const FIRST_INSTANCE_BYTE: u32 = 0x644
 const MAX_READ_RANGES: u64 = 64
 
@@ -159,8 +156,6 @@ priv fn sorted_constant_uses(m: Map<u8, ConstantUse>) -> Vec<ConstantUse> {
     }
     out
 }
-
-// --- ImageUse extraction ---
 
 pub fn image_use(w: Word, instruction: u32) -> Option<ImageUse> {
     let op = w.opcode()
@@ -333,10 +328,6 @@ priv fn sampled_aux_queries(
         }
     }
 }
-
-// --- SSBO direct pointer provenance (c[0] storage descriptor base -> LDG/STG/ATOMG) ---
-
-// --- Public Analysis Entry Points ---
 
 pub fn analyze_program(guest: Guest, insts: [Inst], plan: BlockPlan, calls: Option<Map<u64, CallInfo>>) -> Analysis {
     let banks = ConstantBanks.new(guest.stage)

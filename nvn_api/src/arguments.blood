@@ -1,8 +1,5 @@
 namespace nvn_api
 
-// The longer commands, and the checks several of them share.
-
-/// The largest range one binding can cover.
 const LARGEST: u64 = 0xffff_ffff
 
 @repr(C) @derive(Copy)
@@ -42,7 +39,6 @@ fn flag(raw: u64) -> u64 {
     if truth(raw) { 1 } else { 0 }
 }
 
-/// A 32-bit argument that can't be negative.
 @inline
 fn whole(raw: u64) -> u32 fails { Stop } {
     if raw & 0x8000_0000 != 0 {
@@ -79,7 +75,7 @@ fn stride(raw: u64) -> u64 fails { Stop } {
     raw
 }
 
-/// Which engine copies doesn't matter; filtering and mirroring would.
+/// Bit 1 only selects the copy engine.
 fn plain_copy(flags: u64) fails { Stop } {
     if word(flags) & ~2 != 0 {
         fail .Fault { why: "texture copy with filtering or mirroring", value: flags }
@@ -88,14 +84,13 @@ fn plain_copy(flags: u64) fails { Stop } {
 
 fn primitive(raw: u64) -> u64 fails { Stop } {
     let p = word(raw).to_u64()
-    // Loops, quads and polygons have no counterpart.
+    // Line loops, quads, quad strips and polygons.
     if p == 2 || (p >= 7 && p <= 9) || p > 14 {
         fail .Fault { why: "unsupported primitive", value: raw }
     }
     p
 }
 
-/// The index format `raw`, for indices at `address`.
 fn index_format(raw: u64, address: u64) -> u64 fails { Stop } {
     let format = count(word(raw).to_u64(), 2)?
     if address & ((1u64 << format.to_u32()) - 1) != 0 {
@@ -104,7 +99,6 @@ fn index_format(raw: u64, address: u64) -> u64 fails { Stop } {
     format
 }
 
-/// The slot operand of `Uniform`, `Storage` and the handle commands.
 @inline
 fn place(stage: u64, slot: u64, slots: u64) -> u64 fails { Stop } {
     count(stage, LAST_STAGE)? | (count(slot, slots - 1)? << 8)
@@ -116,7 +110,6 @@ fn table(to: u64, op: Op, at: u64) needs { std.Unsafe } fails { Stop } {
     put_word(to, op, 0, sized(t.slots, 1 << 20)?, p.address + t.offset)?
 }
 
-/// Uniform blocks are bound in whole 256-byte steps, up to 64 KiB.
 fn uniform_size(bytes: u64) -> u32 fails { Stop } {
     (sized(bytes, UNIFORM_LIMIT)? + 255) & ~255
 }
@@ -180,7 +173,6 @@ fn handle_place(kind: HandleKind, stage: u64, slot: u64) -> u64 fails { Stop } {
     place(stage, slot, slots_of(kind))? | number
 }
 
-/// Handles are a texture and a sampler number in 32 bits.
 @inline
 fn handle(to: u64, kind: HandleKind, stage: u64, slot: u64, value: u64) needs { std.Unsafe } fails { Stop } {
     put(to, .Handle, handle_place(kind, stage, slot)?, word(value))?
@@ -237,7 +229,6 @@ fn constants(to: u64, bank: u64, at_byte: u64, many: u64, from: u64) needs { std
     guest.copy(from, into + 8, bytes)
 }
 
-/// Records `n` packed states of `each` bytes.
 fn array(to: u64, op: Op, n: u64, each: u64, from: u64) needs { std.Unsafe } fails { Stop } {
     let long = 8 + padded(word(n * each))
     let at = room(to, long)?
@@ -284,7 +275,6 @@ fn multisample(to: u64, state: u64) needs { std.Unsafe } fails { Stop } {
     put(to, .AlphaToCoverage, if s[2] != 0 { 1 } else { 0 }, 0)?
 }
 
-/// A palette starts out at full rate and takes the rates the game lists.
 fn palette(to: u64, index: u64, n: u64, rates: u64) needs { std.Unsafe } fails { Stop } {
     let which = count(word(index).to_u64(), 15)?
     let all: u64 = FULL_RATE

@@ -1,10 +1,8 @@
 namespace input
 
-// The buttons and sticks of the game's controller.
-
 pub const ACTION_COUNT: u64 = 24
 
-/// Switch `HidNpadButton` bit numbers. Values 16..23 are stick directions.
+/// Raw values are HidNpadButton bit numbers.
 @derive(Copy, Eq, Hash, Show)
 pub enum Action {
     A
@@ -98,7 +96,7 @@ pub fn Action.is_stick_direction(a: Action) -> bool {
 
 pub const STICK_MAX: i32 = 32767
 
-/// How far a stick is held; right and up are positive.
+/// Right and up are positive.
 @derive(Copy, Eq, Hash, Show)
 pub struct Stick {
     pub x: i32
@@ -119,8 +117,7 @@ pub enum StickSide {
     Right
 }
 
-/// Bitset of Switch `HidNpadButton` bits. Bits 16..23 are host menu stick
-/// directions; guest Npad words leave those clear.
+/// Bits 16 to 23 carry stick directions only for host menus.
 @derive(Copy, Eq, Hash, Show)
 pub struct NpadButtons {
     pub bits: u64
@@ -154,7 +151,6 @@ pub fn NpadButtons.is_empty(b: NpadButtons) -> bool {
     b.bits == 0
 }
 
-/// What the controller does at one moment.
 @derive(Copy, Eq)
 pub struct Sample {
     pub buttons: NpadButtons
@@ -166,8 +162,7 @@ pub fn Sample.neutral() -> Sample {
     Sample { buttons: NpadButtons.empty(), left: Stick.neutral(), right: Stick.neutral() }
 }
 
-/// How one side of the controller vibrates: two bands, each an amplitude from
-/// 0 to 1 and a frequency in Hz.
+/// low and high are amplitudes from 0 to 1.
 @derive(Copy, Eq)
 pub struct Vibration {
     pub low: f32
@@ -180,7 +175,7 @@ pub fn Vibration.still() -> Vibration {
     Vibration { low: 0.0, low_hz: 160.0, high: 0.0, high_hz: 320.0 }
 }
 
-/// One reading of the controller's motion, as the SDK lays it out.
+/// acc in g, gyro in revolutions per second, angle in revolutions.
 @derive(Copy)
 pub struct SixAxisSample {
     pub delta_ns: i64
@@ -195,7 +190,6 @@ pub struct SixAxisSample {
 
 pub const MOTION_CONNECTED: u32 = 1
 
-/// A controller nobody holds: face up on a table.
 pub fn SixAxisSample.rest() -> SixAxisSample {
     SixAxisSample {
         delta_ns: 0,

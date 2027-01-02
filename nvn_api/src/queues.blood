@@ -1,7 +1,5 @@
 namespace nvn_api
 
-// Queues, the syncs that order them, and the programs they run.
-
 const QUEUE: u32 = 0x5545_5551
 const QUEUES: u32 = (LINES.to_u32() - FIRST_QUEUE) / 2
 
@@ -17,12 +15,10 @@ priv struct Queue {
 priv struct Sync {
     kind: u32
     id: u32
-    /// When it was last fenced.
     until: Moment
 }
 
-/// The line for fences set between a queue's lists. Its render thread counts
-/// those inside lists on the next.
+/// Fences between lists; the render thread uses the next line for fences inside lists.
 pub fn queue_line(queue: u32) -> u32 {
     FIRST_QUEUE + queue * 2
 }
@@ -74,14 +70,12 @@ fn submit(f: Front, x: [u64; 3]) needs { std.Unsafe } fails { Stop } {
     f.send(.Submit { queue, lists })?
 }
 
-/// Marks this point in the queue.
 fn mark(f: Front, queue: u32) -> Moment fails { Stop } {
     let done = f.board.ask(queue_line(queue))
     f.send(.Mark { queue, done })?
     done
 }
 
-/// Waits until the card has done everything the queue holds.
 fn finish_queue(f: Front, address: u64, last: bool) -> After needs { std.Unsafe } fails { Stop } {
     let until = mark(f, queue_at(address)?)?
     if last {
@@ -94,13 +88,11 @@ fn make_sync(f: Front, at: u64) needs { std.Unsafe } {
     guest.store<Sync>(at, Sync { kind: SYNC, id: word(f.name()), until: Moment.never() })
 }
 
-/// The last fence of the sync at `address`.
 pub fn fenced(address: u64) -> Moment needs { std.Unsafe } fails { Stop } {
     number_of(address, SYNC)?
     guest.load_shared<Moment>(address + 8)
 }
 
-/// Fences the sync at `address` at `until`.
 pub fn fence(address: u64, until: Moment) needs { std.Unsafe } fails { Stop } {
     number_of(address, SYNC)?
     guest.store_shared<Moment>(address + 8, until)
@@ -114,7 +106,6 @@ fn fence_queue(f: Front, x: [u64; 4]) needs { std.Unsafe } fails { Stop } {
     fence(x[1], mark(f, queue)?)?
 }
 
-/// Holds the queue back until the sync is done, if it was ever fenced.
 fn hold_queue(f: Front, x: [u64; 2]) -> u64 needs { std.Unsafe } fails { Stop } {
     let queue = queue_at(x[0])?
     let until = fenced(x[1])?
@@ -177,7 +168,6 @@ fn drop_program(at: u64) needs { std.Unsafe } {
     guest.store<[u64; 15]>(at, [0; 15])
 }
 
-/// Gives the program its shaders, `apart` bytes from one to the next.
 fn set_shaders(f: Front, mut c: cpu.Cpu, apart: u64) needs { std.Unsafe } fails { Stop } {
     let many = word(c.x[1]).to_u64()
     if many > SHADERS || (many != 0 && c.x[2] == 0) {
@@ -189,7 +179,7 @@ fn set_shaders(f: Front, mut c: cpu.Cpu, apart: u64) needs { std.Unsafe } fails 
     c.x[0] = 1
 }
 
-/// New shaders make a new program, since lists already recorded keep the old one.
+/// A new id, since recorded lists keep the old program.
 priv fn install(f: Front, at: u64, many: u64, from: u64, apart: u64) needs { std.Unsafe } fails { Stop } {
     let shaders: Vec<ShaderSource> = Vec.with_capacity(many)
     for i in 0..many {

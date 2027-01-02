@@ -1,9 +1,8 @@
 namespace input
 
-// The gamepad the player holds. Only the thread with the window comes here.
+// Pads is used only from the window thread.
 
 const TRIGGER_ON: i32 = 16384
-/// A live gyroscope does not repeat itself for this long.
 const FROZEN_NS: u64 = 1_200_000_000
 const REVIVE_NS: u64 = 3_000_000_000
 
@@ -11,7 +10,6 @@ const VALVE: u32 = 0x28de
 const STEAM_DECK: u32 = 0x1205
 const LABEL_A: u32 = 1
 
-/// SDL's buttons and the controls they are here.
 const SDL_BUTTONS: [(u32, u8); 18] = [
     (0, PAD_SOUTH), (1, PAD_EAST), (2, PAD_WEST), (3, PAD_NORTH), (4, PAD_BACK), (6, PAD_START),
     (7, PAD_LSTICK), (8, PAD_RSTICK), (9, PAD_L), (10, PAD_R), (11, PAD_DPAD_UP), (12, PAD_DPAD_DOWN),
@@ -19,24 +17,20 @@ const SDL_BUTTONS: [(u32, u8); 18] = [
     (19, PAD_LPADDLE2)
 ]
 
-/// SDL_GAMEPAD_BUTTON_MISC1 (Xbox Series Share / Switch Pro Capture).
 const SDL_BUTTON_MISC1: u32 = 15
 
-/// The gamepad as its player holds it now.
 pub struct PadNow {
-    /// For each control.
     pub down: Vec<bool>
     pub left: Stick
     pub right: Stick
-    /// The east button says A, as on Nintendo's.
     pub east_is_a: bool
-    /// Dedicated Share / Capture button (SDL MISC1), never forwarded to the game.
+    /// Share or Capture button. Never forwarded to the game.
     pub capture: bool = false
 }
 
 struct Known {
     id: u32
-    /// Tells this gamepad from others, on other days too.
+    /// Stable across runs and stored in PAD_DEVICE.
     key: str
     name: str
     info: sdl_sys.PadInfo
@@ -52,15 +46,13 @@ struct OpenPad {
 pub struct Pads {
     known: Vec<Known>
     pad: Option<OpenPad>
-    /// Steam's stand-in for a Valve controller has no gyroscope; this is the
-    /// controller behind it.
+    /// The real Valve controller, opened for the gyroscope that its Steam stand-in lacks.
     senses: Option<OpenPad>
-    /// The gamepads there were, for telling which one just came.
     seen: Option<Vec<u32>>
     preferred: str
-    /// When a Switch controller must be told to be still, or 0.
+    /// Deadline for ending Switch HD rumble, or 0.
     still_at: u64
-    /// When impulse trigger rumble must be explicitly zeroed (xone/ff-memless), or 0.
+    /// xone and ff-memless need trigger rumble stopped explicitly. 0 when idle.
     triggers_still_at: u64
     sensing: Option<u32>
     gyro: [f32; 3]
@@ -68,9 +60,8 @@ pub struct Pads {
     revive_at: u64
 }
 
-/// Before SDL looks for gamepads: Steam hides Valve's controllers from games,
-/// and with them their gyroscopes. Take back all but the Steam Deck's, which
-/// SDL would reset. Nothing when there is nothing to take back.
+/// Unhides Valve controllers that Steam hides, to reach their gyroscopes. The Steam Deck stays
+/// hidden because SDL would reset it. Apply before SDL enumerates gamepads.
 pub fn unhide_valve(hidden: str) -> Option<str> {
     if hidden.trim().starts_with("@") { return .None }
     let all: Vec<str> = [entry.clone() for entry in hidden.split(",") if !entry.is_empty()]
@@ -105,9 +96,6 @@ pub fn Pads.any(p: Pads) -> bool {
     p.pad.is_some()
 }
 
-/// One-shot startup probe of the connected gamepad's face-button labelling
-/// (`Some(true)` for Nintendo east=A, `Some(false)` for Xbox south=A, `None`
-/// when no gamepad is attached).
 pub fn Pads.peek_east_is_a(options: Options) -> Option<bool> needs { sdl_sys.Sdl3 } {
     let .Some(ids) = sdl_sys.Sdl3.gamepads() else { return .None }
     let probe = Pads.new()
@@ -124,8 +112,7 @@ pub fn Pads.peek_east_is_a(options: Options) -> Option<bool> needs { sdl_sys.Sdl
     .None
 }
 
-/// Look again at which gamepads there are. The latest to come is the one in
-/// the player's hands. Whether that changed.
+/// Returns whether the active gamepad changed.
 pub fn Pads.scan(mut p: Pads, options: Options) -> bool needs { sdl_sys.Sdl3, std.sys.Stdio } {
     let .Some(ids) = sdl_sys.Sdl3.gamepads() else { return false }
     p.learn(ids)
@@ -143,7 +130,6 @@ pub fn Pads.scan(mut p: Pads, options: Options) -> bool needs { sdl_sys.Sdl3, st
     changed
 }
 
-/// Get to know the gamepads that came and forget those that left.
 fn Pads.learn(mut p: Pads, ids: Vec<u32>) needs { sdl_sys.Sdl3 } {
     p.known.retain { k => ids.contains(k.id) }
     for id in ids {
@@ -169,7 +155,7 @@ fn Pads.learn(mut p: Pads, ids: Vec<u32>) needs { sdl_sys.Sdl3 } {
     }
 }
 
-/// FNV-1a, as the settings file has it.
+/// FNV-1a. Changing it invalidates saved PAD_DEVICE settings.
 fn fingerprint(text: str) -> str {
     let hash: u64 = 0xcbf2_9ce4_8422_2325
     for byte in std.bytes.of_str(text) { hash = (hash ^ byte.to_u64()).wrapping_mul(0x0100_0000_01b3) }
@@ -194,7 +180,6 @@ fn Pads.take(mut p: Pads, id: u32) needs { sdl_sys.Sdl3, std.sys.Stdio } {
     let next: Option<sdl_sys.Gamepad> = if id == 0 { .None } else { sdl_sys.Sdl3.open_gamepad(id) }
     if next.is_none() && id != 0 {
         for k in mut p.known { if k.id == id { k.broken = true } }
-        // One that still works is better than none.
         if p.pad is .Some(open) && sdl_sys.Sdl3.gamepad_state(open.handle).connected != 0 { return }
     }
     if p.pad is .Some(open) {
@@ -228,7 +213,6 @@ fn Pads.name_of(p: Pads, id: u32) -> str {
     "gamepad"
 }
 
-/// The gyroscope behind Steam's stand-in, if that is what the player holds.
 fn Pads.find_senses(mut p: Pads) needs { sdl_sys.Sdl3 } {
     let needs = p.pad is .Some(open) && open.info.steam != 0 && open.info.senses == 0
     let wanted: u32 = 0
@@ -245,7 +229,6 @@ fn Pads.find_senses(mut p: Pads) needs { sdl_sys.Sdl3 } {
     }
 }
 
-/// What the player does with the gamepad right now.
 pub fn Pads.read(p: Pads) -> Option<PadNow> needs { sdl_sys.Sdl3 } {
     let .Some(open) = p.pad else { return .None }
     let state = sdl_sys.Sdl3.gamepad_state(open.handle)
@@ -256,7 +239,6 @@ pub fn Pads.read(p: Pads) -> Option<PadNow> needs { sdl_sys.Sdl3 } {
     down[PAD_ZR.to_u64()] = state.axes[5] > TRIGGER_ON
     .Some(PadNow {
         down,
-        // Up is negative for SDL.
         left: Stick { x: state.axes[0], y: -state.axes[1] },
         right: Stick { x: state.axes[2], y: -state.axes[3] },
         east_is_a: open.info.labels >> 8 & 0xff == LABEL_A,
@@ -264,7 +246,6 @@ pub fn Pads.read(p: Pads) -> Option<PadNow> needs { sdl_sys.Sdl3 } {
     })
 }
 
-/// How the player moves the gamepad, once its sensors are on.
 pub fn Pads.feel(mut p: Pads, now: u64) -> Option<sdl_sys.PadMotion> needs { sdl_sys.Sdl3 } {
     let .Some(open) = p.sensor() else { return .None }
     if open.info.senses == 0 { return .None }
@@ -274,7 +255,7 @@ pub fn Pads.feel(mut p: Pads, now: u64) -> Option<sdl_sys.PadMotion> needs { sdl
         p.frozen_since = now
     }
     let .Some(motion) = sdl_sys.Sdl3.gamepad_motion(open.handle) else { return .None }
-    // Steam can leave the sensors off after the window was in the background.
+    // Steam can leave sensors off after the window was in the background.
     if motion.rotation != p.gyro {
         p.gyro = motion.rotation
         p.frozen_since = now
@@ -290,7 +271,6 @@ fn Pads.sensor(p: Pads) -> Option<OpenPad> {
     if p.senses.is_some() { p.senses } else { p.pad }
 }
 
-/// Whether there is a gyroscope to feel with.
 pub fn Pads.can_feel(p: Pads) -> bool {
     p.sensor() is .Some(open) && open.info.senses != 0
 }
@@ -322,7 +302,6 @@ pub fn Pads.shake(mut p: Pads, shake: Shake, options: Options, now: u64) needs {
     }
 }
 
-/// Stop Switch HD rumble and Linux trigger rumble once their duration elapses.
 pub fn Pads.calm(mut p: Pads, now: u64) needs { sdl_sys.Sdl3 } {
     let .Some(open) = p.pad else { return }
     if p.triggers_still_at != 0 && now >= p.triggers_still_at {

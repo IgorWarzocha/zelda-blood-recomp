@@ -1,26 +1,20 @@
 namespace nvn_api
 
-// Calls that only read or write a few bytes of an object.
-
 @derive(Copy, Eq, Show)
 pub enum FieldCall {
     Nothing
     Answer { value: u8 }
-    /// Zeroes the object's first bytes.
     Clear { bytes: u8 }
     Get8 { at: u8 }
     Get32 { at: u8 }
     Get64 { at: u8 }
     GetFloat { at: u8 }
-    /// The arguments one after another, at their low byte, word or whole.
     SetBytes { at: u8, many: u8 }
     Set32 { at: u8 }
     Set64s { at: u8, many: u8 }
     SetFloats { at: u8, many: u8 }
-    /// Fields written as words where the arguments point.
     GiveBytes { at: u8, many: u8 }
     GiveWords { at: u8, many: u8 }
-    /// Four words to or from where the argument points.
     GiveColor { at: u8 }
     TakeColor { at: u8 }
 }
@@ -95,7 +89,6 @@ pub fn field(op: FieldCall, mut c: cpu.Cpu) needs { std.Unsafe } {
     }
 }
 
-/// The plain call the game knows as `name`.
 const FIELD_CALLS: [(str, FieldCall); 166] = [
     ("nvnDeviceBuilderSetDefaults", .Clear { bytes: 4 }),
     ("nvnBufferFinalize", .Clear { bytes: 4 }),

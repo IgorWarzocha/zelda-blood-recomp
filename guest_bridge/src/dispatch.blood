@@ -1,8 +1,5 @@
 namespace guest_bridge
 
-// Resident image dispatch (`cg_describe`, `cg_lookup`) and fast/slow guest branch resolution.
-// Replaces `compiled-guest/image/dispatch.rs` and `compiled-guest/bridge/src/dispatch.rs`.
-
 @export("cg_describe")
 pub fn cg_describe() -> u64 needs { BridgeSys } {
     BridgeSys.image_descriptor()
@@ -12,8 +9,6 @@ pub fn cg_patch_metadata() -> u64 needs { BridgeSys } {
     BridgeSys.image_patch_table()
 }
 
-/// Binary search over sorted guest PCs in `cg_image_entries`.
-/// Pure slice indexing in Blood (zero C calls per iteration).
 @c_fn("bridge_lookup_in", signal_safe: true)
 pub fn bridge_lookup_in(pc: u64, pcs: [u64], functions: [u64]) -> u64 {
     lookup_sorted(pc, pcs, functions)
@@ -94,9 +89,7 @@ fn cache_index(pc: u64) -> u64 {
     ((pc >> 2) ^ (pc >> 14)) & 4095
 }
 
-// 99%+ hot dispatch path: zero host callbacks, direct struct field access in Blood.
-// Falls back to `bridge_dispatch_slow` via `Action.slow()` (op == 3) whenever a
-// host call, override, checkpoint, stop, unfused mode, or missing target occurs.
+// No host callbacks. `Action.slow()` defers to `bridge_dispatch_slow`.
 @c_fn("bridge_dispatch_fast", signal_safe: true)
 pub fn bridge_dispatch_fast(
     c: cpu.Cpu,
@@ -147,7 +140,6 @@ pub fn dispatch_fast_core(
         cache.entries[idx] = CodeEntry { pc: initial, entry }
         return Action.tail(entry)
     }
-    // Missing function fault: undo requested increment and let slow path emit the fault.
     frame.counters.requested = req
     Action.slow()
 }
@@ -192,7 +184,7 @@ fn native_entry_raw(
     action_control(cpu_addr, fault_hex2("no compiled function at ", pc, " (lr ", lr, ")"))
 }
 
-// Full dispatch path (aliasing-safe across host callbacks & nested reentries).
+// Uses raw addresses because host callbacks can reenter and alias this state.
 @c_fn("bridge_dispatch_slow", signal_safe: true)
 pub fn bridge_dispatch_slow(
     cpu_addr: u64,
@@ -229,7 +221,7 @@ pub fn bridge_dispatch_slow(
             .Ok { .. } => {}
         }
     }
-    // Reentry can rebind the override owner even without redirecting PC.
+    // Reentry can rebind the override owner even when PC is unchanged.
     let frame_after = BridgeSys.current_frame()
     let pc = BridgeSys.read_u64(cpu_addr + CPU_PC)
     if pc == RET_HOST {

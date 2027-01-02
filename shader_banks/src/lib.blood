@@ -1,11 +1,5 @@
 namespace shader_banks
 
-// Pure Blood ABI v5 shader root-state packing, SSBO hint validation/packing,
-// read-prefix calculation, storage directory generation, and bank-layout byte emission.
-//
-// Zero heap allocations on every hot path: all outputs go straight into caller-owned
-// flat buffers so `nvn-prep-*` workers spend zero time in `malloc`/`free` or `roots::words`.
-
 pub const ABI_VERSION: u32 = 5
 pub const CBUF_COUNT: u64 = 18
 pub const ROOT_WORDS: u64 = 98
@@ -29,17 +23,14 @@ pub const ROOT_TSC_POLICY_WORD: u64 = 96
 pub const IMAGE_MAP_MAGIC: u32 = 0x524f5753
 pub const IMAGE_MAP_VERSION: u32 = 4
 
-// Graphics bank bitmask flags for fused `write_graphics_banks`.
 pub const BANK_C0: u32 = 1
 pub const BANK_C2: u32 = 2
 pub const BANK_C17: u32 = 4
 
-// Error codes
 pub const OK: i64 = 0
 pub const ERR_RANGE_OVERFLOW: i64 = -1
 pub const ERR_OUT_TOO_SMALL: i64 = -2
 
-// BindingTable tags matching `guest_shaders::banks::BindingTable`.
 pub const TBL_UNIFORM: u8 = 0
 pub const TBL_STORAGE: u8 = 1
 pub const TBL_TEXTURE: u8 = 2
@@ -129,7 +120,7 @@ priv fn write_u64_le(mut dst: [u8], at: u64, v: u64) {
     write_u32_le(mut dst, at + 4, (v >> 32).to_u32())
 }
 
-/// Computes per-constant-bank minimum consumed byte prefixes into `out` (length >= 18).
+/// u64::MAX marks an unbounded bank.
 @overflow(wrap)
 pub fn read_prefixes(uses: [ConstantUse], mut out: [u64]) {
     if out.len() < CBUF_COUNT {
@@ -155,8 +146,7 @@ pub fn read_prefixes(uses: [ConstantUse], mut out: [u64]) {
     }
 }
 
-/// Packs ABI v5 `MemorySpan` hint words in `slots` order into `out_words` (length >= 16*8).
-/// Returns the hint count (`0` when no slot matched a valid dense hint).
+/// Returns the slot count, or 0 if none matched.
 @overflow(wrap)
 @inline(always)
 pub fn pack_ssbo_hints(
@@ -211,7 +201,6 @@ pub fn pack_ssbo_hints(
     if any_valid { count.to_u32() } else { 0 }
 }
 
-/// In-place insertion sort + dedup for small `u32` binding arrays.
 @overflow(wrap)
 priv fn sort_dedup_u32(mut xs: [u32]) -> u64 {
     let n = xs.len()
@@ -239,9 +228,6 @@ priv fn sort_dedup_u32(mut xs: [u32]) -> u64 {
     out
 }
 
-/// Packs legacy (non-runtime) storage directory words `[tic, binding, 0, 0]` sorted by binding.
-/// Mutates `entries` in place (insertion sort) with zero heap allocations.
-/// Returns number of `u32` words written (`entries.len() * 4`), or `ERR_OUT_TOO_SMALL`.
 @overflow(wrap)
 pub fn pack_storage_dir_static(mut entries: [StorageEntry], mut out_words: [u32]) -> i64 {
     let n = entries.len()
@@ -271,8 +257,6 @@ pub fn pack_storage_dir_static(mut entries: [StorageEntry], mut out_words: [u32]
     need.to_i64()
 }
 
-/// Packs runtime storage directory header + `ImageMapSlice` rows into `out_words`.
-/// Mutates `bindings` in place (sort + dedup). Returns `u32` words written or `ERR_OUT_TOO_SMALL`.
 @overflow(wrap)
 pub fn pack_storage_dir_runtime(
     mut bindings: [u32],
@@ -318,8 +302,6 @@ pub fn pack_storage_dir_runtime(
     need.to_i64()
 }
 
-/// Serializes ABI v5 `RootState` into `out_words` (length >= 98) with zero allocations.
-/// Single upfront length check eliminates all 98 per-store bounds checks.
 @overflow(wrap)
 @inline(always)
 pub fn encode_root_words(
@@ -367,8 +349,6 @@ pub fn encode_root_words(
     out_words[ROOT_TSC_POLICY_WORD + 1] = (inp.tsc_policy >> 32).to_u32()
 }
 
-/// Fused SSBO hint packing + ABI v5 root-word encoding in a single FFI crossing.
-/// Returns hint count (`0` when no slot matched).
 @overflow(wrap)
 pub fn pack_hints_and_root_words(
     slots: [u8],
@@ -383,7 +363,6 @@ pub fn pack_hints_and_root_words(
     hint_count
 }
 
-/// Writes graphics C0 bank directly into `dst` (word-width stores, upfront bounds check).
 @overflow(wrap)
 @inline(always)
 pub fn write_c0_graphics(
@@ -418,7 +397,7 @@ pub fn write_c0_graphics(
         dst[at + 1] = (r.address >> 32).to_u32()
         dst[at + 2] = r.size.to_u32()
     }
-    // 2047.0f32 bit pattern = 0x44ffe000
+    // 2047.0f
     dst[0x610 >> 2] = 0x44ffe000
     dst[0x644 >> 2] = launch_words[0]
     dst[0x648 >> 2] = launch_words[1]
@@ -429,7 +408,6 @@ pub fn write_c0_graphics(
     OK
 }
 
-/// Writes graphics C17 root table (64 u32s) directly into `[u32]` destination slice.
 @overflow(wrap)
 @inline(always)
 pub fn write_c17_roots(mut dst_u32: [u32], r0: [u32]) {
@@ -439,8 +417,6 @@ pub fn write_c17_roots(mut dst_u32: [u32], r0: [u32]) {
     let _ = std.slice.copy_from(mut dst_u32[0..64], r0[0..64])
 }
 
-/// Writes graphics C2 handle table directly into a `u64`-aligned destination slice
-/// (offsets in u64 elements: tex0 @ 4 (32), images @ 36 (9), samplers @ 45 (128)).
 @overflow(wrap)
 @inline(always)
 pub fn write_c2_handles(
@@ -470,7 +446,6 @@ pub fn write_c2_handles(
     let _ = std.slice.copy_from(mut dst_u64[141..173], samp3[0..32])
 }
 
-/// Fused graphics bank emitter: writes any subset of C0, C2, and C17 in one FFI crossing.
 @overflow(wrap)
 pub fn write_graphics_banks(
     mask: u32,
@@ -504,10 +479,6 @@ pub fn write_graphics_banks(
     OK
 }
 
-/// Executes a slice of `BankRun` descriptors directly into `dst`, matching
-/// `guest_shaders::banks::program::Run::write` at native ABI widths with ZERO
-/// intermediate caller buffers. Uses SIMD `u32x8` (32B/iter) for root copies.
-/// Returns `OK` or `ERR_RANGE_OVERFLOW` if any uniform/storage size exceeds `u32::MAX`.
 @overflow(wrap)
 pub fn write_bank_runs(
     runs: [BankRun],

@@ -1,13 +1,10 @@
 namespace player
 
-// Drawing the interface: rectangles and letters into plain pixels.
-
 pub extern service FontRaw {
     fn font(which: u32, mut out: [u8]) -> u64 = "zply_font"
 }
 
-/// The printable ASCII letters at one size: how far each moves the pen, then
-/// each one's coverage in a cell of its own.
+/// Advances of the 95 printable ASCII glyphs, then one coverage cell each.
 struct Font {
     size: u32
     data: Vec<u8>
@@ -15,7 +12,6 @@ struct Font {
 
 const LETTERS: u64 = 95
 
-/// The letters that suit a window this high.
 fn Font.for_height(height: u32) -> Font needs { FontRaw } {
     let (which, size) = if height < 900 { (0u32, 18u32) } else if height < 1200 { (1u32, 20u32) } else if height < 1800 { (2u32, 26u32) } else { (3u32, 32u32) }
     let nothing: Vec<u8> = []
@@ -41,7 +37,6 @@ fn Font.width(f: Font, text: str) -> u32 {
 @derive(Copy)
 struct Color { red: u8, green: u8, blue: u8, alpha: u8 }
 
-/// Pixels to lay over the game's picture, with their place in the window.
 pub struct Canvas {
     pub x: u32
     pub y: u32

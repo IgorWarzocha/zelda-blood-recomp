@@ -1,8 +1,5 @@
 namespace ampere_spirv
 
-// Emits a proved source plan. Mirrors Rust `emit/flow.rs` and
-// `emit/source_flow.rs`.
-
 fn Gen.forward_flow(mut g: Gen, p: Prepared, plan: FlowPlan) -> () fails { Error } {
     g.fragment_uniform_entry = g.stage == .Fragment
     let outside = LoopExits.scope(0)
@@ -10,7 +7,6 @@ fn Gen.forward_flow(mut g: Gen, p: Prepared, plan: FlowPlan) -> () fails { Error
     g.fragment_uniform_entry = false
 }
 
-/// A straight run may be fused only up to the next branch destination.
 priv fn branch_entries(insts: [Inst]) -> Vec<bool> {
     let entries = Vec.filled(insts.len() + 1, false)
     for inst in insts {
@@ -23,7 +19,6 @@ priv fn branch_entries(insts: [Inst]) -> Vec<bool> {
     entries
 }
 
-/// Instructions from `cursor` that stay adjacent and unentered.
 priv fn Gen.straight_run(g: Gen, nodes: [Node], cursor: u64) -> u64 {
     let count: u64 = 1
     let .Instruction { index } = nodes[cursor] else {
@@ -41,8 +36,6 @@ priv fn Gen.straight_run(g: Gen, nodes: [Node], cursor: u64) -> u64 {
     count
 }
 
-/// True when a structured node strictly reconverges every active lane of every
-/// 2x2 quad at its merge point (never exits, kills, breaks, or branches out).
 priv fn node_reconverges(node: Node) -> bool {
     match node {
         .Instruction { .. } | .TokenEdge { .. } => true
@@ -65,7 +58,6 @@ priv fn nodes_reconverge(nodes: [Node]) -> bool {
 
 fn Gen.forward_nodes(mut g: Gen, p: Prepared, plan: FlowPlan, nodes: [Node], mut exits: LoopExits) -> () fails { Error } {
     let cursor: u64 = 0
-    // End of the straight run the cursor is in.
     let run_end: u64 = 0
     while cursor < nodes.len() {
         if nodes[cursor] is .Instruction { index } {
@@ -237,7 +229,7 @@ priv fn Gen.forward_node(mut g: Gen, p: Prepared, plan: FlowPlan, node: Node, mu
     }
 }
 
-/// Opens the arm which leaves the invocation; zero when unconditional.
+/// Returns the merge label, or zero when unconditional.
 priv fn Gen.open_leave(mut g: Gen, guard: Guard, secondary: Guard) -> u32 {
     if guard.is_always() && secondary.is_always() {
         return 0
@@ -261,7 +253,7 @@ priv fn Gen.new_labels(mut g: Gen, count: u64) -> Vec<u32> {
     labels
 }
 
-/// Absent `exits` (merge zero) make the cases join at a merge of their own.
+/// Outside a loop, cases join at a merge of their own.
 priv fn Gen.source_table_switch(
     mut g: Gen,
     p: Prepared,
@@ -283,8 +275,6 @@ priv fn Gen.source_table_switch(
     }
     g.module.switch_u32(pc, missing, arms)?
     g.module.label_id(missing)
-    // The immutable source certificate excludes this value. Never turn it into
-    // a real arm if that contract is broken.
     g.report_wild_pc(pc)
     let local_merge = exits.merge == 0
     if local_merge {
@@ -299,7 +289,7 @@ priv fn Gen.source_table_switch(
     }
     g.module.label_id(merge)
     if !local_merge {
-        // Non-tail exits still belong to the enclosing synthetic loop.
+        // Every case leaves through the enclosing loop.
         g.module.void(OP_UNREACHABLE, [])
     }
 }
@@ -328,7 +318,7 @@ priv fn Gen.router_loop(mut g: Gen, p: Prepared, plan: FlowPlan, chosen: u32, ca
     g.module.label_id(merge)
 }
 
-/// Emits the selected case bodies; reports whether any reaches the merge.
+/// Returns whether any case reaches the merge.
 priv fn Gen.router_switch(
     mut g: Gen,
     p: Prepared,
@@ -368,8 +358,6 @@ priv fn Gen.router_switch(
     g.module.label_id(merge)
     any_falls
 }
-
-// --- Qualified source flow ---
 
 priv fn Gen.qualified_forward_flow(mut g: Gen, p: Prepared, qualified: QualifiedFlow) -> () fails { Error } {
     g.forward_flow(p, qualified.plan)?

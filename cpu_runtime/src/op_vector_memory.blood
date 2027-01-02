@@ -1,6 +1,5 @@
 namespace cpu_runtime
 
-// AdvSIMD structure load/store instruction decode and execution.
 // Ported from `lifter/src/runtime/vector_memory.rs` (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
 
 @derive(Copy, Eq)

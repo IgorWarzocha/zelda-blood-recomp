@@ -6,8 +6,6 @@ struct Lookup {
     signature: u32
 }
 
-/// Count emitted global memory lookup sites. Modules with `>= 4` share a single
-/// compact `DontInline` walk helper; smaller modules inline the walk directly.
 fn should_outline(guest: Guest) -> bool {
     let accesses = 0u64
     for word in guest.words {
@@ -43,8 +41,7 @@ fn Gen.native_page_table_resolve(mut g: Gen, guest: u32, bytes: u32, access: u32
     }
 }
 
-/// Called after main closes. Only parameters and module constants/types
-/// appear here; entry-root snapshot SSA does not dominate it.
+/// Entry-root snapshot IDs do not dominate this function.
 fn Gen.native_page_table_emit(mut g: Gen) {
     let .Some(lookup) = (g.native.page_table_lookup) else {
         return
@@ -62,10 +59,7 @@ fn Gen.native_page_table_emit(mut g: Gen) {
     g.module.function_end()
 }
 
-/// Branchless pure-SSA 1-level flat page-table lookup.
-/// Every slot in `[0 .. page_count]` (including the sentinel at `page_count`)
-/// is backed by real physical memory (`zero_slab` for unmapped ranges), so
-/// one read resolves the 4 KiB PTE with zero dependent L1->L2 stalls.
+/// The host table must have a sentinel entry at page_count.
 fn Gen.native_page_table_lookup(mut g: Gen, pt_bda: u32, page_count: u32, guest: u32, bytes: u32, access: u32) -> u32 {
     let ty = g.native.uint64
     let zero64 = g.native_u64(0)

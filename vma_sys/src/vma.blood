@@ -1,25 +1,21 @@
 namespace vma_sys
 
-// AMD's Vulkan Memory Allocator.
-
-/// Where memory should come from.
 @repr(C) @derive(Copy)
 pub struct Placement {
     pub flags: u32
     pub required: u32
     pub preferred: u32
-    /// Memory types allowed, or zero for any.
+    /// Allowed memory types, or 0 for any.
     pub type_bits: u32
 }
 
-/// One piece of device memory.
 @repr(C) @derive(Copy)
 pub struct Memory {
     pub allocation: u64
     pub memory: u64
     pub offset: u64
     pub size: u64
-    /// Address in this process, or zero when it is not mapped.
+    /// Host address, or 0 if unmapped.
     pub mapped: u64
     pub kind: u32
     pub flags: u32
@@ -39,7 +35,6 @@ pub const WITHIN_BUDGET: u32 = 0x100
 pub const SEQUENTIAL_WRITE: u32 = 0x400
 pub const RANDOM_ACCESS: u32 = 0x800
 
-/// Safe to call from several threads at once; the library has its own lock.
 pub shareable extern service Vma {
     fn create(instance: u64, physical: u64, device: u64, api_version: u32, flags: u32, mut allocator: u64) -> i32 = "zvma_create"
     fn destroy(allocator: u64) = "zvma_destroy"

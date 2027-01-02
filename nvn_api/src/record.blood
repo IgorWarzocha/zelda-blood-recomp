@@ -1,10 +1,6 @@
 namespace nvn_api
 
-// Recording: each call checks what it was given and writes one command. What a
-// command means is up to the thread that reads it back.
-
-/// Stages with bindings: vertex, fragment, geometry, two of tessellation,
-/// compute, task, mesh.
+/// Vertex, fragment, geometry, tess control, tess eval, compute, task, mesh.
 const LAST_STAGE: u64 = 7
 const UNIFORM_SLOTS: u64 = 18
 const STORAGE_SLOTS: u64 = 16
@@ -12,15 +8,10 @@ const HANDLE_SLOTS: u64 = 128
 const IMAGE_SLOTS: u64 = 32
 const VERTEX_SLOTS: u64 = 16
 const UNIFORM_LIMIT: u64 = 0x1_0000
-/// Every rate one sample per pixel.
+/// Sixteen 4-bit 1x1 rates.
 const FULL_RATE: u64 = 0x5555_5555_5555_5555
 const UPLOAD_LIMIT: u64 = 0x100_0000
 
-/// Fast command-buffer entry for hot per-draw recording operations, returning a
-/// 1-byte `Status` directly without constructing `Result<After, Stop>`, running
-/// `__blood_rehome`, or calling `Pending.set_after`. Shares single 1-word and
-/// 2-word emit tails to keep code size compact for full inlining; lifecycle/pass
-/// ops dispatch to `command_fast_more` and refills/faults to `command_slow`.
 pub fn command_fast(op: CommandCall, mut c: cpu.Cpu, mut out: Pending) -> Status needs { std.Unsafe } {
     let x = c.x[0..8]
     let to = x[0]
@@ -619,8 +610,7 @@ pub fn command_fast(op: CommandCall, mut c: cpu.Cpu, mut out: Pending) -> Status
     command_slow(op, mut c, mut out)
 }
 
-/// Secondary fast path for per-pass and command-buffer lifecycle operations,
-/// kept separate from `command_fast` so both functions stay compact for inlining.
+/// Split off to keep both functions small enough to inline.
 priv fn command_fast_more(op: CommandCall, mut c: cpu.Cpu, mut out: Pending) -> Status needs { std.Unsafe } {
     let x = c.x[0..8]
     let to = x[0]
@@ -1094,7 +1084,6 @@ priv fn command_slow(op: CommandCall, mut c: cpu.Cpu, mut out: Pending) -> Statu
     }
 }
 
-/// Makes the command buffer call `op` for the game thread whose registers are `c`.
 pub fn command(op: CommandCall, mut c: cpu.Cpu) -> After needs { std.Unsafe } fails { Stop } {
     let address = c.x[0]
     let stopped = try record(op, mut c)
@@ -1171,7 +1160,7 @@ priv fn record(op: CommandCall, mut c: cpu.Cpu) -> After needs { std.Unsafe } fa
             }
             put(to, .TiledCache, x[1] & 7, 0)?
         }
-        // The card decides these for itself.
+        // Left to the host driver.
         .SetTiledCacheTileSize => recording(to)?
         .SetComputeOverlapMode => recording(to)?
         .SetComputeWorkloadPriority => recording(to)?
@@ -1313,7 +1302,6 @@ priv fn record(op: CommandCall, mut c: cpu.Cpu) -> After needs { std.Unsafe } fa
         .SetLineWidth => put(to, .LineWidth, 0, width(c)?)?
         .SetPointSize => put(to, .PointSize, 0, width(c)?)?
         .SetPolygonOffsetClamp => {
-            // The game gives factor, units, clamp.
             let rest = [single(c, 1), single(c, 2)]
             put_value<[f32; 2]>(to, .DepthBias, 0, single(c, 0).to_bits(), rest)?
         }
@@ -1388,7 +1376,7 @@ priv fn record(op: CommandCall, mut c: cpu.Cpu) -> After needs { std.Unsafe } fa
         .UpdateUniformBuffer => upload(to, x[1], x[2], x[3], x[4], x[5])?
 
         .ResetCounter => {
-            // Resetting the clock means nothing.
+            // Timestamp counters (0, 16) can't be reset.
             if word(x[1]) == 1 {
                 put(to, .ResetSamples, 0, 0)?
             } else if word(x[1]) == 0 || word(x[1]) == 16 {

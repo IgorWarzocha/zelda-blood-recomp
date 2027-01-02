@@ -1,27 +1,19 @@
 namespace gpu
 
-// Pipelines, all of which find their resources through the shared heap.
-//
-// The driver keeps compiled shaders on disk itself, so nothing here does.
-
 @derive(Copy)
 pub struct Constant {
     pub id: u32
     pub value: u32
 }
 
-/// SPIR-V with a `main` entry for one stage.
 pub struct ShaderStage {
-    /// A single `VK_SHADER_STAGE_*` bit.
     pub stage: u32
     pub spirv: Vec<u32>
     pub constants: Vec<Constant>
-    /// Pin 32 invocations to a subgroup.
     pub subgroup32: bool
     pub full_subgroups: bool
 }
 
-/// One of the renderer's own compute shaders.
 pub fn ShaderStage.kernel(words: [u32]) -> ShaderStage {
     let spirv: Vec<u32> = Vec.with_capacity(words.len())
     for word in words {
@@ -58,8 +50,6 @@ pub fn Depth.off() -> Depth {
     Depth { compares: false, write: false, compare: vulkan_sys.VK_COMPARE_OP_ALWAYS, stencil: false, front: keep, back: keep }
 }
 
-/// The fixed state of a graphics pipeline. Viewport and scissor are always set
-/// while recording.
 pub struct Recipe {
     pub vertex_bindings: Vec<vulkan_sys.VkVertexInputBindingDescription>
     pub vertex_attributes: Vec<vulkan_sys.VkVertexInputAttributeDescription>
@@ -68,7 +58,6 @@ pub struct Recipe {
     pub raster: Raster
     pub depth: Depth
     pub depth_bounds: Option<[f32; 2]>
-    /// One of each per attachment, unused slots included.
     pub color_formats: Vec<u32>
     pub blends: Vec<vulkan_sys.VkPipelineColorBlendAttachmentState>
     pub depth_format: u32
@@ -80,26 +69,20 @@ pub struct Recipe {
     pub negative_one_to_one: bool
     pub samples: u32
     pub sample_shading: bool
-    /// Zero without tessellation.
     pub patch_control_points: u32
 }
 
 @derive(Copy)
 pub struct PipelineOptions {
-    /// Fail with `CompileRequired` rather than compile.
     pub cache_only: bool = false
-    /// Vertex layout comes with the draw.
     pub dynamic_vertices: bool = false
-    /// Raster, depth and blend state come with the draw, as far as the device allows.
     pub dynamic_state: bool = false
     pub dynamic_rate: bool = false
-    /// Stencil write mask and reference come with the draw.
+    /// Write mask and reference only.
     pub dynamic_stencil: bool = false
-    /// How the rate attachment combines, for pipelines drawing with one.
     pub rate_op: Option<u32> = .None
 }
 
-/// The four separately compiled pieces of a graphics pipeline.
 @derive(Copy, Eq, Show)
 pub enum Part {
     VertexInput
@@ -169,7 +152,6 @@ priv fn put_stage(
     info
 }
 
-/// What a draw sets for itself, for the pieces being built.
 priv fn dynamic_list(o: PipelineOptions, d: DynamicState, part: Option<Part>, mesh: bool) -> Vec<u32> {
     let all = part.is_none()
     let vertex = all || part == .Some(.VertexInput)
@@ -391,7 +373,6 @@ priv fn created(result: i32, handle: u64, device: Device) -> u64 needs { vulkan_
     fail .Pipeline { result }
 }
 
-/// Build a whole graphics pipeline, or one `part` of it to link later.
 pub fn create_graphics(
     device: Device,
     plan: HeapPlan,
@@ -497,7 +478,6 @@ pub fn create_graphics(
     created(result, a.read_u64(out), device)?
 }
 
-/// Join the four pieces, which is quick because nothing is recompiled.
 pub fn link_graphics(
     device: Device,
     parts: [u64],

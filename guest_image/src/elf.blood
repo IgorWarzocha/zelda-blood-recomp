@@ -1,6 +1,6 @@
 namespace guest_image
 
-// ABI constants matching compiled-guest/src/image_abi.rs and cpu/src/state.rs.
+// Layouts read by `lifted/src/library.blood` and `guest_bridge/src/abi.blood`.
 pub const IMAGE_ABI_VERSION: u32 = 4
 pub const CPU_SIZE: u32 = 1024
 pub const CPU_ALIGN: u32 = 16
@@ -14,7 +14,6 @@ pub const RAW_TABLE_V2_SIZE: u64 = 32
 pub const ENTRY_SIZE: u64 = 8
 pub const ENTRY_TABLE_SIZE: u64 = 24
 
-// ELF64 constants.
 const ELF_HEADER_SIZE: u64 = 64
 const SHDR_SIZE: u64 = 64
 const SYM_SIZE: u64 = 24
@@ -45,7 +44,6 @@ const SEC_STRTAB: u16 = 6
 const SEC_SHSTRTAB: u16 = 7
 const NUM_SECTIONS: u16 = 8
 
-// st_info = (bind << 4) | type
 const SYM_INFO_LOCAL_OBJECT: u8 = 0x01
 const SYM_INFO_GLOBAL_NOTYPE: u8 = 0x10
 const SYM_INFO_GLOBAL_OBJECT: u8 = 0x11
@@ -282,7 +280,6 @@ fn add_function_symbol(mut r: Records, pc: u64) -> SymRef {
     SymRef { is_global: true, index: idx }
 }
 
-/// Emit the packed PC table into .rodata (matching Records::table<u64>).
 pub fn Records.pc_table(mut r: Records, modules: [Module]) -> SymRef {
     let start = pad_bytes(mut r.ro, 8)
     if r.ro_align < 8 {
@@ -303,7 +300,6 @@ pub fn Records.pc_table(mut r: Records, modules: [Module]) -> SymRef {
     add_symbol(mut r, "", SEC_RODATA, start, count * 8)
 }
 
-/// Emit the relocated function pointer table into .data.rel.ro (matching Records::table<Entry>).
 pub fn Records.function_table(mut r: Records, modules: [Module]) -> (SymRef, u64) {
     let total: u64 = 0
     for i in 0..modules.len() {
@@ -378,7 +374,7 @@ pub fn Records.emit(r: Records) -> std.bytes.Bytes {
     shstrtab.push_byte(0)
     let sh_rodata = push_shstr(mut shstrtab, ".rodata")
     let sh_rela_relro = push_shstr(mut shstrtab, ".rela.data.rel.ro")
-    // ".data.rel.ro" is the exact suffix starting 5 bytes into ".rela.data.rel.ro".
+    // Reuses the ".data.rel.ro" suffix.
     let sh_relro = sh_rela_relro + 5
     let sh_bss = push_shstr(mut shstrtab, ".bss")
     let sh_symtab = push_shstr(mut shstrtab, ".symtab")
@@ -402,41 +398,37 @@ pub fn Records.emit(r: Records) -> std.bytes.Bytes {
 
     let out = std.bytes.Bytes.with_capacity(total_size)
 
-    // ELF64 header (64 bytes).
     out.push_byte(0x7f)
     out.push_byte('E')
     out.push_byte('L')
     out.push_byte('F')
-    out.push_byte(2) // ELFCLASS64
-    out.push_byte(1) // ELFDATA2LSB
-    out.push_byte(1) // EV_CURRENT
-    out.push_byte(0) // ELFOSABI_NONE
+    out.push_byte(2)
+    out.push_byte(1)
+    out.push_byte(1)
+    out.push_byte(0)
     for _ in 0..8 {
         out.push_byte(0)
     }
     out.push_u16_le(ET_REL)
     out.push_u16_le(EM_X86_64)
     out.push_u32_le(EV_CURRENT)
-    out.push_u64_le(0) // e_entry
-    out.push_u64_le(0) // e_phoff
+    out.push_u64_le(0)
+    out.push_u64_le(0)
     out.push_u64_le(shoff)
-    out.push_u32_le(0) // e_flags
+    out.push_u32_le(0)
     out.push_u16_le(ELF_HEADER_SIZE.to_u16())
-    out.push_u16_le(0) // e_phentsize
-    out.push_u16_le(0) // e_phnum
+    out.push_u16_le(0)
+    out.push_u16_le(0)
     out.push_u16_le(SHDR_SIZE.to_u16())
     out.push_u16_le(NUM_SECTIONS)
     out.push_u16_le(SEC_SHSTRTAB)
 
-    // Section 1: .rodata
     let _ = pad_bytes(mut out, r.ro_align)
     out.push_bytes(r.ro.view_of())
 
-    // Section 2: .data.rel.ro
     let _ = pad_bytes(mut out, r.relro_align)
     out.push_bytes(r.relro.view_of())
 
-    // Section 5: .symtab (null + locals + globals)
     let _ = pad_bytes(mut out, 8)
     push_sym(mut out, SymDef { name_off: 0, info: 0, other: 0, shndx: 0, value: 0, size: 0 })
     for i in 0..r.locals.len() {
@@ -446,10 +438,8 @@ pub fn Records.emit(r: Records) -> std.bytes.Bytes {
         push_sym(mut out, r.globals[i])
     }
 
-    // Section 6: .strtab
     out.push_bytes(r.strtab.view_of())
 
-    // Section 3: .rela.data.rel.ro
     let _ = pad_bytes(mut out, 8)
     for i in 0..r.relas.len() {
         let rel = r.relas[i]
@@ -461,13 +451,11 @@ pub fn Records.emit(r: Records) -> std.bytes.Bytes {
         let info = (sym_idx << 32) | R_X86_64_64
         out.push_u64_le(rel.offset)
         out.push_u64_le(info)
-        out.push_u64_le(0) // addend = 0
+        out.push_u64_le(0)
     }
 
-    // Section 7: .shstrtab
     out.push_bytes(shstrtab.view_of())
 
-    // Section header table
     let _ = pad_bytes(mut out, 8)
     push_shdr(mut out, 0, SHT_NULL, 0, 0, 0, 0, 0, 0, 0)
     push_shdr(mut out, sh_rodata, SHT_PROGBITS, SHF_ALLOC, ro_off, r.ro.len(), 0, 0, r.ro_align, 0)

@@ -131,7 +131,6 @@ fn Gen.native_shfl(mut g: Gen, word: Word, guard: Guard) -> () fails { Error } {
     let mask = g.uconst(31)
     let amount = g.module.result(OP_BITWISE_AND, g.uint_ty, [amount, mask])
     let mode = word.bits(58, 2)
-    // Constant-fold full-warp (segment == 0) SHFL control immediates.
     if word.opcode() != 0x989 {
         let ctrl = word.bits(40, 13)
         let seg = (ctrl >> 8) & 31

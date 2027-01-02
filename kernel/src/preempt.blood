@@ -1,15 +1,7 @@
 namespace kernel
 
-// Preemption of a virtual-core owner.
-//
-// A strictly better waiter marks the worst worse owner. The owner yields at its next
-// checkpoint unless `TLR+0x100` (`TLR_DISABLE_COUNT`) is non-zero: then `TLR+0x102`
-// (`TLR_INTERRUPT_FLAG`) is set and SVC 0x36 (`SynchronizePreemptionState`) performs
-// the switch. A waiter never takes a live owner's core itself.
-//
-// A remote `SetThreadCoreMask` removing the owner's core sets `affinity_handoff`,
-// independent of `prefix.preempt`.
-// Mirrors `kernel/src/preempt.rs`.
+// A marked owner yields at its next checkpoint. If the guest disabled preemption,
+// TLR_INTERRUPT_FLAG is set and ap_sync does the switch.
 
 pub fn Kernel.preemption_disabled(k: Kernel, id: ThreadId) -> bool needs { memory.GuestIo } fails { KernelError } {
     let idx = k.thread_index(id)?
@@ -116,7 +108,7 @@ priv struct WaiterSnap {
     affinity: AffinityMask
 }
 
-/// One waiter claims the worst owner that is strictly worse than it.
+/// Each waiter claims the worst eligible owner that is strictly worse than itself.
 pub fn Kernel.core_kick(mut k: Kernel) -> () needs { memory.GuestIo } fails { KernelError } {
     let wait_len = k.cores.wait.len()
     if wait_len == 0u64 {
@@ -146,7 +138,6 @@ pub fn Kernel.core_kick(mut k: Kernel) -> () needs { memory.GuestIo } fails { Ke
                         present: true
                         id: oid
                         prio: k.threads.threads[oidx].priority.raw()
-                        // Priority preemption only; affinity handoff stays separate.
                         preempt: k.threads.threads[oidx].prefix.preempt != 0i32
                     }
                 }
@@ -229,7 +220,6 @@ pub fn Kernel.core_kick(mut k: Kernel) -> () needs { memory.GuestIo } fails { Ke
                 wcount += 1u64
             }
         }
-        // Insertion sort small inline waiter table by (prio, core_seq).
         let si: u64 = 1u64
         while si < wcount {
             let key = waiters[si]
@@ -289,7 +279,6 @@ pub fn Kernel.core_kick(mut k: Kernel) -> () needs { memory.GuestIo } fails { Ke
                     present: true
                     id: oid
                     prio: k.threads.threads[oidx].priority.raw()
-                    // Priority preemption only; affinity handoff stays separate.
                     preempt: k.threads.threads[oidx].prefix.preempt != 0i32
                 }
             }
@@ -321,7 +310,6 @@ pub fn Kernel.core_kick(mut k: Kernel) -> () needs { memory.GuestIo } fails { Ke
                     present: true
                     id: oid
                     prio: prios.get(oid)?
-                    // Priority preemption only; affinity handoff stays separate.
                     preempt: k.threads.threads[oidx].prefix.preempt != 0i32
                 }
             }
@@ -421,7 +409,6 @@ priv fn Kernel.disallowed_core(k: Kernel, id: ThreadId) -> bool fails { KernelEr
     }
 }
 
-/// Owner is still on a core that a remote `SetThreadCoreMask` removed.
 priv fn Kernel.finish_affinity_handoff(
     mut k: Kernel,
     id: ThreadId
@@ -443,7 +430,7 @@ priv fn Kernel.finish_affinity_handoff(
     let _ = k.core_take(id)?
 }
 
-/// SVC 0x36 (`SynchronizePreemptionState`). Returns whether caller is running again.
+/// Returns whether the caller is still running.
 pub fn Kernel.ap_sync(
     mut k: Kernel,
     id: ThreadId

@@ -1,8 +1,5 @@
 namespace ampere_spirv
 
-// Task- and specialization-independent structured emission plan.
-// Mirrors Rust `emit/source_flow.rs`.
-
 struct QualifiedFlow {
     bytes: u32
     plan: FlowPlan
@@ -62,14 +59,11 @@ fn SourceFlow.new(src: FlowSource, stage: Stage) -> SourceFlow {
         }
     }
     if structured.is_none() && proved {
-        // Keep a proved native region plan ahead of local PC loops. A private
-        // token interval must not replace already structured work.
         islands.extend(reconvergence_islands(src, true))
         structured = try_plan(src, islands, true)
     }
     if structured.is_none() {
-        // Closed intervals retain their exact original PC cases even when another
-        // region still needs dispatch. Forward scopes require the complete plan.
+        // Forward scopes have no dispatch fallback.
         islands.items.retain { island => !(island.body is .Forward) }
         if src.has_calls {
             islands.extend(break_join_islands(src, islands))
@@ -94,8 +88,6 @@ fn plan_qualified(src: FlowSource, islands: Islands) -> Option<QualifiedFlow> {
     if try_qualified(src, scopes, false, proof.bytes) is .Some(flow) {
         return .Some(flow)
     }
-    // Compose qualified forward scopes with non-overlapping reconvergence, closed
-    // and forward scopes when the rest of the shader also relies on them.
     let combined = scopes.clone()
     for island in islands.items {
         if !combined.overlaps(island.start, island.end) {
@@ -128,7 +120,6 @@ fn SourceFlow.qualified_constant_bytes(flow: SourceFlow) -> Option<u32> {
     if flow.qualified is .Some(q) { .Some(q.bytes) } else { .None }
 }
 
-/// Instructions that must start a dispatch block.
 fn SourceFlow.block_boundaries(flow: SourceFlow) -> Vec<u64> {
     let out: Vec<u64> = []
     for island in flow.islands.items {
@@ -142,9 +133,7 @@ fn barriers_touch(loads: BarrierSites, splits: BarrierSites, first: u64, last: u
     loads.intersects(first, last) || splits.intersects(first, last)
 }
 
-/// A store outside a loop can make a later load inject a subgroup barrier inside
-/// it. Source-only independence does not cover that convergent operation, so
-/// dispatch is retained for the recovered intervals it reaches.
+/// Injected shared barriers are invisible to source-only independence proofs.
 fn SourceFlow.constrain_shared_barriers(mut flow: SourceFlow, loads: BarrierSites, splits: BarrierSites) {
     let drop_qualified = if flow.qualified is .Some(q) {
         let touched = for scope in q.scopes {
@@ -169,8 +158,7 @@ fn SourceFlow.constrain_shared_barriers(mut flow: SourceFlow, loads: BarrierSite
         || (if flow.structured is .Some(plan) { plan_touches(plan, loads, splits) } else { false })
     if drop_structured {
         flow.structured = .None
-        // Forward scopes have no fallback-dispatch emitter. Independent closed
-        // intervals retain their exact original PCs.
+        // Forward scopes have no dispatch fallback.
         flow.islands.items.retain { island => !(island.body is .Forward) }
     }
 }
@@ -179,7 +167,7 @@ fn plan_touches(plan: FlowPlan, loads: BarrierSites, splits: BarrierSites) -> bo
     if nodes_touch(plan.main.nodes, loads, splits) {
         return true
     }
-    // Only bodies the plan reaches count; a failed attempt may leave others.
+    // Failed planning attempts may leave unused procedures.
     let called = Vec.filled<bool>(plan.procedures.len(), false)
     mark_called(plan.main.nodes, plan.procedures, mut called)
     for i in 0..called.len() {
@@ -262,8 +250,6 @@ fn node_touches(node: Node, loads: BarrierSites, splits: BarrierSites) -> bool {
         .SinglePass { start, end, body, .. } =>
             barriers_touch(loads, splits, start, end - 1) || nodes_touch(body, loads, splits)
         .Diamond { index, copied_tail_end, left, right, .. } => {
-            // Early scalar-tail paths bypass the original trailing jump. A
-            // source-only effect proof cannot cover an injected shared barrier.
             if copied_tail_end is .Some(end) {
                 if barriers_touch(loads, splits, index, end - 1) {
                     return true
@@ -283,7 +269,6 @@ fn node_touches(node: Node, loads: BarrierSites, splits: BarrierSites) -> bool {
     }
 }
 
-/// Decoded source with every task-independent proof the emitter needs.
 struct Prepared {
     guest: Guest
     insts: Vec<Inst>
@@ -313,7 +298,6 @@ fn prepare_source(control: [u8], code: [u8]) -> Prepared fails { Error } {
     Prepared { guest, insts, analysis, dispatch, flow, load_barriers, branch_barriers }
 }
 
-/// The structured plan as text, for comparison with the Rust planner.
 pub fn describe_flow(control: [u8], code: [u8]) -> str fails { Error } {
     let prepared = prepare_source(control, code)?
     let out = "structured ${std.text.show(prepared.flow.structured)}\nislands ${std.text.show(prepared.flow.islands)}\nqualified "

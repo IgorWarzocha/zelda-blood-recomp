@@ -1,9 +1,5 @@
 namespace ampere_spirv
 
-// Interface reflection and the packed SPIR-V 1.4 writer. Mirrors Rust
-// `interface_reflect.rs`, `spirv.rs` and `spirv/types.rs`: identical section
-// order, interning and ID allocation, so modules can be compared byte for byte.
-
 const SPIRV_MAGIC: u32 = 0x0723_0203
 const SPIRV_VERSION: u32 = 0x0001_0400
 const GLSL_FMA: u32 = 50
@@ -219,8 +215,6 @@ priv fn sort_io(mut values: Vec<Io>) {
     }
 }
 
-/// One module under construction. Instructions are encoded straight into packed
-/// sections; result IDs are allocated after their operands.
 struct Module {
     next: u32
     capabilities: Vec<u32>
@@ -279,7 +273,6 @@ priv fn put(mut section: Vec<u32>, opcode: u32, head: [u32], tail: [u32]) {
     }
 }
 
-/// A nul-terminated literal string in little-endian words.
 priv fn literal_string(text: str) -> Vec<u32> {
     let out = Vec.filled<u32>(text.len() / 4 + 1, 0)
     for i in 0..text.len() {
@@ -297,8 +290,6 @@ fn Module.id(mut m: Module) -> u32 {
 fn Module.enable_fma(mut m: Module, features: FmaFeatures) {
     m.fma_features = features
 }
-
-// --- Preamble ---
 
 fn Module.capability(mut m: Module, capability: u32) {
     match capability {
@@ -342,8 +333,7 @@ fn Module.physical_memory_model(mut m: Module, vulkan: bool) {
 }
 
 fn Module.entry_point(mut m: Module, model: u32, function: u32, variables: [u32]) {
-    // Keep NoContraction on geometry-producing stages for invariant clip-position
-    // math; drop it on Fragment/Compute/Task so the driver may fuse.
+    // NoContraction keeps clip positions invariant on geometry-producing stages.
     let preserve = model != MODEL_FRAGMENT && model != MODEL_GL_COMPUTE && model != MODEL_TASK_EXT
     m.preserve_contraction = .Some(preserve)
     let candidates = std.mem.take(mut m.contraction_candidates)
@@ -384,7 +374,7 @@ priv fn Module.first_decoration(mut m: Module, head: [u32], operands: [u32]) -> 
 }
 
 fn Module.decorate(mut m: Module, target: u32, decoration: u32, operands: [u32]) {
-    // A leading zero separates plain from member decorations; no ID is zero.
+    // Leading zero separates plain from member decorations.
     if !m.first_decoration([0, target, decoration], operands) {
         return
     }
@@ -418,8 +408,6 @@ fn Module.member_decorate(mut m: Module, structure: u32, member: u32, decoration
         put(mut m.annotations, OP_MEMBER_DECORATE, [structure, member, decoration], operands)
     }
 }
-
-// --- Types and constants ---
 
 priv fn Module.intern(mut m: Module, opcode: u32, operands: [u32], shape: Option<TypeShape>) -> u32 {
     let key = Vec.with_capacity<u32>(1 + operands.len())
@@ -460,7 +448,7 @@ fn Module.type_vector(mut m: Module, element: u32, count: u32) -> u32 {
     m.intern(OP_TYPE_VECTOR, [element, count], .Some(.Vector { element, count }))
 }
 
-/// `operands`: component type, scope, rows, columns and use.
+/// [component type, scope, rows, columns, use]
 fn Module.type_cooperative_matrix(mut m: Module, operands: [u32; 5]) -> u32 {
     m.intern(OP_TYPE_COOPERATIVE_MATRIX_KHR, operands, .None)
 }
@@ -473,8 +461,7 @@ fn Module.type_struct(mut m: Module, members: [u32]) -> u32 {
     m.intern(OP_TYPE_STRUCT, members, .None)
 }
 
-/// Access decorations distinguish this type from an otherwise identical mutable
-/// aggregate, so it is not interned by its member types.
+/// Not interned, since its decorations distinguish it from an identical struct.
 fn Module.type_readonly_physical_block(mut m: Module, member: u32) -> u32 {
     let structure = m.id()
     put(mut m.types, OP_TYPE_STRUCT, [structure, member], [])
@@ -501,8 +488,7 @@ fn Module.type_array(mut m: Module, element: u32, length: u32) -> u32 {
     m.intern(OP_TYPE_ARRAY, [element, length], .Some(.Element { element }))
 }
 
-/// `operands`: sampled type, dim, depth, arrayed, multisampled, sampled (1) or
-/// storage (2), and format.
+/// [sampled type, dim, depth, arrayed, multisampled, sampled (1) or storage (2), format]
 fn Module.type_image(mut m: Module, operands: [u32; 7]) -> u32 {
     m.intern(OP_TYPE_IMAGE, operands, .None)
 }
@@ -540,7 +526,6 @@ fn Module.constant64(mut m: Module, ty: u32, bits: u64) -> u32 {
     id
 }
 
-/// Exact literal IDs, excluding specialization constants and expressions.
 fn Module.word_literal(m: Module, ty: u32, id: u32) -> Option<u32> {
     if m.word_constants.lookup(id) is .Some((actual, value)) {
         if actual == ty {
@@ -578,9 +563,6 @@ fn Module.variable(mut m: Module, pointer: u32, storage: u32) -> u32 {
     id
 }
 
-// --- Code ---
-
-/// Emits an instruction with a result.
 fn Module.result(mut m: Module, opcode: u32, ty: u32, operands: [u32]) -> u32 {
     if opcode >= 333 && opcode <= 363 {
         m.reflection.uses_warp32 = true
@@ -588,8 +570,7 @@ fn Module.result(mut m: Module, opcode: u32, ty: u32, operands: [u32]) -> u32 {
     m.result_wave_agnostic(opcode, ty, operands)
 }
 
-/// Emits an instruction with a result without marking the module warp32-bound
-/// (for internal wave-size-agnostic subgroup ops like `whole_wave`).
+/// Does not mark the module as needing warp32.
 fn Module.result_wave_agnostic(mut m: Module, opcode: u32, ty: u32, operands: [u32]) -> u32 {
     let id = m.id()
     put(mut m.code, opcode, [ty, id], operands)
@@ -607,7 +588,6 @@ fn Module.result_wave_agnostic(mut m: Module, opcode: u32, ty: u32, operands: [u
     id
 }
 
-/// Emits an instruction without a result.
 fn Module.void(mut m: Module, opcode: u32, operands: [u32]) {
     put(mut m.code, opcode, operands, [])
 }
@@ -641,7 +621,6 @@ fn Module.load_aligned(mut m: Module, ty: u32, pointer: u32, alignment: u32) -> 
     m.result(OP_LOAD, ty, [pointer, ACCESS_ALIGNED, alignment])
 }
 
-/// Workgroup load under the Vulkan memory model: non-private, visible to `scope`.
 fn Module.load_visible(mut m: Module, ty: u32, pointer: u32, scope: u32) -> u32 {
     m.result(OP_LOAD, ty, [pointer, ACCESS_NON_PRIVATE | ACCESS_MAKE_VISIBLE, scope])
 }
@@ -654,7 +633,6 @@ fn Module.store_aligned(mut m: Module, pointer: u32, value: u32, alignment: u32)
     m.void(OP_STORE, [pointer, value, ACCESS_ALIGNED, alignment])
 }
 
-/// Workgroup store under the Vulkan memory model: non-private, available to `scope`.
 fn Module.store_available(mut m: Module, pointer: u32, value: u32, scope: u32) {
     m.void(OP_STORE, [pointer, value, ACCESS_NON_PRIVATE | ACCESS_MAKE_AVAILABLE, scope])
 }
@@ -693,7 +671,7 @@ fn Module.ext(mut m: Module, ty: u32, set: u32, operation: u32, arguments: [u32]
     let id = m.id()
     put(mut m.code, OP_EXT_INST, [ty, id, set, operation], arguments)
     if operation == GLSL_FMA {
-        // GLSL Fma needs a consistent precision choice, not automatic fusion.
+        // Keeps GLSL Fma precision consistent.
         m.decorate(id, DEC_NO_CONTRACTION, [])
     }
     id
@@ -724,8 +702,7 @@ fn Module.selection_merge(mut m: Module, merge: u32) {
     m.void(OP_SELECTION_MERGE, [merge, 0])
 }
 
-/// `cases` alternates literals and labels. The instruction word count is 16 bits,
-/// so an oversized guest dispatcher is rejected.
+/// cases alternates literal and label; SPIR-V word counts are 16 bits.
 fn Module.switch_u32(mut m: Module, selector: u32, default: u32, cases: [u32]) -> () fails { Error } {
     if cases.len() / 2 > (0xffff - 3) / 2 {
         fail .Code

@@ -1,5 +1,4 @@
 #version 450
-// A rectangle over the whole window.
 layout(location = 0) out vec2 uv;
 void main() {
     uv = vec2(gl_VertexIndex & 1, gl_VertexIndex >> 1);

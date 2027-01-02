@@ -1,19 +1,17 @@
 namespace shader
 
-// The few shaders between the game's finished world and its picture. FSR has
-// to find them, and they are the same in every scene.
+// Fixed post-processing shaders FSR hooks into.
 
 @derive(Copy, Eq, Show)
 pub enum Part {
-    /// The first to read the world's colours, with its depth still there.
+    /// First reader of the world's color, while depth is still available.
     Origin
-    /// Makes a picture out of the world's colours.
     Composite
-    /// Smooth the picture's edges, in three steps.
+    /// This and the next two are the game's anti-aliasing passes.
     TileClassify
     TileResolve
     Pack
-    /// Enlarges the picture to the size of the screen.
+    /// Upscales to screen size.
     Neural
 }
 
@@ -25,8 +23,7 @@ priv const NAMES: [(str, u64); 5] = [
     ("a986cd4a1bd9ddea704e835cbd0101847353947b61cfafd02c5d619d396c1582", 4)
 ]
 
-/// How the game's many composites all start: three interpolants, a division
-/// by the last of them, then two textures at that point.
+/// Shared composite prologue: IPA x3, MUFU, FMUL x2, TEX x2.
 priv const OPENING: [u64; 8] = [0x326, 0x326, 0x326, 0x308, 0x220, 0x220, 0xb60, 0xb60]
 
 priv fn is_composite(code: [u8]) -> bool {
@@ -50,7 +47,6 @@ priv fn is_composite(code: [u8]) -> bool {
     true
 }
 
-/// What the shader does for the picture, if it is one of those.
 pub fn Source.part(s: Source, stage: ampere_spirv.Stage) -> Option<Part> {
     if stage != .Fragment && stage != .Compute {
         return .None

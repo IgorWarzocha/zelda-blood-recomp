@@ -48,15 +48,12 @@ test "ini row parsing, key normalization, section bounds, and crlf" {
 }
 
 test "ini parse and preserving roundtrip render" {
-    // BOM + comments + repeated key + quoted value + commented example
     let doc = "\u{feff}# header\n[display]\n# fov = 100\nfullscreen = 0\nfullscreen = \"1\"\n\n[audio]\nvolume = 80\n"
     let parsed = parse_ini(doc)
     assert(parsed.len() == 2)
     assert(parsed[0].0 == "FULLSCREEN" && parsed[0].1 == "1")
     assert(parsed[1].0 == "VOLUME" && parsed[1].1 == "80")
 
-    // Update FULLSCREEN (replaces last active line), insert FOV after commented example,
-    // insert SHARPNESS at end of [display], drop VOLUME, append new [frame rate] section.
     let slots = [
         IniSlot { key: "FULLSCREEN", value: .Some("0"), dirty: true, removed: false },
         IniSlot { key: "FOV", value: .Some("110"), dirty: true, removed: false },
@@ -73,7 +70,6 @@ test "ini parse and preserving roundtrip render" {
     assert(!text.contains("volume = 80"))
     assert(text.contains("[frame rate]\nfps_limit = 60\nfps60 = 1\n"))
 
-    // Re-parse the rendered output to verify roundtrip values.
     let roundtrip = parse_ini(rendered)
     let got_fov = ""
     let got_fps = ""
@@ -85,7 +81,6 @@ test "ini parse and preserving roundtrip render" {
     }
     assert(got_fov == "110" && got_fps == "60" && !has_vol)
 
-    // CRLF preservation
     let crlf_doc = "[display]\r\nfov = 100\r\n"
     let crlf_slots = [IniSlot { key: "FOV", value: .Some("120"), dirty: true, removed: false }]
     let crlf_out = render_ini(crlf_doc, crlf_slots)
@@ -117,20 +112,17 @@ test "resolution accepted, is_16x9, decide_scaled, decide_oot, publish_math" {
 
 test "fsr presets and high-level resolution for scaled and oot" {
     provide { std.sys.Env.Test, std.sys.MemFs } {
-        // Preset scene dimensions & parsing
         assert(FsrPreset.Off.enabled() == false)
         assert(FsrPreset.Native.enabled() == true)
         assert(FsrPreset.Quality.scene() == Extent { width: 1280, height: 720 })
         assert(FsrPreset.Balanced.scene() == Extent { width: 1130, height: 636 })
         assert(FsrPreset.Performance.scene() == Extent { width: 960, height: 540 })
 
-        // Invalid FSR preset fails with Error.FsrPreset
         let s_bad = Settings.new()
         s_bad.set("ZELDA_FSR411_PRESET", "ultra")
         let bad_res = try FsrPreset.from_settings(s_bad)
         assert(bad_res == .Err(.FsrPreset))
 
-        // Ultrawide + v143 + fov_live
         let s = Settings.new()
         s.set("ZELDA_OUTPUT_RES", "3440x1440")
         s.set("ZELDA_RENDER_SCALE", "100")
@@ -156,14 +148,12 @@ test "fsr presets and high-level resolution for scaled and oot" {
         let asp_id = patches.id("aspect") ?? PatchId.from_index(99)
         assert(patches.enabled(out_id) && patches.enabled(asp_id))
 
-        // Live FOV clamping (180 -> 140)
         s.set("ZELDA_FOV", "180")
         res.fov_live(s, mut patches)?
         let fov_id = patches.id("fov") ?? PatchId.from_index(99)
         assert(patches.enabled(fov_id))
         assert(res.page_fov() == .Some(1.4f32))
 
-        // OoT mode with FSR balanced + SceneParams bytes
         let s_oot = Settings.new()
         s_oot.set("ZELDA_OUTPUT_RES", "1920x1080")
         s_oot.set("ZELDA_FSR411_PRESET", "balanced")
@@ -190,7 +180,6 @@ test "device profile detection, deck defaults, and patches errors" {
         assert(resolve_device_profile(.Some("auto"), true) == .Deck)
         assert(resolve_device_profile(.None, false) == .Desktop)
 
-        // Steam Deck DMI detection via MemFs
         std.sys.Fs.make_dir_all("/sys/class/dmi/id")?
         std.sys.Fs.write("/sys/class/dmi/id/board_vendor", std.bytes.of_str("Valve\n"))?
         std.sys.Fs.write("/sys/class/dmi/id/product_name", std.bytes.of_str("Galileo\n"))?
@@ -201,11 +190,9 @@ test "device profile detection, deck defaults, and patches errors" {
         assert(s.value("ZELDA_FPS_LIMIT")? == "40")
         assert(s.value("ZELDA_OUTPUT_RES")? == "1280x800")
 
-        // OoT Deck keeps OUTPUT_RES = "game"
         s.note_oot()
         assert(s.value("ZELDA_OUTPUT_RES")? == "game")
 
-        // PatchTable image conflict & missing patch page errors
         let s2 = Settings.new()
         let sets = [PatchSet { name: "fps60", env: "ZELDA_FPS60", default_on: true }]
         let words = [ImageWord { address: 0x1000, original: 0xdeadbeefu32, replacement: 0x14000001u32 }]
@@ -237,29 +224,24 @@ test "menu, lookup, env precedence, mutation, and MemFs save/load" {
         assert(section_of("FPS_LIMIT") == .Some(.FrameRate))
         assert(section_heading("BIND_A") == .Some("input"))
 
-        // Missing file at_path succeeds with empty table
         let s = Settings.at_path("/cfg/zelda.ini")?
         assert(s.version() == 0)
         assert(s.int("ZELDA_FOV")? == 100)
         assert(s.double("ZELDA_RUMBLE_CURVE")? == 0.6)
         assert(s.boolean("ZELDA_FPS60")? == true)
 
-        // Unknown menu row fails NoMenuRow
         let no_row = try s.value("ZELDA_DOES_NOT_EXIST")
         assert(no_row == .Err(.NoMenuRow))
 
-        // Invalid numeric value falls back to default prefix
         s.set("ZELDA_FOV", "garbage")
         assert(s.int("ZELDA_FOV")? == 100)
         s.set("ZELDA_FOV", "115")
         assert(s.int("ZELDA_FOV")? == 115)
         assert(s.version() == 2)
 
-        // Non-ZELDA_ key is ignored without bumping version
         s.set("PLAIN_KEY", "1")
         assert(s.version() == 2)
 
-        // Env wins over file and blocks reset
         std.sys.Env.Test.set("ZELDA_VOLUME", "42")
         s.set("ZELDA_VOLUME", "70")
         assert(s.from_env("ZELDA_VOLUME"))
@@ -268,7 +250,6 @@ test "menu, lookup, env precedence, mutation, and MemFs save/load" {
         std.sys.Env.Test.unset("ZELDA_VOLUME")
         assert(s.int("ZELDA_VOLUME")? == 70)
 
-        // Save to MemFs and reload via Settings.at_path
         std.sys.Fs.make_dir_all("/cfg")?
         s.save()?
         assert(s.last_save_ok())
@@ -277,14 +258,12 @@ test "menu, lookup, env precedence, mutation, and MemFs save/load" {
         assert(reloaded.int("ZELDA_FOV")? == 115)
         assert(reloaded.int("ZELDA_VOLUME")? == 70)
 
-        // Reset FOV and save; reloaded falls back to default 100
         assert(reloaded.reset(["ZELDA_FOV"]) == 1)
         reloaded.save()?
         let after_reset = Settings.at_path("/cfg/zelda.ini")?
         assert(after_reset.int("ZELDA_FOV")? == 100)
         assert(after_reset.int("ZELDA_VOLUME")? == 70)
 
-        // each_active visits file entries and env overrides
         std.sys.Env.Test.set("ZELDA_UPSCALER", "bilinear")
         let active = after_reset.active_settings()
         let saw_file_vol = false
@@ -299,14 +278,12 @@ test "menu, lookup, env precedence, mutation, and MemFs save/load" {
         }
         assert(saw_file_vol && saw_env_upscaler)
 
-        // Save without ini_path fails SaveFailed and marks last_save_ok = false
         let detached = Settings.new()
         detached.set("ZELDA_FOV", "95")
         let save_err = try detached.save()
         assert(save_err.err() == .Some(.SaveFailed))
         assert(!detached.last_save_ok())
 
-        // Directory at path fails LoadFailed
         let dir_err = try Settings.at_path("/cfg")
         assert(dir_err.err() == .Some(.LoadFailed))
     }

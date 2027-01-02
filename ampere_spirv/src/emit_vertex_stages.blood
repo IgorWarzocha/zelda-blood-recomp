@@ -1,8 +1,5 @@
 namespace ampere_spirv
 
-// Geometry and tessellation interfaces. Mirrors Rust
-// `emit/native/vertex_stages.rs`.
-
 @derive(Copy)
 struct Attribute {
     variable: u32
@@ -19,7 +16,6 @@ struct AttributeKey {
     output: bool
 }
 
-/// An execution mode and its literal operand, if it takes one.
 @derive(Copy)
 struct ModeUse {
     mode: u32
@@ -33,7 +29,6 @@ struct VertexStagesState {
     modes: Vec<ModeUse>
 }
 
-/// Where one attribute word lives in the Vulkan interface.
 @derive(Copy)
 struct AttributePlace {
     group: u32
@@ -230,8 +225,7 @@ fn VertexStagesState.declare(
         }
         for lane in 0..word.bits(74, 2) + 1 {
             let address = word.bits(40, 10) + lane * 4
-            // Native tessellation marks coordinates as outputs, but they are
-            // Vulkan inputs.
+            // The guest marks tessellation coordinates as outputs; Vulkan treats them as inputs.
             if !patch && (address == 0x2f0 || address == 0x2f4) && guest.stage == .TessEval {
                 output = false
             }
@@ -295,7 +289,7 @@ priv fn plain_mode(mode: u32) -> ModeUse {
     ModeUse { mode, operand: .None }
 }
 
-/// Appends the stage's execution modes and returns its input vertex count.
+/// Returns the input vertex count.
 priv fn vertex_modes(guest: Guest, spec: Specialization, mut modes: Vec<ModeUse>) -> u32 fails { Error } {
     let limit = guest.info.max_output_vertices
     let vertices: u32 = 0
@@ -354,7 +348,6 @@ priv fn vertex_modes(guest: Guest, spec: Specialization, mut modes: Vec<ModeUse>
     vertices
 }
 
-/// One word of an attribute access.
 @derive(Copy)
 struct AttributeLane {
     lane: u32
@@ -411,8 +404,7 @@ fn Gen.native_vertex_attribute(mut g: Gen) -> () fails { Error } {
             lanes.push(AttributeLane { lane, address, output, attribute })
         }
     }
-    // Vulkan bounds InvocationId by the output vertex count, so per-invocation
-    // outputs need no check.
+    // Vulkan bounds InvocationId, so per-invocation outputs need no check.
     let needs_invocation = false
     let checked: u64 = 0
     for item in lanes {
@@ -428,7 +420,6 @@ fn Gen.native_vertex_attribute(mut g: Gen) -> () fails { Error } {
     if checked == 0 {
         return
     }
-    // One vertex check covers every lane.
     let limit = g.uconst(input_vertices)
     let valid = g.module.result(OP_U_LESS_THAN, g.bool_ty, [vertex, limit])
     let body = g.module.id()

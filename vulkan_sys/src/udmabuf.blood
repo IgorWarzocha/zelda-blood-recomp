@@ -1,10 +1,11 @@
 namespace vulkan_sys
 
 pub shareable extern service Udmabuf {
-    /// Part of a memfd sealed against shrinking, as a DMA-BUF. Returns its
-    /// descriptor or a negative errno. The offset and size must be whole pages.
+    /// The memfd must be sealed against shrinking and the range page aligned. Returns an fd or -errno.
     fn export_memfd(memfd: i32, offset: u64, size: u64) -> i32 = "zvk_export_memfd"
+    /// `runs` points at `count` (offset, size) pairs.
+    fn export_memfd_runs(memfd: i32, runs: u64, count: u64) -> i32 = "zvk_export_memfd_runs"
     fn close_fd(fd: i32) = "zvk_close_fd"
-    /// Where the next page that holds anything is, or `std.u64.MAX`.
+    /// Offset of the next allocated data at or after `at`, or `std.u64.MAX`.
     fn next_data(memfd: i32, at: u64) -> u64 = "zvk_next_data"
 }

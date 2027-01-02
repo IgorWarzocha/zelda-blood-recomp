@@ -1,8 +1,5 @@
 namespace host
 
-// Supervisor calls. The guest kernel answers most of them; memory and service
-// calls are routed back here because they can take a while.
-
 const EXIT_THREAD: u32 = 0x0a
 
 const SET_HEAP_SIZE: u32 = 0x01
@@ -22,8 +19,7 @@ const DEBUG_STRING: u32 = 0x27
 const MAP_PHYSICAL: u32 = 0x2c
 const UNMAP_PHYSICAL: u32 = 0x2d
 
-/// Carry out one supervisor call. On return the thread holds a core and its
-/// registers hold the answer.
+/// Returns holding a core.
 fn Host.service(h: Host, mut t: Thread, number: u32, pc: u64) needs {
     lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
 } fails { Halt } {
@@ -56,7 +52,7 @@ fn Host.service(h: Host, mut t: Thread, number: u32, pc: u64) needs {
         lr: t.lane.state.cpu.x[30]
         pc
     }
-    // The thread to start is looked up first: its handle may be closed right after.
+    // Look up first: the handle may be closed right after the start.
     let starting: Option<kernel.ThreadId> = if number == START_THREAD {
         let handle = kernel.Handle.from_raw(regs.x[0].to_u32())
         h.kernel.with { mut ks => ks[0].thread_id(handle) }
@@ -85,7 +81,7 @@ fn Host.service(h: Host, mut t: Thread, number: u32, pc: u64) needs {
     for i in 0..6 {
         t.lane.state.cpu.x[i] = regs.x[i]
     }
-    // The new thread must be on its way before this one can wait for it.
+    // Launch before waiting for a core, in case this thread depends on the new one.
     if starting is .Some(id) && regs.x[0] == 0 {
         h.start(id)?
     }
@@ -98,8 +94,6 @@ fn Host.service(h: Host, mut t: Thread, number: u32, pc: u64) needs {
     }
 }
 
-/// Have the kernel answer, waiting as long as the call waits. Also says
-/// whether the thread is known to still hold its core.
 fn Host.ask_kernel(
     h: Host,
     id: kernel.ThreadId,
@@ -117,8 +111,7 @@ fn Host.ask_kernel(
         h.wait_kernel_free()
         let turn = h.after(h.kernel.with { mut ks =>
             let done = try ask(mut ks[0], id, number, before, lr, pc, begun, now)
-            // Keep self-wake if parking so a core granted back during `settle()` while
-            // `k.acting == Some(id)` is never lost before `h.sleep`.
+            // Keep self-wakes when parking, or a core granted during `settle` is lost.
             let skip: Option<kernel.ThreadId> = if done is .Ok(t) && t.step is .Parked { .None } else { .Some(id) }
             leave_for(mut ks[0], skip, move done)
         })?
@@ -137,9 +130,8 @@ fn Host.ask_kernel(
 struct Turn {
     step: kernel.SvcStep
     x: [u64; 6]
-    /// The kernel has taken the call; from now on only its answer is missing.
     asked: bool
-    /// The thread was seen holding its core after the answer.
+    /// Still held its core after the answer.
     kept: bool
     until: Option<u64>
 }
@@ -178,7 +170,6 @@ fn ask(
     turn
 }
 
-/// Hand a thread the kernel has started to a host thread.
 fn Host.start(h: Host, id: kernel.ThreadId) fails { Halt } {
     h.launch(h.after(h.kernel.with { mut ks =>
         let done = try start_of(ks[0], id)
@@ -186,9 +177,8 @@ fn Host.start(h: Host, id: kernel.ThreadId) fails { Halt } {
     })?)
 }
 
-/// Give a guest thread a host thread of its own.
 fn Host.launch(h: Host, s: Start) {
-    // Refused only once the game is ending.
+    // Only fails during shutdown.
     let _ = h.starts.send(s)
     let _ = h.openings.send(true)
 }
@@ -207,8 +197,6 @@ fn start_of(k: kernel.Kernel, id: kernel.ThreadId) -> Start fails { kernel.Kerne
     }
 }
 
-/// Memory calls. Those that give pages back to the system can take
-/// milliseconds, so the core goes to others meanwhile.
 fn Host.memory_service(h: Host, mut t: Thread, number: u32, mut regs: kernel.Registers) needs {
     memory.GuestIo, platform.OsMem, std.sys.Clock
 } fails { Halt } {
@@ -323,7 +311,6 @@ fn Host.query_memory(h: Host, mut regs: kernel.Registers) needs { memory.GuestIo
     regs.x[1] = 0
 }
 
-/// Copy into guest memory.
 pub fn Host.write(h: Host, address: u64, bytes: [u8]) needs { memory.GuestIo } fails { Halt } {
     let done = std.sync.Shared.with_mutex(h.space) { mut space => try space.write(memory.GuestAddr.new(address), bytes) }
     if done is .Err(e) {
@@ -331,7 +318,6 @@ pub fn Host.write(h: Host, address: u64, bytes: [u8]) needs { memory.GuestIo } f
     }
 }
 
-/// Copy `count` bytes out of guest memory.
 pub fn Host.read(h: Host, address: u64, count: u64) -> Vec<u8> needs { memory.GuestIo } fails { Halt } {
     let done = std.sync.Shared.with_mutex(h.space) { mut space =>
         let out: Vec<u8> = Vec.filled(count, 0)
@@ -343,7 +329,6 @@ pub fn Host.read(h: Host, address: u64, count: u64) -> Vec<u8> needs { memory.Gu
     }
 }
 
-/// Whether the game may write all of these bytes.
 fn Host.writable(h: Host, address: u64, size: u64) -> bool {
     std.sync.Shared.with_mutex(h.space) { mut space => space.writable(memory.GuestAddr.new(address), size) }
 }
@@ -388,7 +373,6 @@ fn Host.store_u64(h: Host, address: u64, value: u64) needs { memory.GuestIo } fa
     h.write(address, bytes)?
 }
 
-/// Write `text` padded with zeros to `size` bytes, the last of which stays zero.
 fn Host.store_text(h: Host, address: u64, text: str, size: u64) needs { memory.GuestIo } fails { Halt } {
     let bytes = std.bytes.Bytes.with_capacity(size)
     push_text(mut bytes, text, size)

@@ -1,18 +1,16 @@
 namespace gpu
 
-// Turning the game's shading rate image, which holds palette numbers for
-// 16x16 areas, into the rate image this card reads.
+// The game's rate image holds one palette index per 16x16 pixels.
 
 pub struct RateKernel {
     plan: HeapPlan
     pipeline: u64
 }
 
-/// The rates for one image. Its contents are made again every time it is recorded.
 pub struct RatePass {
     pub image: Image
     pub view: u64
-    /// Pixels each rate covers.
+    /// Pixels per rate texel.
     pub cell: vulkan_sys.VkExtent2D
     binding: HeapBinding
     parameters: Vec<u32>
@@ -36,8 +34,7 @@ pub fn RateKernel.new(
     RateKernel { plan, pipeline }
 }
 
-/// Prepare to read `source`, an `R8_UINT` image in the general layout, for a
-/// target of this size.
+/// `source` must be R8_UINT in GENERAL layout.
 pub fn RateKernel.prepare(
     k: RateKernel,
     mut g: Gpu,
@@ -87,7 +84,6 @@ pub fn RateKernel.prepare(
     RatePass { image, view: a.read_u64(out), cell, binding, parameters }
 }
 
-/// Make the rates from what the source holds now.
 pub fn RatePass.record(
     p: RatePass,
     k: RateKernel,
@@ -110,7 +106,6 @@ pub fn RatePass.record(
     p.image.order(command, COMPUTE_WRITE, drawing, general, ready, mut g.arena)
 }
 
-/// Let go of it once the commands recorded so far have finished.
 pub fn RatePass.retire(
     move p: RatePass,
     mut g: Gpu

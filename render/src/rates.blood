@@ -1,13 +1,9 @@
 namespace render
 
-// Coarse shading. The game gives a table: the shader picks a row, the rate
-// image picks a column. The card combines one rate from each instead, so the
-// table is split into a factor for rows and one for columns. Where it cannot
-// be split exactly, shading only ever gets finer than the game asked for.
-//
-// A rate is two bits of log2 width above two bits of log2 height.
+// The guest indexes a rate table by shader row and image column. Vulkan combines one rate from
+// each, so the table is factored. Inexact splits only ever shade finer than requested.
+// A rate is log2 width in bits 2..3 and log2 height in bits 0..1.
 
-/// Which row a shader picks.
 @derive(Copy, Eq, Show)
 enum Row {
     First
@@ -15,10 +11,9 @@ enum Row {
     Any
 }
 
-/// A palette as the card can apply it.
 @derive(Copy, Eq)
 struct Split {
-    /// Four bits for each row.
+    /// Four bits per row.
     rows: u64
     columns: [u32; 16]
     op: u32
@@ -55,8 +50,7 @@ priv fn coarser(a: u32, b: u32) -> u32 {
     (std.num.max(a >> 2, b >> 2) << 2) | std.num.max(a & 3, b & 3)
 }
 
-/// The largest rate which the finer of, with each of `others`, stays within
-/// `wanted`.
+/// Coarsest rate whose per-axis minimum with each of `others` stays within `wanted`.
 priv fn within(others: [u32; 16], wanted: [u32; 16]) -> u32 {
     let x: u32 = 2
     let y: u32 = 2
@@ -79,7 +73,6 @@ priv fn column(table: [[u32; 16]; 16], c: u64) -> [u32; 16] {
     out
 }
 
-/// Fragments saved, out of sixteen for each entry.
 priv fn saved(rows: [u32; 16], columns: [u32; 16], smallest: bool) -> u32 {
     let total: u32 = 0
     for r in rows {
@@ -143,8 +136,7 @@ priv fn split(palettes: [u64; 16]) -> Split fails { Fault } {
             return Split { rows: packed(rows), columns, op: if smallest { min } else { max } }
         }
     }
-    // The finest of each row and column never shades too little. Starting from
-    // any one row may save more.
+    // Combining each row's and column's finest rate with MAX never shades too coarsely.
     let rows: [u32; 16] = [10; 16]
     let columns: [u32; 16] = [10; 16]
     for r in 0..16 {
@@ -215,8 +207,6 @@ priv fn rate_entry_matches(e: RateEntry, palettes: [u64; 16], row: Row, samples:
     }
 }
 
-/// Small cache of recently resolved shading-rate palettes so alternating
-/// shaders inside a render pass never thrash `split()`.
 struct Rates {
     entries: [RateEntry; 8]
     count: u64
@@ -228,8 +218,7 @@ fn Rates.new() -> Rates {
     Rates { entries: [EMPTY_RATE_ENTRY; 8], count: 0, last: 0, next: 0 }
 }
 
-/// `masked` says the fragment shader writes its own coverage.
-/// Returns `.None` when every pixel is shaded at full 1x1 rate.
+/// `masked` means the fragment shader writes a sample mask. None means full rate.
 fn Rates.find_in(
     mut r: Rates,
     caps: gpu.Caps,

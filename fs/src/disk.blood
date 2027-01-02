@@ -1,7 +1,5 @@
 namespace fs
 
-// On-disk file and directory operations over `std.sys.Fs` and `std.sys.Clock`.
-
 pub const DISK_CHUNK_SIZE: u64 = 65536
 priv const EBUSY_CODE: i32 = 16
 
@@ -125,7 +123,6 @@ priv fn sync_parent_best_effort(path: str) -> bool needs { std.sys.Fs } {
     }
 }
 
-/// Busy rename. Linux `EBUSY` is retried. Other errors return at once.
 pub fn disk_move_dir(from: str, to: str, tries: u32) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let limit = if tries < 1 { 1u32 } else { tries }
     for attempt in 0..limit.to_u64() {
@@ -152,7 +149,6 @@ pub fn disk_rename_path(from: str, to: str) needs { std.sys.Fs } fails { std.sys
     std.sys.Fs.rename(from, to)?
 }
 
-/// Removes a tree. A symbolic link is unlinked and not followed. Missing is success.
 pub fn disk_remove_tree(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     match disk_kind(path)? {
         .Missing => (),
@@ -235,7 +231,6 @@ priv fn same_bytes_inner(left: str, right: str) -> bool needs { std.sys.Fs } fai
     true
 }
 
-/// False when either file cannot be read. Callers treat that as "not the same".
 pub fn disk_same_bytes(left: str, right: str) -> bool needs { std.sys.Fs } {
     try { same_bytes_inner(left, right)? } catch { std.sys.IoError { .. } => false }
 }

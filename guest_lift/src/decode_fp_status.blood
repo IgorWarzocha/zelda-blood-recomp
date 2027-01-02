@@ -1,8 +1,5 @@
 namespace guest_lift
 
-// Typed FP compares and saturating FP-to-integer conversions.
-// Reuses `cpu_runtime.decode_float` and `cpu_runtime.decode_vector_fp_misc`.
-
 @overflow(wrap)
 pub fn decode_fp_status(pc: u64, word: u32, scalar: bool) -> Option<Insn> {
     let n = bits(word, 5u32, 5u32).to_u8()

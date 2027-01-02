@@ -1,11 +1,9 @@
 namespace input
 
-// A player who is not there: the controller follows a file, for recordings and
-// benchmarks. ZELDA_LIVE_INPUT names a file whose first line is what is held.
-// ZELDA_INPUT_REPLAY names one with a route, a leg at a time, each state with
-// the time it starts on the computer's monotonic clock.
+// Scripted input. The live file adds its first line to player input. The replay file takes over,
+// one leg at a time, with monotonic nanosecond timestamps.
 
-/// Look at the live file once in this many samples.
+/// Samples between reads of the live file.
 const LIVE_EVERY: u64 = 6
 
 pub struct Route {
@@ -24,7 +22,7 @@ struct Step {
     index: u64
     starts: u64
     value: Sample
-    /// The step, counted from 1, that must have been sampled before this one.
+    /// 1-based step that must have been sampled before this one, or 0.
     needs: u64
 }
 
@@ -33,11 +31,10 @@ struct Leg {
     steps: Vec<Step>
     next: u64
     sampled: u64
-    /// The step that must have been sampled before the end.
+    /// 1-based step that must have been sampled before the end, or 0.
     needs: u64
 }
 
-/// The route is not what it should be, or was not followed in time.
 struct Astray {
     why: str
 }
@@ -61,12 +58,10 @@ pub fn Route.from_env() -> Route needs { std.sys.Env, std.sys.Fs, std.sys.Stdio 
     r
 }
 
-/// Whether a route has the controller to itself.
 fn Route.owns(r: Route) -> bool {
     r.replay.is_some()
 }
 
-/// Add what the live file holds to what the player does.
 fn Route.join(mut r: Route, mut s: Sample) needs { std.sys.Fs } {
     let .Some(path) = r.live else { return }
     if r.samples % LIVE_EVERY == 0 {
@@ -80,8 +75,7 @@ fn Route.join(mut r: Route, mut s: Sample) needs { std.sys.Fs } {
     if !r.held.right.is_neutral() { s.right = r.held.right }
 }
 
-/// Read held buttons and sticks, such as `A LSTICK:0:32767`, into `s`.
-/// Whether all of it made sense.
+/// Format is "A LSTICK:0:32767". Returns false if any word is unknown.
 fn hold(line: str, mut s: Sample) -> bool {
     let whole = true
     for word in split_whitespace(line.replace(",", " ")) {
@@ -107,7 +101,6 @@ fn stick_at(x: str, y: str) -> Option<Stick> {
     if across is .Some(x) && up is .Some(y) { .Some(Stick { x, y }) } else { .None }
 }
 
-/// What the route holds now.
 fn Route.follow(mut r: Route, now: u64, frames: u64) -> Sample needs { std.sys.Fs, std.sys.Stdio } {
     if r.failed { return Sample.neutral() }
     let step = r.step(now) catch {
@@ -130,7 +123,7 @@ fn Route.fall(mut r: Route, why: str) needs { std.sys.Stdio } {
     r.failed = true
 }
 
-/// The trace tells whoever made the route what the game really saw.
+/// The route producer reads this trace. Only the header starts with "m".
 fn Route.note(mut r: Route, row: str) needs { std.sys.Fs, std.sys.Stdio } {
     let how: std.sys.OpenHow = if row.starts_with("m") { .CreateNew } else { .Append }
     let wrote = try {
@@ -147,7 +140,6 @@ fn Route.step(mut r: Route, now: u64) -> Option<Step> needs { std.sys.Fs, std.sy
         let _ = r.advance(now)?
         std.sys.Stdio.eprintln("input.replay: completed leg=${r.number} observed_ns=$now")
     }
-    // While a leg runs, nobody looks at the file.
     if r.leg.is_none() {
         let path = r.replay ?? ""
         let text = std.sys.Fs.read_text(path) catch { _ => fail Astray { why: "cannot read $path" } }
@@ -161,7 +153,6 @@ fn Route.step(mut r: Route, now: u64) -> Option<Step> needs { std.sys.Fs, std.sy
     r.advance(now)?
 }
 
-/// Takes the leg away once it is over.
 fn Route.advance(mut r: Route, now: u64) -> Option<Step> fails { Astray } {
     let number = r.number
     let .Some(leg) = r.leg.take() else { return .None }
@@ -186,8 +177,8 @@ fn Leg.check(l: Leg, needs: u64, number: u64, now: u64) fails { Astray } {
     }
 }
 
-/// The leg after `previous`, once it is there. Its first line is its number and
-/// when it ends, and `strict` if the game must see every press and release.
+/// Header is "<leg> <end> [strict]", then "<id> <start> <held>" per step. strict requires every
+/// press and release to be sampled.
 fn read_leg(text: str, previous: u64) -> Option<(u64, Leg)> fails { Astray } {
     let lines = text.lines()
     if lines.is_empty() { return .None }
@@ -199,7 +190,7 @@ fn read_leg(text: str, previous: u64) -> Option<(u64, Leg)> fails { Astray } {
     let strict = head.len() > 2 && head[2] == "strict"
     let leg = Leg { ends: count(head[1], "leg end")?, steps: [], next: 0, sampled: 0, needs: 0 }
     let last: u64 = 0
-    // Where each button and stick last changed, counted from 1.
+    // 1-based step where each control last changed.
     let changed: [u64; 64] = [0; 64]
     for i in 1..lines.len() {
         let .Some((index_text, rest)) = split_once_char(lines[i], 32) else { fail Astray { why: "missing replay state" } }
@@ -219,7 +210,7 @@ fn read_leg(text: str, previous: u64) -> Option<(u64, Leg)> fails { Astray } {
         if !hold(held, mut value) { fail Astray { why: "unknown replay control" } }
         let needs: u64 = 0
         if strict {
-            // Buttons take the low bits; a stick counts as held or let go.
+            // Sticks count only as held or released.
             let left: u64 = if value.left.is_neutral() { 0 } else { 1 << 62 }
             let right: u64 = if value.right.is_neutral() { 0 } else { 1 << 63 }
             let held_now = value.buttons.bits | left | right

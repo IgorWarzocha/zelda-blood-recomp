@@ -1,8 +1,5 @@
 namespace guest_lift
 
-// Native integer SIMD plan decoder.
-// Reuses `cpu_runtime.decode_vector_*`, `cpu_runtime.LanesPlan`, and `cpu_runtime.LOP_*`.
-
 fn vi_input(reg: u8, size: u32) -> VecInput {
     VecInput { valid: true, reg, size: size.to_u8(), start: 0u8, splat: false }
 }

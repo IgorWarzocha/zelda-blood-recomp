@@ -1,8 +1,5 @@
 namespace fs
 
-// Account and application ids used by save mounts.
-
-/// `nn::account::Uid` as two little-endian words. Save directories print high, then low.
 @derive(Copy, Eq, Hash)
 pub struct AccountUid {
     pub low: u64
@@ -25,11 +22,10 @@ pub fn AccountUid.directory_name(uid: AccountUid) -> str {
     buf.to_str() ?? ""
 }
 
-/// `nn::ApplicationId`, passed in one register.
 @derive(Copy, Eq, Hash)
 pub struct ApplicationId {
     pub raw: u64
 }
 
-/// `RT_APPLICATION_ID` from `runtime/host.h`. Save queries accept this id only.
+/// Title id of this game. Save queries accept no other.
 pub const APPLICATION_ID: ApplicationId = ApplicationId { raw: 0x0400_4860_24de_c000 }

@@ -1,6 +1,4 @@
-// AMD's FSR 4.1.2 through the Linux bridge around its Windows libraries.
 // One context at a time, used from the thread that opened it.
-//
 // FFI struct and API declarations are adapted from AMD FidelityFX SDK 2.4
 // Vulkan headers (`ffx_api.h`, `ffx_api_vk.h`, `ffx_upscale.h`, MIT,
 // Copyright (c) 2026 Advanced Micro Devices, Inc.) and DuIslingr's
@@ -128,7 +126,7 @@ static void message(uint32_t kind, const uint32_t *wide) {
     fputc('\n', stderr);
 }
 
-// The library and what it loaded stay for as long as the program runs.
+// The library is never unloaded.
 static int load(const char *directory) {
     if (library) {
         return 0;
@@ -228,13 +226,12 @@ static Resource picture(uint64_t image, uint32_t format, uint32_t width, uint32_
     return (Resource){(void *)image, {TEXTURE_2D, format, width, height, 1, 1, 0, usage}, state};
 }
 
-// Record into a command buffer. Inputs are in the read-only layout and the
-// output in the general one. After a failure the commands are worthless.
+// Inputs must be in a read-only layout and the output in GENERAL. Discard the commands after a failure.
 int32_t zfsr_record(uint64_t context, const ZfsrFrame *f) {
     Dispatch d = {
         .header = {UPSCALE_DISPATCH, NULL},
         .command = (void *)f->command,
-        // Colour and motion were made by a compute shader, so both have UAV use.
+        // Colour and motion come from a compute shader, so they have storage usage.
         .color = picture(f->color, RGBA16F, f->width, f->height, UNORDERED, STATE_COMPUTE_READ),
         .depth = picture(f->depth, R32F, f->width, f->height, DEPTH, STATE_COMPUTE_READ),
         .motion = picture(f->motion, RG16F, f->width, f->height, UNORDERED, STATE_COMPUTE_READ),

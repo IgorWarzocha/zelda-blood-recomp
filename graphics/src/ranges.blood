@@ -1,6 +1,6 @@
 namespace graphics
 
-// Sets of bytes, kept as sorted runs that neither touch nor overlap.
+// `runs` stays sorted, with no touching or overlapping runs.
 
 pub struct Ranges {
     pub runs: Vec<tiling.ByteRange>
@@ -14,7 +14,6 @@ pub fn Ranges.is_empty(r: Ranges) -> bool {
     r.runs.is_empty()
 }
 
-/// The first run that ends at or after `at`.
 priv fn Ranges.first(r: Ranges, at: u64) -> u64 {
     let low: u64 = 0
     let high = r.runs.len()
@@ -70,19 +69,17 @@ pub fn Ranges.remove(mut r: Ranges, start: u64, end: u64) {
     }
 }
 
-/// Whether it has any byte of a range.
 pub fn Ranges.meets(r: Ranges, start: u64, end: u64) -> bool {
     let i = r.first(start + 1)
     i < r.runs.len() && r.runs[i].start < end
 }
 
-/// Whether it has every byte of a range.
 pub fn Ranges.covers(r: Ranges, start: u64, end: u64) -> bool {
     let i = r.first(start + 1)
     start >= end || i < r.runs.len() && r.runs[i].start <= start && r.runs[i].end >= end
 }
 
-/// What it has of a range, counted from the range's start.
+/// The result is relative to `start`.
 pub fn Ranges.inside(r: Ranges, start: u64, end: u64) -> Ranges {
     let out = Ranges.none()
     let i = r.first(start + 1)

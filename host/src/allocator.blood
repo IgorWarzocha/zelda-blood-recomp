@@ -1,7 +1,5 @@
 namespace host
 
-// Linux x86-64 jemalloc mallctl. Refreshing the statistics epoch does not
-// purge, decay, or reconfigure any arena.
 pub shareable extern service AllocatorStats {
     fn command(key: std.ffi.CStr, out: u64, len: u64, input: u64, bytes: u64) -> i32 = "mallctl"
     fn refresh(key: std.ffi.CStr, out: u64, len: u64, mut epoch: u64, bytes: u64) -> i32 = "mallctl"
@@ -31,7 +29,7 @@ priv fn heap_sample() -> Option<HeapSample> needs { AllocatorStats } {
     let .Some(active) = metric(c"stats.active") else { return .None }
     let .Some(resident) = metric(c"stats.resident") else { return .None }
     let .Some(page) = metric(c"arenas.page") else { return .None }
-    // MALLCTL_ARENAS_ALL from jemalloc.h. Muzzy pages need not be resident.
+    // 4096 is MALLCTL_ARENAS_ALL.
     let .Some(dirty) = metric(c"stats.arenas.4096.pdirty") else { return .None }
     let .Some(muzzy) = metric(c"stats.arenas.4096.pmuzzy") else { return .None }
     .Some(HeapSample { allocated, active, resident, dirty: dirty * page, muzzy: muzzy * page })
@@ -45,9 +43,7 @@ fn report_allocator(phase: str) needs { AllocatorStats, std.sys.Stdio } {
     std.sys.Stdio.eprintln("allocator phase=$phase allocated_bytes=${s.allocated} active_bytes=${s.active} resident_bytes=${s.resident} dirty_bytes=${s.dirty} muzzy_bytes=${s.muzzy}")
 }
 
-/// Called once after cold preparation joins its workers. The archive batches
-/// are gone, but idle worker arenas may not run decay again during play.
-/// MALLCTL_ARENAS_ALL releases only unused dirty pages, never live objects.
+/// Idle worker arenas may never decay during play.
 fn release_preparation() needs { AllocatorStats, std.sys.Stdio } {
     let status = AllocatorStats.command(c"arena.4096.purge", 0, 0, 0, 0)
     if status != 0 {

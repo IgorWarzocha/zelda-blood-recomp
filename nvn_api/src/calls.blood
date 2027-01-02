@@ -1,7 +1,5 @@
 namespace nvn_api
 
-// Every call the game can make, and the name it asks for each by.
-
 @derive(Copy, Eq, Show)
 pub enum Call {
     Command { op: CommandCall }
@@ -27,7 +25,7 @@ priv const VIEW_CALLS: [(str, Call); 12] = [
     ("nvnTextureViewGetTarget", .GetView { part: .Target })
 ]
 
-/// Every call and its name.
+/// The host's fast dispatch relies on this group order.
 pub fn calls() -> Vec<(str, Call)> {
     let out: Vec<(str, Call)> = []
     for (name, op) in COMMAND_CALLS { out.push((name.clone(), .Command { op })) }
@@ -38,8 +36,6 @@ pub fn calls() -> Vec<(str, Call)> {
     out
 }
 
-/// Makes a call for the game thread whose registers are `c`, returning a 1-byte
-/// `Status` and writing `out` only on slow paths.
 @inline
 pub fn call_fast(f: Front, op: Call, mut c: cpu.Cpu, mut out: Pending) -> Status needs { std.Unsafe, os_asm.OsAsmRaw } {
     match op {
@@ -64,8 +60,6 @@ pub fn call_fast(f: Front, op: Call, mut c: cpu.Cpu, mut out: Pending) -> Status
     }
 }
 
-/// Fast object-call entry bypassing `Result<After, Stop>` and `__blood_rehome`
-/// on hot non-blocking calls. Cold ops, card waits, and faults fall through to `object_slow`.
 pub fn object_fast(f: Front, op: ObjectCall, mut c: cpu.Cpu, mut out: Pending) -> Status needs { std.Unsafe, os_asm.OsAsmRaw } {
     match op {
         .MemoryPoolFlushMappedRange => {
@@ -264,7 +258,7 @@ pub fn object_fast(f: Front, op: ObjectCall, mut c: cpu.Cpu, mut out: Pending) -
                         match move f.work.send(.TextureSlot { address, slot, texture, stored }) {
                             .Ok(_) => {
                                 if !stored {
-                                    f.note_managed(c, tex_id, address, slot)
+                                    f.note_managed(c, address, slot)
                                 }
                                 return .Return
                             }
@@ -281,7 +275,7 @@ pub fn object_fast(f: Front, op: ObjectCall, mut c: cpu.Cpu, mut out: Pending) -
             }
             let id = guest.load<u64>(at + 120)
             guest.store<u32>(at, 0)
-            if f.take_managed(c, id) is .Some((address, slot)) {
+            if f.take_managed(c) is .Some((address, slot)) {
                 match move f.work.send(.SlotFree { address, slot }) {
                     .Ok(_) => ()
                     .Err(_) => return out.set_stop(.Fault { why: "graphics have stopped", value: 0 })
@@ -315,7 +309,6 @@ priv fn object_slow(f: Front, op: ObjectCall, mut c: cpu.Cpu, mut out: Pending) 
     }
 }
 
-/// Makes a call for the game thread whose registers are `c`.
 pub fn call(f: Front, op: Call, mut c: cpu.Cpu) -> After needs { std.Unsafe, os_asm.OsAsmRaw } fails { Stop } {
     match op {
         .Command { op: which } => return command(which, mut c)?
@@ -336,7 +329,6 @@ pub fn call(f: Front, op: Call, mut c: cpu.Cpu) -> After needs { std.Unsafe, os_
     .Return
 }
 
-/// The calls that make, change or use a whole object.
 @derive(Copy, Eq, Show)
 pub enum ObjectCall {
     BufferFlushMappedRange

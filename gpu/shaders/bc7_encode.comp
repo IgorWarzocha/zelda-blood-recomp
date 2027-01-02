@@ -1,5 +1,3 @@
-// Fast, high-quality RGBA8 -> BC7 (Mode 6 + Mode 5 solid fast path) compute encoder.
-// One invocation per 4x4 BC7 block; descriptorless via GL_EXT_buffer_reference.
 #version 450
 #extension GL_EXT_buffer_reference : require
 
@@ -52,8 +50,6 @@ uint px_at(uvec4 r0, uvec4 r1, uvec4 r2, uvec4 r3, int i) {
 }
 
 uvec4 pack_mode5_solid(uint r7, uint g7, uint b7, uint a8) {
-    // Mode 5: 6-bit mode (0x20), 2-bit rotation (0),
-    // 7-bit R0/R1, G0/G1, B0/B1, 8-bit A0/A1, all indices = 0.
     uint w0 = 0x20u
         | (r7 << 8)
         | (r7 << 15)
@@ -69,9 +65,6 @@ uvec4 pack_mode5_solid(uint r7, uint g7, uint b7, uint a8) {
 }
 
 uvec4 pack_mode6(uvec4 q0, uvec4 q1, uint p0, uint p1, uvec2 idx) {
-    // Mode 6: 7-bit mode (0x40), 7-bit R0/R1/G0/G1/B0/B1/A0/A1,
-    // 1-bit P0 (bit 63), 1-bit P1 (bit 64), 3-bit idx[0] (bits 65..67),
-    // 4-bit idx[1..15] (bits 68..127).
     uint w0 = 0x40u
         | (q0.r << 7)
         | (q1.r << 14)
@@ -134,7 +127,6 @@ void main() {
     }
 
     uint layer_base = layer * pc.height;
-    // Keep the 4x4 block in four SSA uvec4s (16 VGPRs, zero Function-scope arrays/scratch).
     uint y0 = blk_y * 4u;
     uvec4 r0 = load_row(blk_x, min(y0, pc.height - 1u), layer_base);
     uvec4 r1 = load_row(blk_x, min(y0 + 1u, pc.height - 1u), layer_base);
@@ -153,7 +145,6 @@ void main() {
 
     uint out_index = (layer * pc.by + blk_y) * pc.bx + blk_x;
 
-    // Fast exact path for solid 4x4 blocks.
     if (bmin == bmax) {
         uvec4 c = uvec4(bmin);
         bool rep_r = ((c.r & 0xFEu) | (c.r >> 7)) == c.r;
@@ -169,8 +160,7 @@ void main() {
             pc.output_blocks.blk[out_index] = pack_mode6(q, q, parity, parity, uvec2(0u));
             return;
         }
-        // Mixed parity solid block: Mode 6 index 5 (weight 21/64) represents
-        // almost all 8-bit RGBA values with 0 error.
+        // Index 5 (weight 21/64) reproduces mixed-parity colours exactly.
         bool has_255 = any(equal(c, uvec4(255u)));
         bool has_0 = any(equal(c, uvec4(0u)));
         if (!has_255) {
@@ -186,8 +176,7 @@ void main() {
             pc.output_blocks.blk[out_index] = pack_mode6(q0, q1, 1u, 0u, uvec2(0x55555555u));
             return;
         }
-        // Fallback for solid block containing both 0 and 255 in non-replicating RGB+A:
-        // preserve exact alpha (especially 0 or 255) via its parity.
+        // Both 0 and 255 present: keep alpha exact.
         uint ap = c.a & 1u;
         uvec4 q = clamp(uvec4(round((vec4(c) - float(ap)) * 0.5)), uvec4(0u), uvec4(127u));
         pc.output_blocks.blk[out_index] = pack_mode6(q, q, ap, ap, uvec2(0u));
@@ -196,7 +185,6 @@ void main() {
 
     mean *= (1.0 / 16.0);
 
-    // 4x4 covariance matrix for principal-axis endpoint initialization.
     vec4 cov0 = vec4(0.0);
     vec4 cov1 = vec4(0.0);
     vec4 cov2 = vec4(0.0);
@@ -213,7 +201,6 @@ void main() {
     float axis_len2 = dot(axis, axis);
     axis = axis_len2 > 1e-6 ? axis * inversesqrt(axis_len2) : vec4(1.0, 0.0, 0.0, 0.0);
 
-    // 2 power iterations converge cleanly to the dominant eigenvector for 4x4 blocks.
     for (int iter = 0; iter < 2; iter++) {
         vec4 next = vec4(dot(cov0, axis), dot(cov1, axis), dot(cov2, axis), dot(cov3, axis));
         float l2 = dot(next, next);
@@ -242,7 +229,6 @@ void main() {
         e1.a = 0.0;
     }
 
-    // Single least-squares endpoint refinement pass using exact BC7 4-bit weights.
     {
         vec4 dir = e1 - e0;
         float len2 = dot(dir, dir);
@@ -281,8 +267,6 @@ void main() {
         }
     }
 
-    // Weight constant-edge alpha higher so opaque (255) and fully transparent (0)
-    // blocks keep exact alpha endpoints when selecting P-bits.
     uint alpha_weight = (opaque || zero_alpha) ? 8u : 1u;
 
     uint best_err = 0xFFFFFFFFu;
@@ -292,8 +276,6 @@ void main() {
     uint best_p1 = 0u;
     uvec2 best_idx = uvec2(0u);
 
-    // Score all 4 P-bit pairs with direct projection index, then polish indices (+/-1)
-    // once on the winning pair (~3x fewer error evaluations, matching visual quality).
     for (uint pair = 0u; pair < 4u; pair++) {
         uint p0 = pair & 1u;
         uint p1 = pair >> 1;
@@ -346,7 +328,7 @@ void main() {
         best_idx = cur_idx;
     }
 
-    // BC7 Mode 6 anchor rule: index[0] MSB must be 0.
+    // The anchor index MSB must be 0.
     if ((best_idx.x & 0xFu) >= 8u) {
         uvec4 tq = best_q0;
         best_q0 = best_q1;

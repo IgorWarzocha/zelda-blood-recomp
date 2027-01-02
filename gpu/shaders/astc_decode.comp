@@ -25,7 +25,7 @@ layout(push_constant) uniform Params {
     uint base, full_row, full_rows, tile_h, tile_d, stride;
     uint x, y, z;    // first byte, block row and slice
     uint width, height;
-    uint bw, bh;     // block footprint
+    uint bw, bh;
     uint bx;         // blocks per row
     uint srgb;
     uint unused;
@@ -40,11 +40,9 @@ uvec4 block_at(uint x, uint y) {
                                         pc.full_row, pc.full_rows, pc.tile_h, pc.tile_d, pc.stride) / 16];
 }
 
-// Lookup table (298 uints: weight & colour unquantization offsets + bytes) lives in a readonly DEVICE_LOCAL
-// buffer (`pc.table.tab`, populated once in `AstcDecoder.new`), avoiding per-thread Function scratch copies.
+// ASTC_TAB in astc.blood.
 uint tab_byte(uint i) { return (pc.table.tab[i >> 2] >> ((i & 3u) * 8u)) & 0xFFu; }
 
-// n (<= 32) bits at pos; bits past 127 read as zero.
 uint rbits(uvec4 b, int pos, int n) {
     if (n == 0 || pos >= 128) return 0u;
     int wi = pos >> 5, sh = pos & 31;
@@ -55,7 +53,7 @@ uint rbits(uvec4 b, int pos, int n) {
     return n >= 32 ? v : v & ((1u << uint(n)) - 1u);
 }
 
-// Quantization levels QUANT_2 .. QUANT_256 (0..20): bits, trits, quints of tex_astc.c q_bits / q_trits / q_quints.
+// q is 0..20 for QUANT_2..QUANT_256.
 int q_bits(int q) {
     if (q < 2) return q == 0 ? 1 : 0;
     int g = (q - 2) / 3, r = (q - 2) - 3 * g;
@@ -110,12 +108,10 @@ int quint_at(uint Q, int k) {
     return k == 0 ? q0 : k == 1 ? q1 : q2;
 }
 
-// Raw ISE value idx (trit/quint << bits | bits) of a sequence of count values at bit start; tex_astc.c ise_decode
-// reads the sequence front to back, this reads one value's group only. Bits of values past count are not read.
 uint ise_at(uvec4 b, int start, int count, int q, int idx) {
     int nb = q_bits(q);
     if (q_trit(q)) {
-        // value k of a group: nb bits at k * nb + ts[k], then tb[k] trit bits; ts = {0, 2, 4, 5, 7}, tb = {2, 2, 1, 2, 1}
+        // Trit bit offsets are {0, 2, 4, 5, 7}.
         int g = idx / 5, k = idx - 5 * g, gs = start + g * (5 * nb + 8);
         uint m = rbits(b, gs + k * nb + (k * 7 + 2) / 4, nb);
         uint T = 0u;
@@ -126,7 +122,6 @@ uint ise_at(uvec4 b, int start, int count, int q, int idx) {
         return uint(trit_at(T, k)) << uint(nb) | m;
     }
     if (q_quint(q)) {
-        // qs = {0, 3, 5}, qb = {3, 2, 2}
         int g = idx / 3, k = idx - 3 * g, gs = start + g * (3 * nb + 7);
         uint m = rbits(b, gs + k * nb + (k == 0 ? 0 : k == 1 ? 3 : 5), nb);
         uint Q = 0u;
@@ -169,7 +164,7 @@ int part_of(int seed, int count, int x, int y) {
 
 int clamp255(int v) { return clamp(v, 0, 255); }
 
-// v: the partition's unquantized colour values. False for an HDR mode.
+// False for HDR modes.
 bool unpack_endpoints(int cem, int v[8], out ivec4 e0, out ivec4 e1) {
     e0 = ivec4(0); e1 = ivec4(0);
     switch (cem) {
@@ -249,10 +244,9 @@ bool unpack_endpoints(int cem, int v[8], out ivec4 e0, out ivec4 e1) {
 
 const uint MAGENTA = 0xFFFF00FFu;
 
-// What every texel of a block needs from its header (tex_astc.c astc_decode_block up to the weight infill).
 struct Hdr {
     uint konst;      // the colour of a void-extent or error block
-    bool solid;      // konst is the whole block
+    bool solid;
     int wx, wy, dual, quant, wtotal, pcount, cem0, cem1, cem2, cem3, n0, n1, n2, ccount, cq, ccs;
 };
 
@@ -271,7 +265,6 @@ Hdr header(uvec4 b, int bw, int bh) {
         return H;
     }
 
-    // block mode (tex_astc.c block_mode_2d)
     uint m = mode;
     uint r = (m >> 4) & 1u, h = (m >> 9) & 1u, d = (m >> 10) & 1u, a = (m >> 5) & 3u;
     int wx, wy;
@@ -309,7 +302,6 @@ Hdr header(uvec4 b, int bw, int bh) {
     int pcount = int((b.x >> 11) & 3u) + 1;
     if (dual != 0 && pcount == 4) return H;
 
-    // colour endpoint modes
     int cem0, cem1 = 0, cem2 = 0, cem3 = 0;
     int below = 128 - wbits, high = 0;
     if (pcount == 1) {
@@ -350,13 +342,11 @@ Hdr header(uvec4 b, int bw, int bh) {
     return H;
 }
 
-// A workgroup decodes BPW blocks of one block row when a block has 64 texels or fewer (64 / texels of them), else one
-// block: S lanes per block (its texels, at most 64). The lanes of a block decode its weights and colour values into
-// shared memory, the first pcount lanes then unpack the endpoints, and each lane writes its texels.
-const int MAXB = 4;   // 4x4: 4 blocks of 16 lanes
-shared uint s_w[MAXB][64];       // unquantized weights 0..64 (dual plane: interleaved as in the bit stream)
-shared int s_cv[MAXB][18];       // unquantized colour values
-shared uvec2 s_e0[MAXB][4], s_e1[MAXB][4];   // 16-bit endpoints, two channels per uint
+// bpw must match the dispatch in astc.blood.
+const int MAXB = 4;
+shared uint s_w[MAXB][64];       // Dual-plane weights are interleaved.
+shared int s_cv[MAXB][18];
+shared uvec2 s_e0[MAXB][4], s_e1[MAXB][4];
 
 uvec2 pack16(ivec4 e) { return uvec2(uint(e.x) | uint(e.y) << 16, uint(e.z) | uint(e.w) << 16); }
 int ch16(uvec2 p, int c) { return int(((c < 2 ? p.x : p.y) >> (16 * (c & 1))) & 0xFFFFu); }

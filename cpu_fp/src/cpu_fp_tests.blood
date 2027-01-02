@@ -29,16 +29,11 @@ test "AArch64 NaN propagation, minmax, and FMADD invalid-product edge cases" {
     let snan1 = std.f32.from_bits(0x7f80_0001u32)
     let qnan1 = std.f32.from_bits(0x7fc0_0005u32)
     let inf = std.f32.from_bits(0x7f80_0000u32)
-    // sNaN wins over qNaN regardless of order, and gets quieted
     assert(nan2_s(0u64, qnan1, snan1).to_bits() == 0x7fc0_0001u32)
-    // DN=1 forces default NaN
     assert(nan2_s(FPCR_DN, qnan1, snan1).to_bits() == F32_DEFAULT_NAN)
-    // FMADD(qNaN, inf, 0) returns default NaN even when DN=0
     assert(fix_s(0u64, FOP_MADD, qnan1, inf, 0.0f32).to_bits() == F32_DEFAULT_NAN)
-    // MAXNM/MINNM return number when other is qNaN, but propagate sNaN
     assert(minmax_s(0u64, FOP_MAXNM, qnan1, 3.0f32) == 3.0f32)
     assert(minmax_s(0u64, FOP_MAXNM, snan1, 3.0f32).to_bits() == 0x7fc0_0001u32)
-    // MAX(+0.0, -0.0) == +0.0, MIN(+0.0, -0.0) == -0.0
     let pz = 0.0f32
     let nz = std.f32.from_bits(F32_SIGN)
     assert(minmax_s(0u64, FOP_MAX, pz, nz).to_bits() == 0u32)
@@ -46,15 +41,11 @@ test "AArch64 NaN propagation, minmax, and FMADD invalid-product edge cases" {
 }
 
 test "half/single/double conversions and saturating toint" {
-    // 1.0f32 -> 0x3c00 -> 1.0f32
     assert(simd_s2h(0u64, 1.0f32) == 0x3c00u16)
     assert(simd_h2s(0u64, 0x3c00u16) == 1.0f32)
-    // -0.0 preserves sign
     assert(simd_h2dbits(0u64, 0x8000u16) == F64_SIGN)
-    // AHP mode turns NaN into signed zero and Inf into 0x7fff
     assert(simd_d2h(FPCR_AHP, 0x7ff8_0000_0000_0001u64) == 0x0000u16)
     assert(simd_d2h(FPCR_AHP, 0x7ff0_0000_0000_0000u64) == 0x7fffu16)
-    // Saturating FP to int
     assert(toint_s(0u64, std.f32.from_bits(F32_DEFAULT_NAN), 3i32, 0u32, 32i32, false) == 0u64)
     assert(toint_s(0u64, 1e20f32, 3i32, 0u32, 32i32, false) == 0x7fff_ffffu64)
     assert(toint_s(0u64, -1e20f32, 3i32, 0u32, 32i32, false) == 0x8000_0000u64)

@@ -1,7 +1,6 @@
 namespace guest_lift
 
-// Shared IR builder helpers for AArch64 instruction decoding
-// (adapted from Kirikae 304a1093114f9ddbe268897e2ddb5576676d9b11, MIT).
+// Adapted from Kirikae 304a1093114f9ddbe268897e2ddb5576676d9b11 (MIT).
 
 pub fn ir_rz(mut insn: Insn, n: u32) -> u32 {
     if n == 31u32 { insn.c(0u64) } else { insn.add_expr(.Reg { reg: n.to_u8() }) }

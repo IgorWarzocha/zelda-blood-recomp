@@ -1,8 +1,5 @@
 namespace host
 
-// Live companion telemetry stream (`<profile>/events.jsonl`), incoming HUD
-// notification inbox (`<profile>/notify.inbox`), and updated-binary detection.
-
 const LIVE_EVENTS_FILE: str = "events.jsonl"
 const LIVE_EVENTS_PREV: str = "events.prev.jsonl"
 const NOTIFY_INBOX_FILE: str = "notify.inbox"
@@ -17,8 +14,6 @@ const DEFAULT_NOTIFY_NS: u64 = 8_000_000_000
 const MIN_NOTIFY_NS: u64 = 1_000_000_000
 const MAX_NOTIFY_NS: u64 = 60_000_000_000
 
-/// Append-only structured NDJSON event stream for live debugging and capture
-/// subscriptions, carried inside `LogRing` so stderr observation takes no extra lock.
 struct EventLog {
     active: bool
     next_seq: u64
@@ -269,7 +264,6 @@ fn EventLog.observe_line(
     }
 }
 
-/// Parse the integer portion of `key=NNN[.F]` inside a space-delimited log line.
 fn parse_kv_whole_u64(line: str, prefix: str) -> Option<u64> {
     let .Ok(pos) = try line.find(prefix) else { return .None }
     let start = pos + prefix.len()
@@ -283,7 +277,6 @@ fn parse_kv_whole_u64(line: str, prefix: str) -> Option<u64> {
     try std.num.parse_u64(line[start..end])
 }
 
-/// Extract `"seq":N` from a single NDJSON event line.
 fn parse_event_seq(line: str) -> Option<u64> {
     let .Ok(pos) = try line.find("\"seq\":") else { return .None }
     let start = pos + 6
@@ -297,7 +290,6 @@ fn parse_event_seq(line: str) -> Option<u64> {
     try std.num.parse_u64(line[start..end])
 }
 
-/// Scan `<profile>/events.jsonl` to continue sequence numbers monotonically across restarts.
 fn scan_last_event_seq(path: str) -> u64 needs { std.sys.Fs } {
     let text = std.sys.Fs.read_text(path) catch { _ => return 0 }
     let max_seq: u64 = 0
@@ -309,7 +301,6 @@ fn scan_last_event_seq(path: str) -> u64 needs { std.sys.Fs } {
     max_seq
 }
 
-/// Strip Linux's ` (deleted)` suffix if `/proc/self/exe` was read after an atomic swap.
 fn clean_exe_path(path: str) -> str {
     let suffix = " (deleted)"
     if path.ends_with(suffix) {
@@ -318,7 +309,6 @@ fn clean_exe_path(path: str) -> str {
     path.clone()
 }
 
-/// Parse one line from `notify.inbox`: `<duration_ms>\t<message>` or plain `<message>`.
 fn parse_inbox_line(line: str) -> Option<(str, u64)> {
     let trimmed = line.trim()
     if trimmed.is_empty() { return .None }
@@ -340,7 +330,6 @@ struct LivePoll {
     became_ready: bool
 }
 
-/// UI-thread poller for incoming `zelda notify` toasts and newly swapped `zelda` binaries.
 struct LiveControl {
     active: bool
     inbox_path: str

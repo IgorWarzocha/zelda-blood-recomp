@@ -1,8 +1,5 @@
 namespace player
 
-// What the player chose: `zelda.ini` in their profile. A `ZELDA_` variable in
-// the environment wins over it.
-
 pub struct Store {
     priv path: str
     priv lines: Vec<str>
@@ -11,7 +8,6 @@ pub struct Store {
 
 const PREFIX: str = "ZELDA_"
 
-/// Read the file; one that isn't there holds nothing.
 pub fn Store.open(move path: str) -> Store needs { std.sys.Fs } fails { std.sys.IoError } {
     let text = if std.sys.Fs.exists(path)? { std.text.from_utf8_lossy(std.sys.Fs.read(path)?) } else { "" }
     let s = Store { path, lines: [], values: Map.new() }
@@ -22,7 +18,6 @@ pub fn Store.open(move path: str) -> Store needs { std.sys.Fs } fails { std.sys.
     s
 }
 
-/// The name and value a line sets, if it does.
 fn setting(line: str) -> Option<(str, str)> {
     let text = line.trim()
     if text.starts_with("#") || text.starts_with(";") || text.starts_with("[") { return .None }
@@ -38,19 +33,16 @@ fn plain_name(raw: str) -> str {
     if name.starts_with(PREFIX) { name[PREFIX.len()..name.len()].clone() } else { name }
 }
 
-/// Whether the environment decides this one.
 pub fn Store.forced(s: Store, name: str) -> bool needs { std.sys.Env } {
     let _ = s.values.len()
     std.sys.Env.var("ZELDA_$name").is_some()
 }
 
-/// What was chosen, if anything was.
 pub fn Store.get(s: Store, name: str) -> Option<str> needs { std.sys.Env } {
     let chosen = std.sys.Env.var("ZELDA_$name") ?? s.values.lookup(name) ?? ""
     if chosen.is_empty() { .None } else { .Some(chosen) }
 }
 
-/// What was chosen, or what is usual.
 pub fn Store.value(s: Store, name: str) -> str needs { std.sys.Env } {
     if s.get(name) is .Some(chosen) { return chosen }
     if row_of(name) is .Some(row) { row.usual } else { "" }
@@ -67,8 +59,6 @@ pub fn Store.on(s: Store, name: str) -> bool needs { std.sys.Env } {
     s.value(name) != "0"
 }
 
-/// Choose, and write it down where the file has it already or else under its
-/// heading, leaving the player's own lines alone.
 pub fn Store.set(mut s: Store, name: str, value: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     s.values.insert(name.clone(), value.clone())
     let line = "${std.text.lower(name)} = $value"
@@ -100,7 +90,6 @@ pub fn Store.set(mut s: Store, name: str, value: str) needs { std.sys.Fs } fails
     std.sys.Fs.write_atomic(s.path, std.bytes.of_str(text))?
 }
 
-/// Remove a setting from `zelda.ini` so it reverts to its default.
 pub fn Store.unset(mut s: Store, name: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let _ = s.values.remove(name)
     let kept: Vec<str> = []

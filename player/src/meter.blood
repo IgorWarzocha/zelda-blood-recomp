@@ -1,23 +1,17 @@
 namespace player
 
-// How well the game runs, measured from the pictures it shows.
-
 const RECENT_NS: u64 = 1_000_000_000
 const SYSTEM_NS: u64 = 500_000_000
 
-/// What the host knows about a run, since it started.
 @derive(Copy)
 pub struct Facts {
     pub now: u64
-    /// The card's memory, used and there to use.
+    /// (used, total) bytes.
     pub card_memory: Option<(u64, u64)>
-    /// Movie pictures given to the game.
     pub movie_pictures: u64
-    /// Elapsed nanoseconds of active video recording, if recording.
     pub recording_ns: Option<u64> = .None
 }
 
-/// Events lately: when each happened, with the last one before that too.
 struct Recent {
     times: Vec<u64>
 }
@@ -29,7 +23,6 @@ fn Recent.add(mut r: Recent, at: u64) {
     if old > 0 { r.times = r.times.slice(old, r.times.len()) }
 }
 
-/// How many a second, or nothing until it can tell.
 fn Recent.rate(r: Recent, now: u64) -> Option<f64> {
     if r.times.len() < 2 { return .None }
     let last = r.times[r.times.len() - 1]
@@ -39,7 +32,6 @@ fn Recent.rate(r: Recent, now: u64) -> Option<f64> {
     .Some((r.times.len() - 1).to_f64() * 1e9 / (last - first).to_f64())
 }
 
-/// The longest wait between two, the one still going on included.
 fn Recent.gap(r: Recent, now: u64) -> u64 {
     if r.times.len() == 0 { return 0 }
     let worst = now.saturating_sub(r.times[r.times.len() - 1])
@@ -51,12 +43,11 @@ struct Meter {
     pictures: Recent
     movie: Recent
     movie_pictures: u64
-    /// This program's processor time and everyone's, when last looked at.
+    /// (process, system) CPU ticks.
     busy: Option<(u64, u64)>
     looked: u64
     processor: Option<f64>
     memory_kib: u64
-    /// Times between pictures while the player keeps a log.
     log: Option<Vec<u64>>
 }
 
@@ -73,7 +64,6 @@ fn Meter.new() -> Meter {
     }
 }
 
-/// Take in pictures shown since the last time.
 fn Meter.count(mut m: Meter, times: [u64], facts: Facts) {
     let gaps: Vec<u64> = []
     for at in times {
@@ -91,7 +81,6 @@ fn Meter.count(mut m: Meter, times: [u64], facts: Facts) {
     }
 }
 
-/// Look at what the program uses, twice a second at most.
 fn Meter.look(mut m: Meter, now: u64) needs { std.sys.Fs } {
     if now.saturating_sub(m.looked) < SYSTEM_NS { return }
     m.looked = now
@@ -117,7 +106,7 @@ fn resident_kib() -> Option<u64> needs { std.sys.Fs } {
 
 fn processor_times() -> Option<(u64, u64)> needs { std.sys.Fs } {
     let own = std.sys.Fs.read_text("/proc/self/stat") catch { _ => return .None }
-    // The program's name may hold spaces; the last parenthesis ends it.
+    // The process name may contain spaces and parentheses.
     let parts = own.split(")")
     let fields = words(parts[parts.len() - 1])
     if fields.len() < 13 { return .None }
@@ -125,7 +114,7 @@ fn processor_times() -> Option<(u64, u64)> needs { std.sys.Fs } {
     let machine = std.sys.Fs.read_text("/proc/stat") catch { _ => return .None }
     let first = words(machine.split("\n")[0])
     let all: u64 = 0
-    // Guests are already part of the first two.
+    // Guest time is already included in user and nice.
     for i in 1..std.num.min(first.len(), 9) { all += std.num.parse_u64(first[i]) ?? 0 }
     .Some((mine, all))
 }
@@ -136,7 +125,6 @@ fn words(text: str) -> Vec<str> {
     out
 }
 
-/// A name and a figure for each line of the overlay.
 fn Meter.lines(m: Meter, facts: Facts, full: bool) -> Vec<(str, str)> {
     let rate = match m.pictures.rate(facts.now) {
         .Some(r) => "${tenths(r)} fps"
@@ -156,7 +144,6 @@ fn Meter.lines(m: Meter, facts: Facts, full: bool) -> Vec<(str, str)> {
     lines
 }
 
-/// The log's text: how many pictures there were and how evenly they came.
 fn log_text(gaps: Vec<u64>) -> str {
     if gaps.len() == 0 { return "No pictures were shown.\n" }
     let sorted = gaps.clone()

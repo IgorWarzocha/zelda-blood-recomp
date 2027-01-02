@@ -1,6 +1,5 @@
 namespace cpu_runtime
 
-// Scalar FP arithmetic, directed rounding, flush-to-zero, and FP conversions.
 // Ported from `cpu/src/{fp_arith,fp_int,convert}.rs`
 // (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
 
@@ -128,7 +127,6 @@ priv fn slow_d(fpcr: u64, op: i32, a_in: f64, b_in: f64, d_in: f64) -> f64 needs
     result
 }
 
-/// Single-precision AArch64 FP op with explicit `fpcr`.
 @inline
 pub fn op_s_fpcr(fpcr: u64, op: i32, a: f32, b: f32, d: f32) -> f32 needs { CpuHwRaw } {
     if (fpcr & (cpu_fp.FPCR_RM | cpu_fp.FPCR_FZ)) != 0u64 {
@@ -141,7 +139,6 @@ pub fn op_s_fpcr(fpcr: u64, op: i32, a: f32, b: f32, d: f32) -> f32 needs { CpuH
     if cpu_fp.bad_s(op, result) { cpu_fp.fix_s(fpcr, op, a, b, d) } else { result }
 }
 
-/// Double-precision AArch64 FP op with explicit `fpcr`.
 @inline
 pub fn op_d_fpcr(fpcr: u64, op: i32, a: f64, b: f64, d: f64) -> f64 needs { CpuHwRaw } {
     if (fpcr & (cpu_fp.FPCR_RM | cpu_fp.FPCR_FZ)) != 0u64 {
@@ -216,7 +213,6 @@ pub fn fromint_d_fpcr(fpcr: u64, value: u64, ib: i32, uns: bool, fbits: u32) -> 
     result
 }
 
-/// `simd_d2s` with FPCR directed rounding and FTZ/DN support.
 @overflow(wrap)
 pub fn simd_d2s(fpcr: u64, value_in: f64) -> f32 needs { CpuHwRaw } {
     let flushed = cpu_fp.fz_d(fpcr, value_in)
@@ -242,7 +238,7 @@ pub fn simd_d2s(fpcr: u64, value_in: f64) -> f32 needs { CpuHwRaw } {
     }
 }
 
-/// `sv_fcvtl`. `sz` 0 widens half to single, otherwise single to double.
+/// `sz` 0 widens half to single, otherwise single to double.
 pub fn sv_fcvtl(mut c: cpu.Cpu, sz: i32, part: i32, d: i32, n: i32) {
     let source = c.vreg(n)
     let result = cpu.VReg.zero()
@@ -262,7 +258,6 @@ pub fn sv_fcvtl(mut c: cpu.Cpu, sz: i32, part: i32, d: i32, n: i32) {
     c.set_vreg(d, result)
 }
 
-/// `sv_fcvtn`. `odd` selects round-to-odd for double-to-single.
 pub fn sv_fcvtn(mut c: cpu.Cpu, sz: i32, part: i32, odd: bool, d: i32, n: i32) needs { CpuHwRaw } {
     let source = c.vreg(n)
     let result = if part != 0i32 {
@@ -290,7 +285,6 @@ pub fn sv_fcvtn(mut c: cpu.Cpu, sz: i32, part: i32, odd: bool, d: i32, n: i32) n
     c.set_vreg(d, result)
 }
 
-/// `sv_fred_s`. Pairwise reduction of four single lanes into the low word of `d`.
 pub fn sv_fred_s(mut c: cpu.Cpu, op: i32, d: u64, n: u64) needs { CpuHwRaw } {
     let v = c.v[n & 31u64]
     let f0 = std.f32.from_bits((v.lo & 0xffff_ffffu64).to_u32())

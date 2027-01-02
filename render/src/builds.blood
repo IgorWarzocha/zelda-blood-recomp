@@ -1,31 +1,22 @@
 namespace render
 
-// Builds shaders on spare threads as soon as the game hands them over, which
-// is long before it draws with them.
-
-/// Threads that build while the game runs.
 const BUILDERS: u64 = 6
 
-/// A shader to build.
 struct Job {
     at: u64
     source: shader.Source
     /// The task shader before a mesh shader.
     task: Option<(u64, shader.Source)>
-    /// Choices draws made before.
     more: Vec<Choice>
 }
 
-/// What became of it.
 struct Outcome {
     at: u64
     made: Result<Prepared, Fault>
 }
 
-/// Which jobs somebody has started on.
 struct Claims {
     taken: Vec<bool>
-    /// Nothing more is to be started.
     over: bool
 }
 
@@ -41,8 +32,6 @@ fn Claims.take(mut c: Claims, at: u64) -> bool {
     mine
 }
 
-/// Translate a shader every way it is known to be drawn with, and have the
-/// driver compile each.
 fn build(
     k: Kit,
     job: Job,
@@ -81,7 +70,6 @@ fn build(
     p
 }
 
-/// The same, with every failure said in words.
 fn try_build(
     k: Kit,
     job: Job,
@@ -98,7 +86,6 @@ fn try_build(
     }
 }
 
-/// Build whatever comes until there is no more.
 fn run_builders(
     k: Kit,
     jobs: std.sync.Channel<Job>,
@@ -125,7 +112,6 @@ priv fn run_builder(
     a.clear()
 }
 
-/// Destroy the pieces of pipelines a shader came with.
 fn Prepared.drop_parts(p: Prepared, d: gpu.Device) needs { vulkan_sys.VulkanRaw } {
     for v in p.variants {
         if v.part != 0 {

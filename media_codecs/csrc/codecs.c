@@ -1,6 +1,3 @@
-// Opus sound through libopus and AV1 movies through libavcodec, on the graphics
-// card where it can and with dav1d where it cannot.
-
 #include <libavcodec/avcodec.h>
 #include <libavutil/hwcontext.h>
 #include <libavutil/imgutils.h>
@@ -11,8 +8,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <zstd.h>
-
-// --- Opus ---
 
 uint64_t zcod_opus_open(int32_t rate, int32_t channels) {
     int error = 0;
@@ -33,12 +28,9 @@ int32_t zcod_opus_decode(uint64_t decoder, uint64_t packet, int32_t bytes, uint6
                        (opus_int16 *)(uintptr_t)samples, frames, 0);
 }
 
-// --- Movies ---
-
 typedef struct {
     AVCodecContext *context;
     AVPacket *packet;
-    // Memory for pictures copied off the card, reused from one to the next.
     AVBufferPool *pool;
     int pool_bytes;
     int error;
@@ -118,7 +110,6 @@ size_t zcod_movie_error(uint64_t handle, uint8_t *text, size_t room) {
     return length;
 }
 
-// 1 when taken, 0 when a picture must be received first, -1 on an error.
 static int32_t send(Movie *movie, const AVPacket *packet) {
     movie->error = avcodec_send_packet(movie->context, packet);
     return movie->error == AVERROR(EAGAIN) ? 0 : movie->error < 0 ? -1 : 1;
@@ -145,7 +136,6 @@ void zcod_movie_flush(uint64_t handle) {
     avcodec_flush_buffers(movie_of(handle)->context);
 }
 
-// The next picture, or 0 if there is none yet or an error came up.
 uint64_t zcod_movie_receive(uint64_t handle) {
     Movie *movie = movie_of(handle);
     AVFrame *frame = av_frame_alloc();
@@ -169,8 +159,6 @@ void zcod_picture_close(uint64_t picture) {
     av_frame_free(&frame);
 }
 
-// Bring a picture into memory the processor reads. Uses up `picture`; gives 0
-// on an error.
 uint64_t zcod_movie_fetch(uint64_t handle, uint64_t picture) {
     Movie *movie = movie_of(handle);
     AVFrame *from = frame_of(picture);
@@ -208,12 +196,10 @@ uint64_t zcod_movie_fetch(uint64_t handle, uint64_t picture) {
     return (uint64_t)(uintptr_t)to;
 }
 
-// Another handle to the same pixels.
 uint64_t zcod_picture_share(uint64_t picture) {
     return (uint64_t)(uintptr_t)av_frame_clone(frame_of(picture));
 }
 
-// Width, height and time.
 void zcod_picture_form(uint64_t picture, int64_t *form, size_t count) {
     const AVFrame *frame = frame_of(picture);
     const int64_t values[3] = {frame->width, frame->height, frame->pts};
@@ -224,8 +210,7 @@ static uint64_t least(uint64_t a, uint64_t b) {
     return a < b ? a : b;
 }
 
-// Copy a part of a picture as NV12. `part` is x, y, width and height, then for
-// brightness and for colour the address, bytes from row to row, and size.
+// part: x, y, width, height, then address, pitch and size for luma and for chroma.
 void zcod_picture_copy(uint64_t picture, const uint64_t *part, size_t count) {
     if (count != 10) {
         return;
@@ -258,8 +243,6 @@ void zcod_picture_copy(uint64_t picture, const uint64_t *part, size_t count) {
         }
     }
 }
-
-// --- Zstd ---
 
 enum { ZSTD_DDICT_SLOTS = 8 };
 
@@ -376,8 +359,7 @@ uint64_t zcod_zstd_decompress(uint64_t dst, uint64_t dst_cap, uint64_t src, uint
         tls->dctx, dst_p, (size_t)dst_cap, src_p, (size_t)src_size);
 }
 
-// --- Zstd streaming (for game's chunked ZstdDecompressor at 0x70000f5c80) ---
-
+// Serves the game's chunked decompressor at 0x70000f5c80.
 enum { ZSTD_STREAM_SLOTS = 64 };
 
 typedef struct {
@@ -418,7 +400,6 @@ static int zstd_stream_checkout(uint64_t key, int is_init, ZSTD_DStream **out_ds
         }
         int slot = free_slot >= 0 ? free_slot : evict_slot;
         if (slot < 0) {
-            // Fall back to evicting oldest idle slot.
             for (int i = 0; i < ZSTD_STREAM_SLOTS; i++) {
                 if (!zstd_streams[i].in_use && zstd_streams[i].last_use < evict_age) {
                     evict_age = zstd_streams[i].last_use;
@@ -455,7 +436,7 @@ static void zstd_stream_checkin(int slot, int done) {
     pthread_mutex_unlock(&zstd_streams_mu);
 }
 
-// `out_info`: [0] = written_bytes, [1] = content_size (on init), [2] = status (0=more, 1=done, 2=err_dst_small, 3=err_other)
+// out_info: bytes written, content size on init, status (0 more, 1 done, 2 dst too small, 3 error).
 void zcod_zstd_stream_chunk(uint64_t key, int32_t is_init, uint64_t dst, uint64_t dst_cap,
                             uint64_t src, uint64_t src_size, uint64_t dict, uint64_t dict_size,
                             uint64_t *out_info, size_t out_len) {
@@ -482,7 +463,7 @@ void zcod_zstd_stream_chunk(uint64_t key, int32_t is_init, uint64_t dst, uint64_
         out_info[1] = (uint64_t)csize;
         ZSTD_DCtx_reset(ds, ZSTD_reset_session_only);
         if (dict != 0 && dict_size != 0) {
-            // Load dictionary into this DStream (may migrate across threads, so load into DStream directly).
+            // Streams migrate across threads, so the thread-local dictionary cache is unusable here.
             size_t lr = ZSTD_DCtx_loadDictionary(ds, (const void *)(uintptr_t)dict, (size_t)dict_size);
             if (ZSTD_isError(lr)) {
                 zstd_stream_checkin(slot, 1);
@@ -513,7 +494,6 @@ void zcod_zstd_stream_chunk(uint64_t key, int32_t is_init, uint64_t dst, uint64_
             break;
         }
         if (input.pos == before_in && output.pos == before_out) {
-            // Destination buffer full before frame completed.
             status = 2;
             done = 1;
             break;

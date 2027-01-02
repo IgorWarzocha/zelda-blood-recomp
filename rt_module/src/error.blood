@@ -1,9 +1,5 @@
 namespace rt_module
 
-// Failures from reading an ExeFS, placing an NSO, verifying hashes/build-id,
-// or relocating an ELF image (1:1 parity with `rt-module/src/error.rs`).
-
-/// Which relocation table contained a bad entry.
 @derive(Copy, Eq)
 pub enum RelocTable {
     Rela
@@ -19,7 +15,6 @@ pub fn RelocTable.label(t: RelocTable) -> str {
     }
 }
 
-/// Why `load` did not return modules.
 @derive(Eq)
 pub enum LoadError {
     EmptyLayout

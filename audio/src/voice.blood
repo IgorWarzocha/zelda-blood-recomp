@@ -1,9 +1,5 @@
 namespace audio
 
-// A voice plays up to four wave buffers in a ring, each perhaps looped, at a
-// pitch of its own. Samples in between are on a straight line.
-
-/// Where in its buffers a voice is.
 @derive(Copy)
 struct Walk {
     index: u64
@@ -38,8 +34,7 @@ fn Walk.skip_empty(mut w: Walk, buffers: [WaveBuffer; 4]) {
     }
 }
 
-/// Go on to the next sample. A pitch may pass over the last ones of a buffer,
-/// but ADPCM decodes what follows from them.
+/// Decode skipped tail samples so ADPCM history carries into what follows.
 fn Walk.step(mut w: Walk, buffers: [WaveBuffer; 4], coefficients: Option<[i16; 16]>) needs {
     std.Unsafe
 } fails { Error } {
@@ -64,7 +59,6 @@ fn Walk.step(mut w: Walk, buffers: [WaveBuffer; 4], coefficients: Option<[i16; 1
     w.skip_empty(buffers)
 }
 
-/// The bytes of one sample.
 fn pcm_width(format: u8) -> u64 {
     match format {
         1 => 1
@@ -75,7 +69,6 @@ fn pcm_width(format: u8) -> u64 {
     }
 }
 
-/// The sample at `address`, from -1 to 1.
 fn pcm_sample(format: u8, address: u64) -> f32 needs { std.Unsafe } {
     match format {
         1 => guest.load<i8>(address).to_f32() / 128.0
@@ -90,7 +83,6 @@ fn pcm_sample(format: u8, address: u64) -> f32 needs { std.Unsafe } {
     }
 }
 
-/// What every channel plays where `w` is.
 fn Walk.samples(mut w: Walk, v: ServerVoice, coefficients: Option<[i16; 16]>, channels: u64) -> [f32; 6] needs {
     std.Unsafe
 } fails { Error } {
@@ -117,14 +109,12 @@ fn Walk.samples(mut w: Walk, v: ServerVoice, coefficients: Option<[i16; 16]>, ch
 
 const ADPCM: u8 = 6
 
-/// What an ADPCM voice decodes with.
 priv fn ServerVoice.coefficients(v: ServerVoice) -> Option<[i16; 16]> needs { std.Unsafe } {
     let given = v.input.channel_count == 1 && v.input.extra_address != 0 && v.input.extra_size >= 32
     if v.input.sample_format != ADPCM || !given { return .None }
     .Some(guest.load<[i16; 16]>(v.input.extra_address))
 }
 
-/// Decode what is left of the buffer a voice is about to leave.
 fn ServerVoice.finish_buffer(mut v: ServerVoice, length: u64) needs { std.Unsafe } fails { Error } {
     if length == 0 { return }
     let .Some(c) = v.coefficients() else { return }
@@ -132,7 +122,7 @@ fn ServerVoice.finish_buffer(mut v: ServerVoice, length: u64) needs { std.Unsafe
     let _ = adpcm_sample(mut v.adpcm, buffer, v.index.to_u64(), buffer.start.to_u64() + length - 1, c)?
 }
 
-/// Render one voice: each channel has `MAX_FRAME` samples in `out`.
+/// Channel c starts at out[c * MAX_FRAME].
 pub fn voice_render(mut v: ServerVoice, output_rate: i32, frames: u64, mut out: [f32]) needs {
     std.Unsafe
 } fails { Error } {
@@ -152,7 +142,7 @@ pub fn voice_render(mut v: ServerVoice, output_rate: i32, frames: u64, mut out: 
             let from = first[ch].to_f64()
             out[ch * MAX_FRAME + frame] = (from + fraction * (second[ch].to_f64() - from)).to_f32()
         }
-        // The voice's own place moves on once the mixer is done.
+        // voices_advance moves the voice itself after mixing.
         v.adpcm = here.cursor
         fraction += advance
         if fraction < 1.0 { continue }

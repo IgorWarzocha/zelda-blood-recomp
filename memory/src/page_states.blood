@@ -1,9 +1,5 @@
 namespace memory
 
-// Authoritative chunked permission/state runs within one owned reservation.
-// Exact port of `memory/src/host/page_states.rs`, extended with O(1)-uniform-chunk
-// query & run helpers so a 64 GiB alias page map takes O(1) memory when sparse.
-
 pub const ST_RESERVED: u8 = 0
 pub const ST_NONE: u8 = 1
 pub const ST_READ: u8 = 2
@@ -18,7 +14,6 @@ priv struct PageChunk {
     states: Vec<u8>
 }
 
-/// Two-level chunked per-page state table (4096 pages per chunk).
 pub struct PageStates {
     priv pages: u64
     priv uniform: bool
@@ -56,7 +51,6 @@ priv fn state_allowed(state: u8, write: bool) -> bool {
     state == ST_RW || (!write && state == ST_READ)
 }
 
-/// Reads the state byte at `page`.
 pub fn PageStates.get(ps: PageStates, page: u64) -> u8 {
     if ps.uniform {
         return ps.uniform_state
@@ -69,7 +63,6 @@ pub fn PageStates.get(ps: PageStates, page: u64) -> u8 {
     }
 }
 
-/// Updates `[first, first + count)` to `state`, coalescing uniform chunks.
 pub fn PageStates.set(mut ps: PageStates, first: u64, count: u64, state: u8) {
     if count == 0 || first > ps.pages || count > ps.pages - first {
         return
@@ -136,7 +129,6 @@ pub fn PageStates.set(mut ps: PageStates, first: u64, count: u64, state: u8) {
     }
 }
 
-/// Checks whether `[first, first + count)` permits read (or write when `write` is true).
 pub fn PageStates.allow(ps: PageStates, first: u64, count: u64, write: bool) -> bool {
     if count == 0 {
         return first <= ps.pages
@@ -172,7 +164,6 @@ pub fn PageStates.allow(ps: PageStates, first: u64, count: u64, write: bool) -> 
     true
 }
 
-/// Checks whether every page in `[first, first + count)` has `state == expected`.
 pub fn PageStates.all_equal(ps: PageStates, first: u64, count: u64, expected: u8) -> bool {
     if count == 0 {
         return first <= ps.pages
@@ -208,7 +199,6 @@ pub fn PageStates.all_equal(ps: PageStates, first: u64, count: u64, expected: u8
     true
 }
 
-/// Counts pages in `[first, first + count)` with `state == expected`.
 pub fn PageStates.count_equal(ps: PageStates, first: u64, count: u64, expected: u8) -> u64 {
     if count == 0 || first > ps.pages || count > ps.pages - first {
         return 0
@@ -242,8 +232,7 @@ pub fn PageStates.count_equal(ps: PageStates, first: u64, count: u64, expected: 
     total
 }
 
-/// Finds the maximal contiguous run `[start, end)` containing `page` with identical state.
-/// Returns `(start, end, state)`.
+/// Returns (start, end, state) of the run containing page.
 pub fn PageStates.run_bounds(ps: PageStates, page: u64) -> (u64, u64, u8) {
     let val = ps.get(page)
     if ps.uniform {
@@ -291,8 +280,6 @@ pub fn PageStates.run_bounds(ps: PageStates, page: u64) -> (u64, u64, u8) {
     (start, end, val)
 }
 
-/// Finds the next contiguous run `[run_start, run_end)` inside `[from, limit)` where every
-/// page equals `want`. Skips uniform non-matching chunks in O(1).
 pub fn PageStates.next_run_of(ps: PageStates, from: u64, limit: u64, want: u8) -> Option<(u64, u64)> {
     if from >= limit || limit > ps.pages {
         return .None

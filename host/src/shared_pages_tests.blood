@@ -1,7 +1,5 @@
 namespace host
 
-// Exercise both aliases of a real sealed memfd, including the same SEEK_DATA
-// query the renderer uses to discover pages for sparse binding.
 test "export coverage separates partial chunks, protected pages and empty exports" {
     provide { platform.OsMemRaw, platform.OsMem.Live, os_asm.OsAsmRaw, memory.GuestIo.Live } {
         let map = memory.HostMap.new()
@@ -77,7 +75,6 @@ test "walking the alias region leaves no historical pages for sparse discovery" 
         let map = memory.HostMap.new()
         defer map.close()
         let base = memory.LOW_SEARCH_FROM
-        // Reserve virtual addresses only. At most one 4 KiB data page lives at once.
         assert((try map.reserve(base, memory.ALIAS_SIZE, true)).is_ok())
         let .Some(file) = move map.file_at(base) else { assert(false); return }
         defer file.release()

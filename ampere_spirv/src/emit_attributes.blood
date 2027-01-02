@@ -162,17 +162,11 @@ fn Gen.packed_tid(mut g: Gen) -> u32 fails { Error } {
     g.module.result(OP_BITWISE_OR, g.uint_ty, [xy, z])
 }
 
-/// Components of a vertex varying the entry does not store unconditionally.
-///
-/// Guest hardware supplies `(0, 0, 0, 1)` for an unwritten word of a
-/// vector that this shader does store. Perspective IPA multiplies that
-/// default W by FragCoord.w, which is the interpolated inverse clip W.
-/// A component the entry already stores needs no earlier write.
+/// Guest hardware supplies (0, 0, 0, 1) for unwritten components of a written vector.
 fn Gen.varying_defaults(mut module: Module, mut outputs: std.BTreeMap<AttributeSlot, u32>, out_float: u32, instructions: [Inst], stage: Stage, entry_end: u64) -> Vec<(u32, u8)> {
     if stage != .Vertex {
         return []
     }
-    // Component bits written anywhere, and written on every path, per location.
     let touched: [bool; 32] = [false; 32]
     let defined: [u32; 32] = [0; 32]
     for index in 0..instructions.len() {

@@ -66,8 +66,6 @@ fn Gen.operand(mut g: Gen, operand: Operand, floating: bool) -> u32 fails { Erro
     raw
 }
 
-/// Resolve a guest operand directly into an F32 SPIR-V value without a
-/// `uint -> float -> uint -> float` bitcast round-trip.
 fn Gen.foperand(mut g: Gen, operand: Operand) -> u32 fails { Error } {
     let raw = match operand.val {
         .Imm { bits } => {

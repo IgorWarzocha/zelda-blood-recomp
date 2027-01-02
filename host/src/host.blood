@@ -1,38 +1,23 @@
 namespace host
 
-// What every guest thread shares: the guest kernel, the guest's memory and a
-// way to wake each other.
-
-/// Why a guest thread stops running.
 pub enum Halt {
-    /// The thread exited.
     Thread
-    /// The process is ending, with this code.
     Process { code: u32 }
-    /// Something the host cannot carry on from.
     Fault { detail: str }
 }
 
-/// Guest thread ids are handed out from here and never reused.
+/// Thread ids are never reused.
 const FIRST_THREAD: u64 = kernel.FIRST_THREAD_ID
-/// More threads than the game makes in a session.
 const MOST_THREADS: u64 = 4096
 
 priv const WAKE_IDLE: u32 = 0
 priv const WAKE_NOTIFIED: u32 = 1
 priv const WAKE_SLEEPING: u32 = 2
-/// Brief L1-local user-space spin (~0.5-1 us) on untimed wakes before entering
-/// `Semaphore.acquire` (`pool_p_handoff` + futex).
 priv const WAKE_SPIN_ITERS: u32 = 256
-/// Brief TTAS pre-spin on `h.kernel.is_locked()` before entering `h.kernel.with`
-/// (bridges the ~0.4-1.0 us kernel SVC critical section so contenders avoid
-/// `std.sync.Mutex`'s 40-iter ~20 ns cutoff and `MUTEX_LOCKED_CONTENDED` futex convoys).
+/// Bridges short kernel critical sections that outlast the mutex's own spin.
 priv const KERNEL_SPIN_ITERS: u32 = 512
 
-/// Lets one thread sleep until another has news. News that arrives early is
-/// kept, so at worst the sleeper looks once too often.
-/// Tracks a 3-state atomic (`IDLE` / `NOTIFIED` / `SLEEPING`) padded to its own
-/// cache lines so adjacent guest threads never false-share `Wake` slots.
+/// Single waiter. Early notifications are kept. Aligned to avoid false sharing.
 @align(128)
 pub struct Wake {
     state: std.sync.Atomic<u32>
@@ -49,15 +34,11 @@ pub fn Wake.notify(w: Wake) {
     }
 }
 
-/// Sleep until news, or for `limit` nanoseconds. Look for the news afterwards.
+/// `limit` is in nanoseconds.
 fn Wake.wait(w: Wake, limit: Option<u64>) {
-    // Fast path: consume an early wake without touching the semaphore.
     if w.state.compare_exchange(WAKE_NOTIFIED, WAKE_IDLE, .SeqCst, .Relaxed).1 {
         return
     }
-    // Brief bounded spin on untimed waits catches peer-core handoffs before
-    // paying `pool_p_handoff` + futex(WAIT/WAKE); `state` remains `WAKE_IDLE`
-    // so a racing `notify` skips `permits.release(1)` cleanly.
     if limit is .None {
         let spin: u32 = 0
         while spin < WAKE_SPIN_ITERS {
@@ -69,7 +50,6 @@ fn Wake.wait(w: Wake, limit: Option<u64>) {
             spin += 1
         }
     }
-    // Transition IDLE -> SLEEPING only if not already NOTIFIED.
     if !w.state.compare_exchange(WAKE_IDLE, WAKE_SLEEPING, .SeqCst, .Acquire).1 {
         w.state.store(WAKE_IDLE, .SeqCst)
         return
@@ -81,13 +61,11 @@ fn Wake.wait(w: Wake, limit: Option<u64>) {
     if came {
         w.state.store(WAKE_IDLE, .SeqCst)
     } else if w.state.swap(WAKE_IDLE, .SeqCst) == WAKE_NOTIFIED {
-        // A producer transitioned SLEEPING -> NOTIFIED during timeout and will
-        // release 1 permit; drain it so semaphore permits stay 0 outside `wait`.
+        // A racing `notify` owes a permit; drain it so `permits` stays 0 outside `wait`.
         w.permits.acquire(1)
     }
 }
 
-/// A guest thread ready to run.
 @derive(Copy)
 struct Start {
     id: kernel.ThreadId
@@ -97,42 +75,35 @@ struct Start {
     tls: u64
     tlr: u64
     handle: u32
-    /// The main thread enters the SDK's startup rather than a thread function.
     is_main: bool
 }
 
 pub struct Host {
-    /// Heap-boxed kernel (1-element linear Vec) so `Mutex.with` moves 24 bytes
-    /// instead of copying/zeroing the full `Kernel` struct on every lock.
+    /// One-element Vec so `Mutex.with` doesn't copy the whole kernel.
     pub kernel: std.sync.Mutex<Vec<kernel.Kernel>>
     pub space: std.sync.Shared<std.sync.Mutex<memory.AddressSpace>>
-    /// When guest time started on the host's clock.
     pub epoch: u64
     wakes: Vec<Wake>
     starts: std.sync.Channel<Start>
-    /// One entry for each of `starts`, for whoever makes the host threads.
+    /// One entry per `starts` entry, telling `run_threads` to fork.
     openings: std.sync.Channel<bool>
     fibers: std.sync.Mutex<lifted.Fibers>
     stopping: std.sync.Atomic<bool>
-    /// Every thread of the game has ended.
+    /// All host worker threads have ended.
     settled: std.sync.Atomic<bool>
-    /// The run ended because its time was up.
+    /// The run hit its time limit.
     late: std.sync.Atomic<bool>
-    /// The player asked to restart into a newly built binary (or apply settings).
     restart: std.sync.Atomic<bool>
     failure: std.sync.Mutex<Option<str>>
-    /// A guest thread's failure has been written down.
     reported: std.sync.Atomic<bool>
     modules: Vec<Construct>
     sessions: std.sync.Mutex<Sessions>
     settings: Settings
-    /// The game goes on behind other windows.
     background: std.sync.Atomic<bool>
     sdk: Sdk
     natives: Vec<Native>
-    /// Contiguous NVN slice of `natives` for zero-indirection fast dispatch.
     nvn_first: u64
-    /// Dense contiguous tables covering Command, State, Field, and Object NVN calls.
+    /// Consecutive runs of `nvn_calls`, in this order.
     nvn_cmd_calls: Vec<nvn_api.CommandCall>
     nvn_state_calls: Vec<nvn_api.StateCall>
     nvn_field_calls: Vec<nvn_api.FieldCall>
@@ -142,31 +113,22 @@ pub struct Host {
     network: std.sync.Mutex<Network>
     files: Files
     front: nvn_api.Front
-    /// What `front` asks of the thread with the card.
     work: std.sync.Channel<nvn_api.Work>
     window: render.Window
     pad: std.sync.Mutex<Pad>
     sound: std.sync.Mutex<Sound>
-    /// For the thread that plays `sound`.
     sound_news: Wake
     opus: std.sync.Mutex<Map<u64, media_codecs.Opus>>
     movies: std.sync.Mutex<Movies>
-    /// For the thread that decodes `movies`.
     movie_news: Wake
     display: std.sync.Mutex<Display>
-    /// Where the game finds each graphics function.
     functions: Map<str, u64>
-    /// The file behind the heap, which the card reads too.
     memory: memory.BackingFile
-    /// Threads in `Host.until`.
     waiting: std.sync.Mutex<Vec<kernel.ThreadId>>
-    /// Timestamped ring of stderr lines mirrored by `LogTap`.
     log_ring: std.sync.Shared<std.sync.Mutex<LogRing>>
-    /// In-menu screenshot / video recording UI state.
     capture: CaptureState
 }
 
-/// Functions of the game's own libraries that the host calls.
 @derive(Copy)
 struct Sdk {
     create_event: u64
@@ -177,7 +139,7 @@ struct Sdk {
     error_address: u64
 }
 
-/// A module's constructors, and the word that reads 2 once they have run.
+/// `flag` reads 2 once the constructors have run.
 struct Construct {
     module: str
     base: u64
@@ -259,8 +221,7 @@ fn Host.new(
     }
 }
 
-/// Every guest thread must have ended.
-fn Host.close(move h: Host) needs { media_codecs.CodecsRaw, platform.OsMem, std.sys.Fs, std.sys.Stdio } {
+fn Host.close(move h: Host) needs { std.os.Libc, media_codecs.CodecsRaw, platform.OsMem, std.sys.Fs, std.sys.Stdio } {
     let Host { kernel, space, memory, starts, openings, fibers, failure, sessions, system, network, files, front, work, window, pad, sound, opus, movies, display, waiting, log_ring, capture, .. } = move h
     memory.release()
     Vec.drain_with(kernel.into_inner()) { move k => k.close() }
@@ -287,13 +248,11 @@ fn Host.close(move h: Host) needs { media_codecs.CodecsRaw, platform.OsMem, std.
     let _ = waiting.into_inner()
 }
 
-/// Guest time in nanoseconds.
+/// Guest nanoseconds.
 pub fn Host.now(h: Host) -> u64 needs { std.sys.Clock } {
     std.sys.Clock.now().saturating_sub(h.epoch)
 }
 
-/// What a visit to the guest kernel leaves to do outside its lock.
-/// Keeps up to 4 woken thread ids inline to avoid heap alloc/free on hot SVC returns.
 pub linear struct Left<R> {
     result: Result<R, kernel.KernelError>
     woken_inline: [u64; 4]
@@ -302,15 +261,12 @@ pub linear struct Left<R> {
     over: bool
 }
 
-/// Ends a visit to the guest kernel that changed something. Everything done to
-/// `h.kernel` ends with this, and its answer goes to `Host.after`.
-/// A visit must not run guest code or wait.
+/// Ends every mutating kernel visit; pass the result to `Host.after`.
+/// Never run guest code or wait while holding `h.kernel`.
 pub fn leave<R: ?Discard>(mut k: kernel.Kernel, move result: Result<R, kernel.KernelError>) -> Left<R> {
     leave_for(mut k, .None, move result)
 }
 
-/// Like `leave`, additionally suppressing self-wakes for `caller` and futile
-/// wakes for threads parked in `CoreWait` without a core or ready result.
 pub fn leave_for<R: ?Discard>(
     mut k: kernel.Kernel,
     caller: Option<kernel.ThreadId>,
@@ -338,7 +294,6 @@ pub fn leave_for<R: ?Discard>(
     Left { result: move result, woken_inline, woken_len, woken_extra, over }
 }
 
-/// Wakes the threads a visit let go and gives its result.
 pub fn Host.after<R: ?Discard>(h: Host, move left: Left<R>) -> R fails { Halt } {
     let Left { result, woken_inline, woken_len, woken_extra, over } = move left
     if over {
@@ -364,8 +319,6 @@ fn Host.wake_all(h: Host) {
     }
 }
 
-/// Briefly wait for `h.kernel` to become free before entering `h.kernel.with`
-/// so short SVC critical sections hand off on the uncontended mutex fast path.
 @inline
 fn Host.wait_kernel_free(h: Host) {
     if h.kernel.is_locked() {
@@ -376,7 +329,6 @@ fn Host.wait_kernel_free(h: Host) {
     }
 }
 
-/// Signal a guest event from any host thread.
 pub fn Host.signal(h: Host, event: kernel.EventId) fails { Halt } {
     h.wait_kernel_free()
     h.after(h.kernel.with { mut ks =>
@@ -385,13 +337,11 @@ pub fn Host.signal(h: Host, event: kernel.EventId) fails { Halt } {
     })?
 }
 
-/// End the game: every guest thread returns from its call soon.
 pub fn Host.shut_down(h: Host) needs { lifted.LiftedRaw } {
     if !h.stopping.swap(true, .SeqCst) {
         lifted.stop(1)
         h.openings.close()
         h.starts.close()
-        // Nobody should wait for the card any more, nor give it more to do.
         h.front.board.stop()
         h.work.close()
     }
@@ -400,7 +350,6 @@ pub fn Host.shut_down(h: Host) needs { lifted.LiftedRaw } {
     h.wake_all()
 }
 
-/// End the game because of a fault. The first one is the one reported.
 pub fn Host.give_up(h: Host, detail: str) needs { lifted.LiftedRaw } {
     h.failure.with { mut f =>
         if f.is_none() {

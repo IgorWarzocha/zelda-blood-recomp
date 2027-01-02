@@ -1,15 +1,8 @@
 namespace gpu
 
-// Where shaders find the game's addresses.
-//
-// One flat array holds an entry for every 4 KiB page the game can address, so
-// a shader gets from its address to ours with a single load. Nearly all of the
-// array is one run of zeros mapped again and again, so a stray address reads
-// "not mapped" from real memory; reading unbacked pages upsets this generation
-// of cards. A block gets memory of its own when something is mapped in it.
+// Unmapped blocks alias one run of zeros, because reading unbacked sparse pages upsets this GPU.
 
-/// Entries, one for each page. One more, always empty, catches what lies
-/// beyond them.
+/// One extra, always empty entry catches out-of-range addresses.
 pub const PAGE_ENTRIES: u64 = 36_864 * 4_096
 pub const GUEST_PAGE: u64 = 4_096
 
@@ -18,21 +11,17 @@ priv const READABLE: u64 = 4
 priv const WRITABLE: u64 = 8
 priv const BLOCK_BYTES: u64 = 64 << 10
 priv const BLOCK_ENTRIES: u64 = BLOCK_BYTES / 8
-/// Blocks come from the card in chunks this large.
 priv const CHUNK_BLOCKS: u64 = 64
-/// The driver takes about a third of a millisecond for each mapping, however
-/// large, so the zeros are long and few.
+/// Each sparse mapping has a high fixed cost, so zero runs are long.
 priv const ZERO_BLOCKS: u64 = 256
 
 pub struct PageTable {
     priv raw: u64
-    /// Where shaders see it.
     pub address: u64
     priv zeros: Buffer
     priv chunks: Vec<Buffer>
-    /// Blocks used of the last chunk.
     priv used: u64
-    /// Where the processor writes each block, or zero while it has none.
+    /// Host address of each block, or 0 while it aliases zeros.
     priv blocks: Vec<u64>
     priv bound: Timeline
 }
@@ -98,8 +87,6 @@ priv fn binding(block: u64, count: u64, from: Buffer, offset: u64) -> vulkan_sys
     bind
 }
 
-/// Work already submitted may be reading these blocks, so the change waits for
-/// it, and the next submission waits for the change.
 priv fn PageTable.bind(
     mut t: PageTable,
     mut g: Gpu,
@@ -129,7 +116,6 @@ priv fn PageTable.bind(
     g.start_after(Wait { semaphore: t.bound.semaphore, value })
 }
 
-/// Point pages of the game's addresses at a run of memory.
 pub fn PageTable.map(
     mut t: PageTable,
     mut g: Gpu,
@@ -160,7 +146,6 @@ pub fn PageTable.map(
             let offset = t.used * BLOCK_BYTES
             t.used += 1
             t.blocks[block] = chunk.memory.mapped + offset
-            // Neighbours that follow each other in memory too go as one.
             if joined {
                 fresh[fresh.len() - 1].size += BLOCK_BYTES
             } else {
@@ -184,7 +169,7 @@ pub fn PageTable.map(
     }
 }
 
-/// The game must have finished with these addresses.
+/// Entries are cleared immediately, so no GPU work may still use them.
 pub fn PageTable.unmap(t: PageTable, guest: u64, bytes: u64) needs { vulkan_sys.VulkanMemory } {
     let page = guest / GUEST_PAGE
     let end = std.num.min(page + bytes / GUEST_PAGE, PAGE_ENTRIES)
@@ -199,7 +184,6 @@ pub fn PageTable.unmap(t: PageTable, guest: u64, bytes: u64) needs { vulkan_sys.
     }
 }
 
-/// The card must be finished with it.
 pub fn PageTable.close(move t: PageTable, g: Gpu) needs { vulkan_sys.VulkanRaw, vma_sys.Vma } {
     let PageTable { raw, zeros, chunks, bound, .. } = t
     vulkan_sys.VulkanRaw.destroy_buffer(g.device.raw, raw, 0)

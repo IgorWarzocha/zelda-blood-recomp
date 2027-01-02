@@ -1,14 +1,9 @@
 namespace ampere_spirv
 
-// Module assembly, register allocation and declared state.
-// Mirrors Rust `emit.rs`, `emit/state.rs`, `emit/declarations.rs` and
-// `emit/native.rs` where the translator leaves functions out.
-
 priv fn is_attribute(inst: Inst) -> bool {
     inst is .AttrLoad { .. } || inst is .AttrStore { .. }
 }
 
-/// Types and pointers every attribute declaration needs.
 @derive(Copy)
 struct SlotTypes {
     out_float: u32
@@ -73,7 +68,6 @@ fn Gen.prepare(
             false
         }
         if reads_bank_zero {
-            // The entry point already retains every declared builtin variable.
             let pointer = module.type_pointer(STORAGE_INPUT, vec3u)
             let variable = module.variable(pointer, STORAGE_INPUT)
             module.decorate(variable, DEC_BUILT_IN, [BUILTIN_NUM_WORKGROUPS])
@@ -128,8 +122,7 @@ fn Gen.prepare(
         sb_uint
         true_id
         false_id
-        // Used-slot flags until `open_function` allocates variables for the
-        // registers and predicates actually referenced.
+        // Used-slot flags until open_function allocates variables.
         regs: slot_flags(used.regs)
         preds: slot_flags(used.preds)
         upreds: slot_flags(used.upreds)
@@ -221,9 +214,7 @@ priv fn declare_instruction_inputs(
                 }
             }
             .Special { id, .. } => {
-                // Subgroup lane IDs (`0 | 56..=60`) are declared lazily in
-                // `Gen.builtin_uint` only when emitted code actually loads them,
-                // so shaders without real warp32 dependencies stay wave64-eligible.
+                // Lane IDs are declared lazily in builtin_uint, keeping shaders without them wave64-eligible.
                 if id != 0 && !(id >= 56 && id <= 60) {
                     declare_builtin(mut module, mut builtins, types.uint_ty, vec3u, types.bool_ty, id, fragment)
                 }
@@ -391,8 +382,6 @@ fn Gen.open_function(mut g: Gen, function: u32) {
     }
 }
 
-// --- Native state ---
-
 priv fn local_extent(guest: Guest) -> u32 {
     let bytes = guest.info.local_bytes
     for word in guest.words {
@@ -555,8 +544,7 @@ fn NativeState.declare(
         uniform_r2ur: uniform_broadcast_copies(guest.stage, insts, guest.words)
         lo: 0
         cb_result: 0
-        // C0/C2 are driver metadata and C1 is immutable source. C17 is driver
-        // data except in Geometry. Compute-layout uniforms use global pointers.
+        // C0..C2 are driver or source banks; C17 is driver data except in Geometry.
         user_cbuf_end: if guest.info.driver.kind is .Graphics { .. } {
             if guest.stage == .Geometry { 18 } else { 17 }
         } else {
@@ -666,9 +654,6 @@ fn Gen.native_map_rate(mut g: Gen, value: u32) -> u32 fails { Error } {
     g.module.result(OP_BITWISE_AND, g.uint_ty, [low, mask])
 }
 
-// --- Image descriptor ranges ---
-
-/// Exact typed cardinalities, sorted by binding.
 fn lookup_ranges(spec: Specialization) -> std.BTreeMap<u32, Range> fails { Error } {
     let counts: std.BTreeMap<u32, u32> = std.BTreeMap.new()
     for image in spec.images {
@@ -932,7 +917,6 @@ fn Cache.plan(
             groups.push((sampled, sampler.lookup))
         }
     }
-    // Header indexes are unique, as are bindings, so both orders are total.
     runtime_headers.sort_by { a, b => a.1.index.cmp(b.1.index) }
     groups.sort_by { a, b =>
         if a.0 != b.0 { b.0.cmp(a.0) } else { a.1.binding.cmp(b.1.binding) }
@@ -1021,8 +1005,6 @@ fn Gen.native_image_cache_open(mut g: Gen) {
     g.native.image_lookup_block = 0
 }
 
-// --- Module assembly ---
-
 priv fn uses_scoped_global(guest: Guest) -> bool {
     for word in guest.words {
         match word.opcode() {
@@ -1037,7 +1019,6 @@ priv fn uses_scoped_global(guest: Guest) -> bool {
     false
 }
 
-/// Every bank the qualified plan reads is currently qualified.
 priv fn admits_qualified(prepared: Prepared, spec: Specialization) -> bool {
     if prepared.flow.qualified.is_none() {
         return false

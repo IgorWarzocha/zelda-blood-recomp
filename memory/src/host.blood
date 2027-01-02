@@ -1,14 +1,5 @@
 namespace memory
 
-// Host-backed sparse virtual memory arena using `platform.OsMem`, linear
-// `HostMapping` handles, per-page protection (`mprotect`), width-preserving
-// guest I/O, and RCU `FastRegions`.
-
-// ============================================================================
-// HostMapping and HostMap: sparse sorted reservations with RCU FastRegions
-// ============================================================================
-
-/// One fixed guest reservation owned by `HostMap`. Linear: must be closed.
 pub linear struct HostMapping {
     pub addr: u64
     pub len: u64
@@ -26,8 +17,6 @@ priv fn close_host_mapping(move m: HostMapping) needs { platform.OsMem } {
     }
 }
 
-/// Reservations owned by one guest address space.
-/// Linear: must be explicitly released with `HostMap.close`.
 pub linear struct HostMap {
     priv maps: Vec<HostMapping>
     priv fast_regions: FastRegions
@@ -44,7 +33,6 @@ pub fn HostMap.mapping_count(hm: HostMap) -> u64 {
     Vec.len_linear(hm.maps)
 }
 
-/// Releases all owned reservations and resets `FastRegions` (used on rollback).
 pub fn HostMap.clear(mut hm: HostMap) needs { platform.OsMem } {
     hm.fast_regions.clear()
     while !Vec.is_empty_linear(hm.maps) {
@@ -56,7 +44,6 @@ pub fn HostMap.clear(mut hm: HostMap) needs { platform.OsMem } {
     }
 }
 
-/// Consumes `HostMap`, unmapping every reservation and releasing `FastRegions`.
 pub fn HostMap.close(move hm: HostMap) needs { platform.OsMem } {
     let HostMap { maps, fast_regions } = move hm
     fast_regions.clear()
@@ -91,9 +78,6 @@ priv fn insert_sorted_mapping(mut maps: Vec<HostMapping>, move entry: HostMappin
     }
 }
 
-/// Reserves `[addr, addr + len)` inaccessible at the exact address `addr`.
-/// When `shared_backing` is true, backs the reservation with a `memfd` and a
-/// permanently RW canonical mapping suitable for zero-copy imports.
 pub fn HostMap.reserve(
     mut hm: HostMap,
     addr: u64,
@@ -187,7 +171,6 @@ priv fn HostMap.locate(hm: HostMap, addr: u64) -> Option<(u64, u64)> {
     if n == 0 {
         return .None
     }
-    // Binary search for first mapping with `m.addr > addr`.
     let next = loop (lo: u64 = 0, hi: u64 = n) {
         if lo >= hi {
             break lo
@@ -258,7 +241,6 @@ priv fn HostMap.sync_fast_region_state(hm: HostMap, index: u64, addr: u64, len: 
     }
 }
 
-/// Checks whether any active `SharedPinLease` overlaps `[addr, addr + len)`.
 pub fn HostMap.pinned_overlap(hm: HostMap, addr: u64, len: u64) -> bool {
     if len == 0 {
         return false
@@ -288,12 +270,10 @@ pub fn HostMap.pinned_overlap(hm: HostMap, addr: u64, len: u64) -> bool {
     false
 }
 
-/// Commits `[addr, addr + len)` as read-write.
 pub fn HostMap.commit(mut hm: HostMap, addr: u64, len: u64) -> () needs { platform.OsMem } fails { HostFail } {
     hm.reprotect_internal(addr, len, platform.Prot.read_write(), ST_RW)?
 }
 
-/// Decommits `[addr, addr + len)`, zeroing backing pages and setting `PROT_NONE`.
 pub fn HostMap.decommit(mut hm: HostMap, addr: u64, len: u64) -> () needs { platform.OsMem, GuestIo } fails { HostFail } {
     if len == 0 {
         return
@@ -322,7 +302,6 @@ pub fn HostMap.decommit(mut hm: HostMap, addr: u64, len: u64) -> () needs { plat
     }
 }
 
-/// Changes protection on `[addr, addr + len)`.
 pub fn HostMap.protect(mut hm: HostMap, addr: u64, len: u64, prot: Protect) -> () needs { platform.OsMem } fails { HostFail } {
     hm.reprotect_internal(addr, len, protect_to_os(prot), protect_to_state(prot))?
 }
@@ -356,10 +335,6 @@ priv fn HostMap.reprotect_internal(
     hm.sync_fast_region_state(idx, addr, len, state)
 }
 
-// ============================================================================
-// Page permission predicates and checked byte / atomic I/O
-// ============================================================================
-
 priv fn HostMap.pages_are(hm: HostMap, addr: u64, len: u64, write: bool) -> bool {
     if len == 0 {
         return true
@@ -392,7 +367,7 @@ pub fn HostMap.is_readable(hm: HostMap, addr: u64, len: u64) -> bool {
     hm.pages_are(addr, len, false)
 }
 
-/// The file behind a reservation, whose first byte is the one at `base`.
+/// File offset 0 is guest address base.
 pub struct BackingFile {
     pub descriptor: i32
     pub base: u64
@@ -409,15 +384,14 @@ pub fn BackingFile.release(move f: BackingFile) {
     table.release_mutex()
 }
 
-/// Reserve the complete chunk before exporting it. A failed import is
-/// conservative too: no replacement of its physical pages until shutdown.
+/// Call before importing the chunk. Its pages then stay in place until unexport_chunk.
 pub fn BackingFile.export_chunk(f: BackingFile, index: u64) {
     std.sync.Shared.with_mutex(f.table) { mut table =>
         table.exports[index] = true
     }
 }
 
-/// The last Vulkan import has been freed after all sparse unbinds completed.
+/// Call only after the last Vulkan import of the chunk is freed.
 pub fn BackingFile.unexport_chunk(f: BackingFile, index: u64) {
     std.sync.Shared.with_mutex(f.table) { mut table =>
         table.exports[index] = false
@@ -454,7 +428,6 @@ priv fn write_to_mapping(m: HostMapping, offset: u64, src: [u8]) -> () needs { G
     }
 }
 
-/// Verified readable guest read covering one or more adjacent reservations.
 pub fn HostMap.read_guest(hm: HostMap, addr: u64, mut out: [u8]) -> () needs { GuestIo } fails { Error } {
     let size = out.len()
     if size == 0 {
@@ -534,7 +507,6 @@ priv fn HostMap.store_cpu(hm: HostMap, addr: u64, data: [u8]) -> () needs { Gues
     }
 }
 
-/// Stores `data` at `addr` when every touched page is committed read-write.
 pub fn HostMap.write(mut hm: HostMap, addr: u64, data: [u8]) -> () needs { GuestIo } fails { HostFail } {
     let size = data.len()
     if size == 0 {
@@ -546,7 +518,6 @@ pub fn HostMap.write(mut hm: HostMap, addr: u64, data: [u8]) -> () needs { Guest
     hm.store_cpu(addr, data)?
 }
 
-/// Non-overlapping verified guest copy (`memcpy`).
 pub fn HostMap.copy_bytes(mut hm: HostMap, dst: u64, src: u64, len: u64) -> () needs { GuestIo } fails { HostFail } {
     if len != 0 && range_overlaps(dst, len, src, len) {
         fail HostFail.new(dst, len)
@@ -554,7 +525,6 @@ pub fn HostMap.copy_bytes(mut hm: HostMap, dst: u64, src: u64, len: u64) -> () n
     hm.move_bytes(dst, src, len)?
 }
 
-/// Overlap-safe verified guest `memmove`.
 pub fn HostMap.move_bytes(mut hm: HostMap, dst: u64, src: u64, len: u64) -> () needs { GuestIo } fails { HostFail } {
     if len == 0 {
         return
@@ -581,7 +551,6 @@ pub fn HostMap.move_bytes(mut hm: HostMap, dst: u64, src: u64, len: u64) -> () n
     }
 }
 
-/// Zeroes `[addr, addr + len)` when every touched page is committed read-write.
 pub fn HostMap.zero(mut hm: HostMap, addr: u64, len: u64) -> () needs { GuestIo } fails { HostFail } {
     if len == 0 {
         return
@@ -598,10 +567,6 @@ pub fn HostMap.zero(mut hm: HostMap, addr: u64, len: u64) -> () needs { GuestIo 
         offset += step
     }
 }
-
-// ============================================================================
-// Atomic 32-bit guest memory operations
-// ============================================================================
 
 pub fn HostMap.atomic_load_u32(hm: HostMap, addr: u64) -> u32 needs { GuestIo } fails { HostFail } {
     if (addr & 3) != 0 || !hm.is_readable(addr, 4) {
@@ -664,7 +629,3 @@ pub fn HostMap.compare_exchange_u32(
         .Err(_) => fail HostFail.new(addr, 4)
     }
 }
-
-// ============================================================================
-// Canonical host-import lease acquisition
-// ============================================================================

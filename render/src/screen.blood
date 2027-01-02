@@ -1,22 +1,15 @@
 namespace render
 
-// The window's thread. It shows each picture when the game's clock says so,
-// and keeps the window alive while the game shows nothing.
-
-/// How long to go without a picture before looking at the window again.
 priv const IDLE_NS: u64 = 100_000_000
-/// Shorter poll while an async screenshot or recording drain is in flight.
 priv const CAPTURE_POLL_NS: u64 = 16_000_000
-/// Minimum interval between captured video frames (~60 Hz ceiling when uncapped).
+/// Caps video capture near 60 Hz when uncapped.
 priv const VIDEO_MIN_GAP_NS: u64 = 15_000_000
-/// Maximum unread video frames buffered toward the encoder before dropping.
 priv const MAX_QUEUED_VIDEO: u64 = 6
-/// How long the window may keep all its images before a picture is dropped.
+/// Swapchain acquire timeout before a frame is skipped.
 priv const PATIENCE_NS: u64 = 100_000_000
 priv const SECOND_NS: u64 = 1_000_000_000
 priv const REFRESH: u64 = 60
 
-/// Events emitted by the present thread to the host capture worker.
 pub enum CaptureEvent {
     Frame {
         width: u32
@@ -27,9 +20,9 @@ pub enum CaptureEvent {
         frame_index: u64
         is_screenshot: bool
     }
-    /// Every in-flight GPU readback frame has been sent after recording stopped.
+    /// Sent after recording stops and all readbacks are delivered.
     RecordingDrained { dropped: u64 }
-    /// A screenshot was asked for before the game produced its first picture.
+    /// A screenshot was requested before any frame existed.
     NoPicture
 }
 
@@ -39,49 +32,35 @@ priv fn pack_fsr(enabled: bool, sharpness: f32) -> u64 {
     (if enabled { 1u64 << 32 } else { 0u64 }) | milli
 }
 
-/// What the thread with the window and the one that shows pictures tell each
-/// other.
 pub struct Window {
-    /// Width, and height from bit 32.
+    /// Width in the low 32 bits, height in the high.
     priv size: std.sync.Atomic<u64>
-    /// A surface to use from now on.
+    /// Replacement `VkSurfaceKHR`, or 0.
     priv offered: std.sync.Atomic<u64>
     priv wants_surface: std.sync.Atomic<bool>
-    /// The newest overlay not yet picked up.
+    /// At most one pending change. An inner None removes the overlay.
     priv overlay: std.sync.Mutex<Vec<Option<gpu.OverlayPixels>>>
     priv shown: std.sync.Atomic<u64>
     priv last: std.sync.Atomic<u64>
     priv acquire_ns: std.sync.Atomic<u64>
     priv present_ns: std.sync.Atomic<u64>
-    /// When each picture was shown, for whoever keeps the figures.
     priv times: std.sync.Mutex<Vec<u64>>
     priv memory_used: std.sync.Atomic<u64>
     priv memory_there: std.sync.Atomic<u64>
-    /// Live FSR toggle and sharpening strength: `(enabled << 32) | sharpness_milli`.
     priv fsr_packed: std.sync.Atomic<u64>
-    /// Whether the present thread should capture video frames.
     priv recording: std.sync.Atomic<bool>
-    /// Whether always-on lightweight frame/hitch telemetry is enabled.
     priv telemetry: std.sync.Atomic<bool>
-    /// Incremented each time the player requests a screenshot.
     priv screenshot_want: std.sync.Atomic<u64>
-    /// Number of video frames currently queued for the encoder worker.
     priv capture_queued: std.sync.Atomic<u64>
-    /// Completed capture frames and drain markers sent to the host worker.
     priv capture_out: std.sync.Channel<CaptureEvent>
-    /// Pixel buffers returned by the host worker for reuse.
     priv capture_pool: std.sync.Channel<Vec<u8>>
 }
 
-/// The most times kept while nobody takes them.
 priv const MOST_TIMES: u64 = 1024
 
-/// The game's pictures that reached the window, and nanoseconds spent getting
-/// images from the window and giving them back.
 @derive(Copy)
 pub struct Tally {
     pub shown: u64
-    /// When the last one did.
     pub last_ns: u64
     pub acquire_ns: u64
     pub present_ns: u64
@@ -126,7 +105,6 @@ pub fn Window.resize(w: Window, width: u32, height: u32) {
     w.size.store(pack(width, height), .Release)
 }
 
-/// Whether to make a new surface and `offer` it.
 pub fn Window.needs_surface(w: Window) -> bool {
     w.wants_surface.load(.Acquire)
 }
@@ -136,7 +114,6 @@ pub fn Window.offer(w: Window, surface: u64) {
     w.offered.store(surface, .Release)
 }
 
-/// Put pixels over the game's picture, or nothing.
 pub fn Window.put_overlay(w: Window, move pixels: Option<gpu.OverlayPixels>) {
     w.overlay.with { mut waiting =>
         waiting.clear()
@@ -153,17 +130,16 @@ pub fn Window.tally(w: Window) -> Tally {
     }
 }
 
-/// When each picture since the last call was shown.
+/// Present timestamps in nanoseconds since the last call.
 pub fn Window.take_times(w: Window) -> Vec<u64> {
     w.times.with { mut t => std.mem.replace(mut t, []) }
 }
 
-/// The card's memory this program uses, and what it may use.
+/// Returns (used, budget) in bytes.
 pub fn Window.card_memory(w: Window) -> (u64, u64) {
     (w.memory_used.load(.Relaxed), w.memory_there.load(.Relaxed))
 }
 
-/// Publish live FSR on/off and sharpening strength (0 to 1) from the host thread.
 pub fn Window.set_fsr(w: Window, enabled: bool, sharpness: f32) {
     w.fsr_packed.store(pack_fsr(enabled, sharpness), .Release)
 }
@@ -176,12 +152,10 @@ pub fn Window.sharpness(w: Window) -> f32 {
     (w.fsr_packed.load(.Acquire) & 0xffff_ffff).to_u32().to_f32() / 1000.0
 }
 
-/// Ask the present thread to capture the clean game picture on its next turn.
 pub fn Window.request_screenshot(w: Window) {
     let _ = w.screenshot_want.fetch_add(1, .AcqRel)
 }
 
-/// Start or stop continuous video frame capture on the present thread.
 pub fn Window.set_recording(w: Window, active: bool) {
     w.recording.store(active, .Release)
 }
@@ -190,7 +164,6 @@ pub fn Window.is_recording(w: Window) -> bool {
     w.recording.load(.Acquire)
 }
 
-/// Enable or disable lightweight always-on hitch/frame telemetry.
 pub fn Window.set_telemetry(w: Window, active: bool) {
     w.telemetry.store(active, .Release)
 }
@@ -199,12 +172,11 @@ pub fn Window.telemetry_on(w: Window) -> bool {
     w.telemetry.load(.Acquire)
 }
 
-/// Receive the next completed capture event from the present thread.
 pub fn Window.recv_capture(w: Window) -> Result<CaptureEvent, std.sync.ChannelClosed> {
     try w.capture_out.recv()
 }
 
-/// Mark one queued video frame as consumed and optionally return its pixel buffer.
+/// Must be called once per received video frame.
 pub fn Window.finish_video_frame(w: Window, move pixels: Vec<u8>) {
     let _ = w.capture_queued.fetch_sub(1, .Relaxed)
     if !pixels.is_empty() && w.recording.load(.Acquire) {
@@ -212,14 +184,12 @@ pub fn Window.finish_video_frame(w: Window, move pixels: Vec<u8>) {
     }
 }
 
-/// Return a screenshot pixel buffer when capture is still active.
 pub fn Window.return_capture_buffer(w: Window, move pixels: Vec<u8>) {
     if !pixels.is_empty() && w.recording.load(.Acquire) {
         let _ = w.capture_pool.send(move pixels)
     }
 }
 
-/// Wake the capture worker to exit when presentation will never start or has ended.
 pub fn Window.close_capture(w: Window) {
     w.capture_out.close()
 }
@@ -227,25 +197,16 @@ pub fn Window.close_capture(w: Window) {
 priv struct Screen {
     presenter: gpu.Presenter
     overlay: Option<gpu.OverlayPixels>
-    /// The window size last shown at.
     size: u64
-    /// When the last picture was due.
     due: u64
-    /// Last `screenshot_want` counter served by the present thread.
     screenshot_seen: u64
-    /// Whether recording was active on the previous turn.
     was_recording: bool
-    /// Timestamp of the last video frame submitted for readback.
     last_video_ns: u64
-    /// Video frames skipped because the encoder queue was full.
     backpressure_dropped: u64
-    /// Timestamp of the last displayed game picture while recording (for hitch attribution).
     last_present_ns: u64
-    /// Recycled CPU pixel buffers awaiting reuse.
     pool: Vec<Vec<u8>>
 }
 
-/// Pick up what the window's thread left. True if the window looks different.
 priv fn Screen.catch_up(mut s: Screen, w: Window) -> bool needs { vulkan_sys.VulkanRaw } {
     let offered = w.offered.swap(0, .AcqRel)
     if offered != 0 {
@@ -259,8 +220,7 @@ priv fn Screen.catch_up(mut s: Screen, w: Window) -> bool needs { vulkan_sys.Vul
     changed || offered != 0 || w.size.load(.Acquire) != s.size
 }
 
-/// Show what there is, optionally recording a readback copy. Returns
-/// `(displayed, captured, acquire_ns, present_ns)`.
+/// Returns (displayed, captured, acquire_ns, present_ns).
 priv fn Screen.show(
     mut s: Screen,
     w: Window,
@@ -328,8 +288,7 @@ priv fn Screen.settle_capture_state(
     s.was_recording = rec
 }
 
-/// Wait until the picture after the last one is due, `interval` refreshes
-/// later. One that comes late starts the count anew.
+/// `interval` counts 60 Hz refreshes.
 priv fn Screen.pace(mut s: Screen, interval: u32) needs { std.sys.Clock, std.tasks.Tasks } {
     let gap = interval.to_u64() * SECOND_NS / REFRESH
     let now = std.sys.Clock.now()
@@ -338,13 +297,11 @@ priv fn Screen.pace(mut s: Screen, interval: u32) needs { std.sys.Clock, std.tas
         std.tasks.sleep(std.time.nanos(due - now)) ?? ()
         s.due = due
     } else {
-        // A little late must not make every later one late as well.
+        // Keep the cadence after a slightly late frame.
         s.due = if now - due < gap / 2 { due } else { now }
     }
 }
 
-/// Show the game's pictures until the thread that owns the card hangs up.
-/// Without a presenter nothing is shown and nothing waits.
 fn present(
     move presenter: Option<gpu.Presenter>,
     f: nvn_api.Front,
@@ -406,7 +363,6 @@ priv fn Screen.serve(
                     s.pace(interval)
                 }
                 if picture is .None {
-                    // It could not be made, and the game must not wait for it.
                     f.board.finish(shown)
                     continue
                 }

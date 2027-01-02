@@ -11,7 +11,7 @@ fn Snapshot.empty() -> Snapshot {
     Snapshot { words32: std.BTreeMap.new(), words64: std.BTreeMap.new(), banks: [Option<(u32, u32)>.None; 18], tic_meta_present: 0 }
 }
 
-/// Resets first: cached ids must dominate their uses in the current function.
+/// Drops IDs cached in an earlier function.
 fn Gen.native_root_snapshot_open(mut g: Gen, used_banks: u32) {
     g.native.root_snapshot = Snapshot.empty()
     let (global_access, has_images, fragment_alpha, alpha_test, fault_reporting) = {

@@ -1,10 +1,5 @@
 namespace kernel
 
-// Scheduler phase, continuation state, and SVC step/stop results.
-//
-// `settle` resumes recorded `Phase.NeedsCore` and eligible `Phase.CoreWait`
-// threads. A thread inside `block` is `Phase.Blocked` and does not hold a core.
-
 @derive(Copy, Eq, Hash, Show)
 pub enum Phase {
     Created
@@ -32,12 +27,12 @@ pub fn Finish.with_x0(value: u64) -> Finish {
     Finish { x0: .Some(value), x1: .None, x2: .None }
 }
 
-/// What to do once a parked thread is running on a core again.
+/// Work to finish once a parked thread runs on a core again.
 @derive(Copy, Eq, Show)
 pub enum After {
     None
     Finish { finish: Finish }
-    /// `WaitSynchronization` woke with this `block` result.
+    /// Wake result for WaitSynchronization. Anything but Timeout rescans the handles.
     Sync { code: u32 }
     Deferred { imm: u32, regs: Registers }
 }
@@ -48,14 +43,12 @@ pub struct Ready {
     pub regs: Registers
 }
 
-/// Terminal stop reason returned by a supervisor call.
 @derive(Copy, Eq, Hash, Show)
 pub enum Stop {
     Thread
     Process { code: u32 }
 }
 
-/// Result of one supervisor call after the scheduler lock is released.
 @derive(Copy, Eq, Show)
 pub enum SvcStep {
     Returned { handled: SvcHandled }
@@ -63,7 +56,6 @@ pub enum SvcStep {
     Stopped { stop: Stop }
 }
 
-/// Internal execution outcome from an SVC handler body.
 @derive(Copy, Eq, Show)
 pub enum Exec {
     Done { handled: SvcHandled }

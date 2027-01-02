@@ -442,7 +442,6 @@ pub fn parse_expected(bytes: [u8]) -> Expected fails { Error } {
     if !found_map {
         fail err("missing exefs_sha256")
     }
-    // Emit entries in lexicographical key order to match Rust BTreeMap<String, String>.
     let list: Vec<HashEntry> = Vec.with_capacity(entries_map.len())
     let keys = entries_map.keys_view()
     for i in 0..keys.len() {

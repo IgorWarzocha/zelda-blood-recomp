@@ -1,8 +1,5 @@
 namespace host
 
-// The player's own menu and figures over the game, and the screen that stands
-// in while shaders are prepared.
-
 const KEY_ESCAPE: u32 = 41
 const KEY_F1: u32 = 58
 const KEY_F8: u32 = 65
@@ -13,11 +10,8 @@ const MENU_STICK_THRESHOLD: i32 = 16384
 
 struct Interface {
     session: player.Session
-    /// Counts the pictures drawn, so that the card knows a new one.
     version: u64
-    /// Physical gamepad buttons held at the last look, while the menu is open.
     raw_held: Vec<bool>
-    /// Left-stick 4-way direction bits held at the last look (`L=1, U=2, R=4, D=8`).
     stick_held: u8
     journal: Journal
     live: LiveControl
@@ -41,7 +35,6 @@ fn Interface.new(
     }
 }
 
-/// What a key means to the menu. While it is closed only two mean anything.
 fn press_of(event: sdl_sys.ZsdlEvent, open: bool) -> Option<player.Press> {
     if event.kind == sdl_sys.EVENT_MOUSE_BUTTON_DOWN {
         if !open || event.button != 1 { return .None }
@@ -76,8 +69,7 @@ fn stick_dir_bits(s: input.Stick) -> u8 {
     bits
 }
 
-/// Unremapped physical gamepad presses for host menu navigation so gameplay
-/// rebinds can never soft-lock the menu.
+/// Ignores rebinding so it can't lock the player out of the menu.
 fn raw_menu_presses(down: [bool], prev: [bool], stick_new: u8, east_is_a: bool) -> Vec<player.Press> {
     let accept_btn = if east_is_a { input.PAD_EAST } else { input.PAD_SOUTH }
     let cancel_btn = if east_is_a { input.PAD_SOUTH } else { input.PAD_EAST }
@@ -105,7 +97,6 @@ fn raw_menu_presses(down: [bool], prev: [bool], stick_new: u8, east_is_a: bool) 
     out
 }
 
-/// Carry out what the player asked the menu for.
 fn Host.press(h: Host, mut s: Screen, mut i: Interface, press: player.Press) needs {
     lifted.LiftedRaw, sdl_sys.Sdl3, std.sys.Clock, std.sys.Env, std.sys.Fs
 } {
@@ -138,7 +129,6 @@ fn Host.press(h: Host, mut s: Screen, mut i: Interface, press: player.Press) nee
     if asked.quit { h.shut_down() }
 }
 
-/// Put changed settings into effect.
 fn Host.settle(h: Host, mut s: Screen, store: player.Store) needs { sdl_sys.Sdl3, std.sys.Env } {
     let controls = controls_of(store)
     h.pad.with { mut p => p.player.options = controls.clone() }
@@ -159,7 +149,6 @@ fn Host.settle(h: Host, mut s: Screen, store: player.Store) needs { sdl_sys.Sdl3
     h.window.set_fsr(store.value("FSR411_PRESET") != "off", sharpness_of(store))
 }
 
-/// Look at the gamepad for the menu and draw what changed.
 fn Host.tend(h: Host, mut s: Screen, mut i: Interface) needs {
     AllocatorStats,
     lifted.LiftedRaw, player.FontRaw, sdl_sys.Sdl3, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio
@@ -235,10 +224,9 @@ fn overlay_of(drawn: Option<player.Canvas>, version: u64) -> Option<gpu.OverlayP
     .Some(gpu.OverlayPixels { version, x: c.x, y: c.y, width: c.width, height: c.height, rgba: c.rgba.clone() })
 }
 
-/// Compile the game's shaders before its first start, with something to look
-/// at. False if the player closed the window.
+/// False if the player closed the window.
 fn prepare(mut s: Screen, g: gpu.Gpu, mut presenter: gpu.Presenter, instance: u64, settings: Settings) -> bool needs {
-    AllocatorStats,
+    std.os.Libc, AllocatorStats,
     player.FontRaw, sdl_sys.Sdl3, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, vma_sys.Vma,
     vulkan_sys.VulkanMemory, vulkan_sys.VulkanRaw
 } fails { Halt } {
@@ -299,7 +287,6 @@ fn shaders_of(profile: str) -> str {
     std.path.join(profile, "shaders")
 }
 
-/// Compile every shader and say when it's over, in `problem` what went wrong.
 fn warm(
     g: gpu.Gpu,
     romfs: str,
@@ -308,7 +295,7 @@ fn warm(
     problem: std.sync.Mutex<str>,
     over: std.sync.Atomic<bool>
 ) needs {
-    std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, vulkan_sys.VulkanMemory, vulkan_sys.VulkanRaw
+    std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, vulkan_sys.VulkanMemory, vulkan_sys.VulkanRaw
 } {
     let why = ""
     render.warm(g, romfs, directory, progress) catch {

@@ -1,5 +1,4 @@
-// Where a byte is in tiled memory. Coordinates are bytes, block rows and
-// slices; a stride says it is not tiled.
+// x in bytes, y in block rows, z in slices. Nonzero stride means linear.
 uint packed_address(uint x, uint y, uint z, uint base, uint row_bytes, uint rows,
                     uint tile_h, uint tile_d, uint stride) {
     if (stride != 0) return base + y * stride + x;

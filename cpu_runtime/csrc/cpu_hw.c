@@ -1,9 +1,3 @@
-// Low-level x86-64 hardware primitives for Blood CPU runtime:
-// - Unaligned guest memory loads/stores (8..128-bit)
-// - Atomic exclusives, CAS, 128-bit cmpxchg16b / Zen+Intel AVX atomic load, LSE min/max
-// - Directed-rounding MXCSR FP evaluation (FPCR.RMode != 0 and FZ flush_tiny boundary)
-// - SSE2 fast paths for 4-lane single-precision canonical-NaN rescue and SDOT/UDOT
-//
 // Semantics follow `cpu/src/{exclusive,fp_arith,fp_int,convert,mem,simd_int}.rs`
 // and `lifter/src/runtime/fp_value.rs` (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
 
@@ -22,7 +16,6 @@ __attribute__((noreturn)) void zcpu_trap(void) {
     __builtin_trap();
 }
 
-// Address inspection helpers for Blood unit tests (dead-stripped by --gc-sections).
 uint64_t zcpu_ptr_addr(const void *p) {
     return (uint64_t)(uintptr_t)p;
 }
@@ -31,10 +24,6 @@ uint64_t zcpu_slice_addr(const void *p, size_t len) {
     (void)len;
     return (uint64_t)(uintptr_t)p;
 }
-
-// -----------------------------------------------------------------------------
-// Unaligned guest memory loads & stores
-// -----------------------------------------------------------------------------
 
 uint8_t zcpu_ld8(uint64_t addr) {
     uint8_t v;
@@ -88,10 +77,6 @@ void zcpu_st128(uint64_t addr, uint64_t lo, uint64_t hi) {
     memcpy((void *)(uintptr_t)addr, &lo, 8);
     memcpy((void *)(uintptr_t)(addr + 8), &hi, 8);
 }
-
-// -----------------------------------------------------------------------------
-// Atomic loads, stores, CAS, 128-bit exclusives, and LSE min/max
-// -----------------------------------------------------------------------------
 
 uint8_t zcpu_load_acq8(uint64_t addr) {
     return __atomic_load_n((uint8_t *)(uintptr_t)addr, __ATOMIC_ACQUIRE);
@@ -282,17 +267,13 @@ DEFINE_MINMAX(16, uint16_t, int16_t)
 DEFINE_MINMAX(32, uint32_t, int32_t)
 DEFINE_MINMAX(64, uint64_t, int64_t)
 
-// -----------------------------------------------------------------------------
-// Directed-rounding MXCSR FP helpers (strict inline SSE/FMA, zero libm calls)
-// -----------------------------------------------------------------------------
-
 #if defined(__x86_64__)
 static inline uint32_t zcpu_rc_bits(uint32_t rmode) {
     switch (rmode & 3u) {
         case 0: return 0x0000u;
-        case 1: return 0x4000u; // +inf
-        case 2: return 0x2000u; // -inf
-        default: return 0x6000u; // toward zero
+        case 1: return 0x4000u;
+        case 2: return 0x2000u;
+        default: return 0x6000u;
     }
 }
 
@@ -571,10 +552,6 @@ double zcpu_fromint_d_rm(uint32_t rmode, uint64_t val, int32_t ib, uint32_t uns)
 #endif
 }
 
-// -----------------------------------------------------------------------------
-// SSE2 fast paths: 4-lane single canonical-NaN rescue and SDOT/UDOT
-// -----------------------------------------------------------------------------
-
 uint32_t zcpu_canonical_nan_4s(
     int32_t op, uint64_t a_lo, uint64_t a_hi, uint64_t b_lo, uint64_t b_hi,
     uint64_t *out_lo, uint64_t *out_hi) {
@@ -623,7 +600,7 @@ uint32_t zcpu_canonical_nan_4s(
         return 0;
     }
 
-    // Reject subnormal results (when MXCSR FTZ is off) or Mul min_normal boundary.
+    // A product equal to the smallest normal may have been tiny before rounding, which ARM flushes.
     __m128i mag = _mm_and_si128(value, magnitude);
     __m128i non_zero = _mm_cmpgt_epi32(mag, zero_v);
     __m128i tiny_limit = (op == 2) ? _mm_set1_epi32(0x00800001) : _mm_set1_epi32(0x00800000);

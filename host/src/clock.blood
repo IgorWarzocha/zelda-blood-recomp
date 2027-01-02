@@ -1,7 +1,5 @@
 namespace host
 
-// Date and time as the SDK gives them to the game.
-
 @derive(Copy)
 enum ClockCall {
     Start, Stop, Ready, Now, NowParts, Steady, SteadyParts
@@ -33,10 +31,9 @@ const OTHER_CLOCK: u64 = 0x18074
 const SECOND: u64 = 1_000_000_000
 const DAY: i64 = 86_400
 
-/// Local time is given up to the year 3000.
+/// End of the year 3000.
 const LAST_LOCAL: i64 = 32_535_215_999
 
-/// Offsets in the SDK's snapshot of its clocks.
 const SNAPSHOT_BYTES: u64 = 0xd0
 const SNAPSHOT_CLOCK: u64 = 16
 const SNAPSHOT_STEADY: u64 = 144
@@ -122,7 +119,6 @@ fn Host.store_parts(h: Host, address: u64, ns: u64) -> u64 needs { memory.GuestI
     0
 }
 
-/// A date as the SDK's two calendar structures need it.
 @derive(Copy)
 struct CalendarDate {
     year: i64
@@ -132,7 +128,6 @@ struct CalendarDate {
     minute: u8
     second: u8
     weekday: u32
-    /// Days since 1 January.
     yearday: u32
     /// Seconds east of UTC.
     offset: i64
@@ -162,14 +157,14 @@ fn date_at(unix: i64, offset: i64, summer: bool) -> CalendarDate {
 fn local_date(unix: i64) -> Option<CalendarDate> needs { std.sys.Clock } {
     if unix < 0 || unix > LAST_LOCAL { return .None }
     let .Some(offset) = zone(unix) else { return .None }
-    // Summer time is whatever is ahead of the lesser of winter's and summer's offsets.
+    // Daylight saving is any offset ahead of the lesser of January's and July's.
     let new_year = unix - date_at(unix, 0, false).yearday.to_i64() * DAY
     let january = zone(new_year) ?? offset
     let july = zone(new_year + 182 * DAY) ?? offset
     .Some(date_at(unix + offset, offset, offset > std.num.min(january, july)))
 }
 
-/// Seconds east of UTC at this time. Timestamps end in 2262; later years use the last rule.
+/// Nanosecond timestamps end in 2262.
 fn zone(unix: i64) -> Option<i64> needs { std.sys.Clock } {
     let at = std.time.Timestamp { ns: std.num.min(unix, 9_223_372_036) * SECOND.to_i64() }
     match try std.sys.Clock.zone_offset(at) {
@@ -178,13 +173,11 @@ fn zone(unix: i64) -> Option<i64> needs { std.sys.Clock } {
     }
 }
 
-/// The SDK's calendar time in one word.
 fn CalendarDate.packed(d: CalendarDate) -> u64 {
     (d.year & 0xffff).to_u64() | (d.month << 16) | (d.day << 24) | (d.hour.to_u64() << 32)
         | (d.minute.to_u64() << 40) | (d.second.to_u64() << 48)
 }
 
-/// The SDK's additional calendar information.
 fn CalendarDate.details(d: CalendarDate) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.with_capacity(24)
     out.push_u32_le(d.weekday)
@@ -209,7 +202,6 @@ fn push_two(mut out: str, value: i64) {
     out.push("$value")
 }
 
-/// `text` padded with zeros to `size` bytes, the last of which stays zero.
 fn push_text(mut out: std.bytes.Bytes, text: str, size: u64) {
     let end = out.len() + size
     let bytes = std.bytes.of_str(text)
@@ -217,7 +209,6 @@ fn push_text(mut out: std.bytes.Bytes, text: str, size: u64) {
     while out.len() < end { out.push_byte(0) }
 }
 
-/// Seconds since 1970 for a packed calendar time, whose fields may be out of range.
 fn from_utc(packed: u64) -> i64 {
     let months = signed(packed, 16, 8) - 1
     let year = signed(packed, 0, 16) + floor_div(months, 12)
@@ -243,7 +234,7 @@ fn Host.snapshot(h: Host) -> std.bytes.Bytes needs { std.sys.Clock } fails { Hal
     let .Some(date) = local_date(now) else { fail .Fault { detail: "this computer's clock has no local time" } }
     let (low, high) = h.system.with { mut s => s.clock_source }
     let out = std.bytes.Bytes.with_capacity(SNAPSHOT_BYTES)
-    // The user's clock and the network's are the same one here.
+    // User clock and network clock are identical.
     for _ in 0..2 {
         out.push_u64_le((now - steady).to_u64())
         out.push_u64_le(steady.to_u64())
@@ -256,7 +247,7 @@ fn Host.snapshot(h: Host) -> std.bytes.Bytes needs { std.sys.Clock } fails { Hal
     out.push_u64_le(steady.to_u64())
     out.push_u64_le(low)
     out.push_u64_le(high)
-    // Zone names of this form count westwards.
+    // Etc/GMT zones count westwards.
     let west = (if date.summer { 3600 } else { 0 }) - date.offset
     let place = "UTC"
     if west != 0 && west % 3600 == 0 {
@@ -274,7 +265,7 @@ fn same(a: [u8], b: [u8]) -> bool {
     true
 }
 
-/// Nanoseconds between the seconds two records start with.
+/// Returns nanoseconds.
 fn seconds_between(before: [u8], after: [u8]) -> Option<i64> {
     let a = (rt_module.read_u64_le(before, 0) ?? 0).to_i64()
     let b = (rt_module.read_u64_le(after, 0) ?? 0).to_i64()

@@ -1,14 +1,10 @@
 namespace shader
 
-// A shader as the game ships it: what its header says and its code.
-
-/// Why a shader or an archive could not be used.
 @derive(Eq, Show)
 pub enum Error {
-    /// The file is not what its name promises.
     Archive { detail: str }
     Shader { cause: ampere_spirv.Error }
-    /// Its images cannot be found through the game's tables.
+    /// No usable image table layout.
     Images
 }
 
@@ -16,7 +12,7 @@ pub enum Error {
 pub struct Source {
     pub control: Vec<u8>
     pub code: Vec<u8>
-    /// The header of the task shader before a mesh shader.
+    /// Control header of the paired task shader.
     pub task: Option<Vec<u8>>
     priv name: [u8; 32]
 }
@@ -34,7 +30,7 @@ priv fn name_of(control: [u8], code: [u8], task: Option<[u8]>) -> [u8; 32] {
     std.crypto.sha256(all.view_of())
 }
 
-/// Buffers may be longer than the shader; only what its header claims counts.
+/// Trims buffers to the sizes the header declares.
 pub fn Source.new(control: [u8], code: [u8]) -> Source {
     let header = control
     let body = code
@@ -48,7 +44,6 @@ pub fn Source.new(control: [u8], code: [u8]) -> Source {
     Source { control: std.slice.to_vec(header), code: std.slice.to_vec(body), task: .None, name: name_of(header, body, .None) }
 }
 
-/// The mesh shader `s` as it is when `task` runs before it.
 pub fn Source.after(s: Source, task: Source) -> Source {
     Source {
         control: s.control.clone()
@@ -58,7 +53,6 @@ pub fn Source.after(s: Source, task: Source) -> Source {
     }
 }
 
-/// The same for the same shader, wherever it came from.
 pub fn Source.identity(s: Source) -> [u8; 32] {
     s.name
 }
@@ -85,7 +79,6 @@ pub fn Source.compile(s: Source, spec: ampere_spirv.Specialization) -> ampere_sp
     }
 }
 
-/// Whether a compute shader multiplies matrices.
 fn has_matrices(s: Source) -> bool {
     let end = std.num.min(word(s.control, 0x38).to_u64(), s.code.len())
     let at: u64 = 0
@@ -98,7 +91,6 @@ fn has_matrices(s: Source) -> bool {
     false
 }
 
-/// Traps outside `data`.
 fn word(data: [u8], at: u64) -> u32 {
     data[at].to_u32() | (data[at + 1].to_u32() << 8) | (data[at + 2].to_u32() << 16) | (data[at + 3].to_u32() << 24)
 }

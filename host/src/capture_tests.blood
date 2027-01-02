@@ -2,15 +2,10 @@ namespace host
 
 test "video_frame_plan paces 60fps, skips uncapped oversampling, and duplicates across dips" {
     let start: u64 = 1_000_000_000
-    // First frame always emits without duplication.
     assert video_frame_plan(start, start, 0) == .Emit { dup_prev: 0, clamped: false }
-    // Frame arriving 8ms later (120fps uncapped) is skipped to keep 1:1 realtime playhead.
     assert video_frame_plan(start, start + 8_000_000, 1) == .Skip
-    // Frame arriving on the 16.67ms 60fps grid emits cleanly.
     assert video_frame_plan(start, start + 16_666_667, 1) == .Emit { dup_prev: 0, clamped: false }
-    // Frame arriving after a 50ms hitch (3 slots elapsed since frame 0, 1 written) duplicates 2 previous frames.
     assert video_frame_plan(start, start + 50_000_000, 1) == .Emit { dup_prev: 2, clamped: false }
-    // Long pause (>3s) is clamped to MAX_GAP_DUP_FRAMES and flagged.
     assert video_frame_plan(start, start + 10_000_000_000, 1) == .Emit { dup_prev: MAX_GAP_DUP_FRAMES, clamped: true }
 }
 
@@ -72,26 +67,21 @@ test "pack_pcm_s16le clamps float samples and writes little-endian signed 16-bit
 }
 
 test "audio_align_first pads late audio and trims early audio cleanly" {
-    // 240 frames at 48 kHz = 5 ms block. Chunk ended 15 ms after origin -> started at +10 ms -> pad 480 frames.
     assert audio_align_first(1_000_000_000, 1_015_000_000, 240, 48000) == (480, 0)
-    // Chunk ended 2 ms after origin -> started 3 ms before origin -> trim 144 frames.
     assert audio_align_first(1_000_000_000, 1_002_000_000, 240, 48000) == (0, 144)
-    // Chunk ended before origin -> trim entire block.
     assert audio_align_first(1_000_000_000, 999_000_000, 240, 48000) == (0, 240)
 }
 
 test "encode_screenshot_png swizzles Bgr0, forces opaque RGB8, and round-trips through image.decode" {
-    // 2x2 Bgr0 pixels with varying non-255 fourth bytes (must become opaque RGB8).
     let raw: Vec<u8> = [
-        0x10u8, 0x20u8, 0x30u8, 0x00u8,  // BGR(0x10,0x20,0x30) -> RGB(0x30,0x20,0x10)
-        0x40u8, 0x50u8, 0x60u8, 0x11u8,  // BGR(0x40,0x50,0x60) -> RGB(0x60,0x50,0x40)
-        0x70u8, 0x80u8, 0x90u8, 0x7fu8,  // BGR(0x70,0x80,0x90) -> RGB(0x90,0x80,0x70)
-        0xa0u8, 0xb0u8, 0xc0u8, 0xffu8,  // BGR(0xa0,0xb0,0xc0) -> RGB(0xc0,0xb0,0xa0)
+        0x10u8, 0x20u8, 0x30u8, 0x00u8,
+        0x40u8, 0x50u8, 0x60u8, 0x11u8,
+        0x70u8, 0x80u8, 0x90u8, 0x7fu8,
+        0xa0u8, 0xb0u8, 0xc0u8, 0xffu8,
     ]
     let (res, recycle) = encode_screenshot_png(2, 2, .Bgr0, move raw)
     assert recycle.len() == 16
     let png = res?
-    // Verify PNG signature, IHDR tag, big-endian 2x2 dimensions, 8-bit depth, RGB8 color type (2).
     assert png.len() > 33
     assert png.view_of()[0..8] == b"\x89PNG\r\n\x1a\n"
     assert png.view_of()[12..16] == b"IHDR"
@@ -113,7 +103,6 @@ test "encode_screenshot_png swizzles Bgr0, forces opaque RGB8, and round-trips t
 }
 
 test "encode_screenshot_png preserves Rgb0 channel order, forces opacity, and rejects truncated buffers" {
-    // 3x2 Rgb0 pixels with zero alpha bytes.
     let raw: Vec<u8> = [
         0x01u8, 0x02u8, 0x03u8, 0x00u8,
         0x11u8, 0x12u8, 0x13u8, 0x00u8,
@@ -143,7 +132,6 @@ test "encode_screenshot_png preserves Rgb0 channel order, forces opacity, and re
     ]
     assert decoded.pixels == expected
 
-    // Truncated pixel buffer fails with image.Error.Malformed and still returns the buffer.
     let (bad, bad_recycle) = encode_screenshot_png(2, 2, .Bgr0, [0u8, 1u8, 2u8, 3u8])
     assert bad_recycle.len() == 4
     assert bad == .Err(.Malformed)
@@ -158,13 +146,12 @@ test "EventLog emits JSONL events with cooldown and resumes seq across restarts"
         ev.emit_session_start(1_000_000_000, wall, 42u32, "/bin/zelda", "/prof")
         ev.observe_line(2_000_000_000, wall, "zelda: the game's first picture")
         ev.observe_line(3_000_000_000, wall, "cap.sec frames=60 wall_ms=1000")
-        // Within 5s boot grace -> ignored.
+        // Within boot grace.
         ev.observe_line(4_000_000_000, wall, "cap.frame rf=10 dt_ms=48.2 idle_ms=0.0 draws=1200")
-        // Loading screen (draws < 50) -> ignored.
+        // Loading screen.
         ev.observe_line(7_500_000_000, wall, "cap.frame rf=15 dt_ms=94.1 idle_ms=90.0 draws=4")
-        // Past boot grace -> emitted.
         ev.observe_line(8_000_000_000, wall, "cap.frame rf=20 dt_ms=52.7 idle_ms=0.0 draws=1200")
-        // Within 5s cooldown -> suppressed.
+        // Within cooldown.
         ev.observe_line(9_000_000_000, wall, "cap.frame rf=25 dt_ms=61.0 idle_ms=0.0 draws=1200")
         ev.emit_screenshot(10_000_000_000, wall, 123, 1920, 1080, "/prof/shot.png", "/prof/shot.log")
         ev.close()
@@ -178,7 +165,6 @@ test "EventLog emits JSONL events with cooldown and resumes seq across restarts"
         assert !text.contains("dt_ms=94.1")
         assert !text.contains("dt_ms=61.0")
 
-        // Re-attaching continues seq monotonically at 4.
         let ev2 = EventLog.inactive()
         ev2.attach("/prof")
         assert ev2.next_seq == 4
@@ -201,11 +187,9 @@ test "LiveControl parses inbox notices and detects binary swaps" {
         assert p1.notice == .Some(("Texture hitch fixed", 6_000_000_000))
         assert !p1.became_ready
 
-        // Rate-limited within 250ms.
         let p2 = ctrl.poll(1_100_000_000)
         assert p2.notice.is_none()
 
-        // Atomic swap of /bin/zelda via rename triggers update_ready.
         std.sys.Fs.write("/bin/zelda.new", [4u8, 5u8, 6u8, 7u8])?
         std.sys.Fs.rename("/bin/zelda.new", "/bin/zelda")?
         let p3 = ctrl.poll(2_000_000_000)

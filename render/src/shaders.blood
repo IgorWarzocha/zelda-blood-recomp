@@ -1,14 +1,8 @@
 namespace render
 
-// The game's shaders. Each is built once in the background, and compiled again
-// only for what a draw may change about it: which constants it may trust, what
-// the targets hold and whether pixels are tested by alpha.
-
-/// How far a shader has come.
 priv enum Stand {
-    /// Somebody will build it, or is.
     Waiting
-    /// Its place among those that have been read.
+    /// Index into `Shaders.facts`.
     Read { facts: u64 }
     Broken { why: str, value: u64 }
 }
@@ -16,14 +10,11 @@ priv enum Stand {
 struct Shader {
     source: shader.Source
     stage: ampere_spirv.Stage
-    /// Its part in making the picture, for the few that have one.
     part: Option<shader.Part>
-    /// Task shader paired before a mesh shader, if any.
     task: Option<u64>
     stand: Stand
 }
 
-/// A shader's digest, as numbers.
 @derive(Copy, Eq, Hash)
 struct Digest {
     a: u64
@@ -42,7 +33,7 @@ fn Digest.of(bytes: [u8; 32]) -> Digest {
 
 @derive(Copy)
 struct Program {
-    /// By the game's number for the stage; one more than the shader's place.
+    /// Per guest stage, shader index + 1, or 0.
     stages: [u64; 8]
 }
 
@@ -50,9 +41,7 @@ priv const PROG_TABLE_INIT: u64 = 256
 
 @derive(Copy)
 priv struct ProgSlot {
-    /// `program_id + 1`, or 0 when empty.
     key: u64
-    /// `shader_index + 1`, or 0 when none.
     stages: [u32; 8]
 }
 
@@ -89,18 +78,16 @@ priv fn prog_table_put(mut table: Vec<ProgSlot>, mask: u64, slot: ProgSlot) {
 linear struct Shaders {
     all: Vec<Shader>
     facts: Vec<Prepared>
-    /// Where each keeps its own constants on the card.
+    /// Embedded constants, parallel to `facts`.
     priv own: Vec<Option<gpu.Buffer>>
     priv known: Map<Digest, u64>
     programs: Map<u32, Program>
-    /// Bumped whenever `programs` changes.
     programs_rev: u64
-    /// Collision-free open-addressed lookup table of all installed programs (<= 25% load).
     priv prog_table: Vec<ProgSlot>
     priv prog_mask: u64
     priv prog_overflow: bool
     priv has_zero_program: bool
-    /// Mesh shaders read together with the task shader before them.
+    /// Keyed by (mesh, task).
     priv pairs: Map<(u64, u64), u64>
     priv kit: Kit
     priv habits: Habits
@@ -108,13 +95,10 @@ linear struct Shaders {
     priv claims: std.sync.Shared<std.sync.Mutex<Claims>>
     priv outcomes: std.sync.Channel<Outcome>
     priv arena: vulkan_sys.CallArena
-    /// Count of live shader prepares that blocked on `.Waiting` during play.
     live_prepared: u64
-    /// Count of shader variants compiled on-the-fly during draws.
     variants_compiled: u64
 }
 
-/// `habits` is the file that remembers how shaders were drawn with.
 fn Shaders.new(
     move kit: Kit,
     habits: str,
@@ -133,7 +117,7 @@ fn Shaders.new(
     }
 }
 
-/// The builders must have finished.
+/// The builders must have stopped.
 fn Shaders.close(move s: Shaders, g: gpu.Gpu) needs { vulkan_sys.VulkanRaw, vma_sys.Vma } {
     let Shaders { facts, own, jobs, claims, outcomes, arena, .. } = s
     arena.clear()
@@ -154,7 +138,6 @@ fn Shaders.close(move s: Shaders, g: gpu.Gpu) needs { vulkan_sys.VulkanRaw, vma_
     }
 }
 
-/// Let go of one that never got a shader.
 fn Shaders.abandon(move s: Shaders) {
     let Shaders { jobs, claims, outcomes, arena, .. } = s
     arena.clear()
@@ -163,7 +146,6 @@ fn Shaders.abandon(move s: Shaders) {
     outcomes.release()
 }
 
-/// Take a shader, and have it built if it is new.
 priv fn Shaders.keep(mut s: Shaders, move source: shader.Source, task: Option<u64>) -> u64 fails { shader.Error } {
     let name = Digest.of(source.identity())
     if s.known.lookup(name) is .Some(at) {
@@ -215,7 +197,6 @@ fn Shaders.install(mut s: Shaders, id: u32, sources: [nvn_api.ShaderSource]) fai
     }
 }
 
-/// The shader a program ID gives a stage.
 @inline
 fn Shaders.bound_id(s: Shaders, id: u32, stage: u64) -> Option<u64> {
     if id == 0 && !s.has_zero_program {
@@ -244,12 +225,10 @@ priv fn Shaders.bound_id_slow(s: Shaders, id: u32, stage: u64) -> Option<u64> {
     if p.stages[stage] == 0 { .None } else { .Some(p.stages[stage] - 1) }
 }
 
-/// The shader the bound programs give a stage.
 fn Shaders.bound(s: Shaders, q: Registers, stage: u64) -> Option<u64> {
     s.bound_id(q.programs[stage], stage)
 }
 
-/// The mesh shader as it is when this task shader runs before it.
 fn Shaders.pair(mut s: Shaders, mesh: u64, task: u64) -> u64 fails { shader.Error } {
     if s.pairs.lookup((mesh, task)) is .Some(at) {
         return at
@@ -269,7 +248,6 @@ priv fn Shaders.drain(
     }
 }
 
-/// Take in what the builders finished.
 fn Shaders.collect(
     mut s: Shaders,
     mut g: gpu.Gpu
@@ -299,9 +277,7 @@ priv fn Shaders.accept(
     }
 }
 
-/// Where what a shader's code says is. Steals unclaimed shaders directly on the
-/// calling thread to avoid FIFO head-of-line blocking, only waiting on the
-/// background pool when a builder has already claimed `at`.
+/// Returns an index into `facts`. Unclaimed shaders are built here to skip the queue.
 fn Shaders.prepare(
     mut s: Shaders,
     mut g: gpu.Gpu,
@@ -343,12 +319,11 @@ fn Shaders.prepare(
     }
 }
 
-/// The address of the constants a shader brings along.
+/// 0 if the shader has none.
 fn Shaders.own_constants(s: Shaders, facts: u64) -> u64 {
     if s.own[facts] is .Some(b) { b.address } else { 0 }
 }
 
-/// The variant of a shader for a draw, compiled if it has to be.
 fn Shaders.variant(
     mut s: Shaders,
     at: u64,

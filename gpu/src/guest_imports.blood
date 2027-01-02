@@ -1,0 +1,297 @@
+namespace gpu
+
+// RADV lists every import in every submission, so small imports are later merged into large ones over the same memfd pages.
+
+const IMPORT_CHUNKS: u64 = 32
+/// Fits udmabuf's default 64 MiB limit.
+const IMPORT_FALLBACK: u64 = 8
+const MERGE_MANY: u64 = 12
+/// Enough imports to merge once `MERGE_QUIET` calls pass without change.
+const MERGE_FEW: u64 = 4
+const MERGE_QUIET: u64 = 600
+/// Calls a finished merge waits for an idle GPU before blocking.
+const MERGE_PATIENCE: u64 = 3000
+
+struct Import {
+    raw: u64
+    chunks: Vec<u64>
+    live: u64
+}
+
+/// `release` holds the chunks whose export lease ends with this import.
+struct Retired {
+    raw: u64
+    release: Vec<u64>
+    after: u64
+}
+
+struct Imports {
+    all: Vec<Import>
+    /// Index into `all` plus one, or 0.
+    owner: Vec<u64>
+    within: Vec<u64>
+}
+
+fn Imports.new(count: u64) -> Imports {
+    Imports { all: [], owner: Vec.filled(count, 0), within: Vec.filled(count, 0) }
+}
+
+fn Imports.add(mut s: Imports, raw: u64, move chunks: Vec<u64>) {
+    let at = s.all.len()
+    for i in 0..s.all.len() {
+        if s.all[i].raw == 0 {
+            at = i
+            break
+        }
+    }
+    for k in 0..chunks.len() {
+        s.owner[chunks[k]] = at + 1
+        s.within[chunks[k]] = k * SHARED_BYTES
+    }
+    let entry = Import { raw, live: chunks.len(), chunks }
+    if at == s.all.len() { s.all.push(move entry) } else { s.all[at] = move entry }
+}
+
+fn Imports.revive(mut s: Imports, chunk: u64) -> u64 {
+    if s.owner[chunk] == 0 { return 0 }
+    let at = s.owner[chunk] - 1
+    s.all[at].live += 1
+    s.all[at].raw
+}
+
+fn Imports.drop(mut s: Imports, chunk: u64, after: u64) -> Option<Retired> {
+    let at = s.owner[chunk] - 1
+    s.all[at].live -= 1
+    if s.all[at].live > 0 { return .None }
+    .Some(s.take(at, after))
+}
+
+priv fn Imports.take(mut s: Imports, at: u64, after: u64) -> Retired {
+    let Import { raw, chunks, .. } = std.mem.replace(mut s.all[at], Import { raw: 0, chunks: [], live: 0 })
+    for c in chunks { s.owner[c] = 0 }
+    Retired { raw, release: chunks, after }
+}
+
+fn Imports.count(s: Imports) -> u64 {
+    let n: u64 = 0
+    for e in s.all {
+        if e.raw != 0 { n += 1 }
+    }
+    n
+}
+
+priv fn Import.is_loose(e: Import, limit: u64) -> bool {
+    e.raw != 0 && (e.live * 2 <= limit || e.live * 2 <= e.chunks.len())
+}
+
+fn Imports.loose(s: Imports, bound: [u64], limit: u64, least: u64) -> Vec<u64> {
+    let picked: Vec<u64> = []
+    let taken: u64 = 0
+    let reclaims = false
+    for e in s.all {
+        if !e.is_loose(limit) || picked.len() + e.live > limit { continue }
+        taken += 1
+        reclaims = reclaims || e.live * 2 <= e.chunks.len()
+        for c in e.chunks {
+            if bound[c] != 0 { picked.push(c) }
+        }
+    }
+    if taken == 0 || (taken < least && !reclaims) { return [] }
+    picked.sort()
+    picked
+}
+
+/// `chunks` must include every live chunk of their imports.
+fn Imports.merge(mut s: Imports, raw: u64, move chunks: Vec<u64>, after: u64) -> Vec<Retired> {
+    let old: Vec<Retired> = []
+    for c in chunks {
+        if s.owner[c] != 0 { old.push(s.take(s.owner[c] - 1, after)) }
+    }
+    s.add(raw, move chunks)
+    for o in mut old {
+        let gone: Vec<u64> = []
+        for c in o.release {
+            if s.owner[c] == 0 { gone.push(c) }
+        }
+        o.release = gone
+    }
+    old
+}
+
+test "an import lives until its last chunk goes" {
+    let s = Imports.new(8)
+    s.add(100, [2, 5])
+    assert(s.within[5] == SHARED_BYTES)
+    assert(s.drop(2, 7).is_none())
+    assert(s.revive(2) == 100 && s.revive(3) == 0)
+    assert(s.drop(2, 8).is_none())
+    let .Some(r) = s.drop(5, 9) else { assert(false); return }
+    assert(r.raw == 100 && r.after == 9 && r.release == [2u64, 5])
+    assert(s.revive(2) == 0 && s.count() == 0)
+}
+
+test "merging keeps live leases and ends dead ones" {
+    let s = Imports.new(8)
+    let bound: Vec<u64> = [0, 10, 20, 0, 30, 0, 0, 0]
+    s.add(10, [1])
+    s.add(20, [2, 3])
+    s.add(30, [4])
+    assert(s.drop(3, 1).is_none())
+    let picked = s.loose(bound, 32, 3)
+    assert(picked == [1u64, 2, 4])
+    let old = s.merge(40, move picked, 5)
+    assert(old.len() == 3 && s.count() == 1)
+    assert(old[0].release.is_empty() && old[1].release == [3u64] && old[2].release.is_empty())
+    assert(s.revive(3) == 0 && s.within[4] == 2 * SHARED_BYTES)
+    assert(s.loose(bound, 32, 2).is_empty())
+    assert(s.loose(bound, 4, 1).is_empty())
+}
+
+pub struct ImportJob {
+    /// Import to free, or 0 to build one from `chunks`.
+    raw: u64
+    chunks: Vec<u64>
+}
+
+pub struct ImportDesk {
+    /// Chunks awaiting release of their last import.
+    indices: Vec<u64>
+    waiters: Vec<(u64, std.sync.Sink<()>)>
+    /// `Some(0)` when the merge failed.
+    made: Option<u64>
+}
+
+pub fn release_desk(move f: std.sync.Shared<std.sync.Mutex<ImportDesk>>) {
+    std.sync.Shared.release_mutex_with(move f) { move st =>
+        let ImportDesk { waiters, .. } = move st
+        waiters.drain_with { move item =>
+            let (_, w) = move item
+            w.release()
+        }
+    }
+}
+
+fn chunk_bytes(total: u64, index: u64) -> u64 {
+    std.num.min(SHARED_BYTES, total - index * SHARED_BYTES)
+}
+
+priv fn import_kind(allocator: Allocator, allowed: u32) -> u32 fails { Error } {
+    let types = allowed & allocator.system_types
+    let cached = types & allocator.cached_types
+    if cached != 0 {
+        return cached.trailing_zeros()
+    }
+    if types == 0 {
+        fail .Unsupported
+    }
+    types.trailing_zeros()
+}
+
+/// Export leases for `chunks` must already be held.
+fn import_chunks(
+    device: u64,
+    allocator: Allocator,
+    file: memory.BackingFile,
+    chunks: [u64]
+) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vulkan_sys.Udmabuf, std.sys.Stdio } fails { Error } {
+    let a = vulkan_sys.CallArena.new()
+    defer a.clear()
+    let runs: Vec<u64> = []
+    let size: u64 = 0
+    for c in chunks {
+        let start = c * SHARED_BYTES
+        let bytes = chunk_bytes(file.bytes, c)
+        size += bytes
+        let n = runs.len()
+        if n > 0 && runs[n - 2] + runs[n - 1] == start {
+            runs[n - 1] += bytes
+        } else {
+            runs.push(start)
+            runs.push(bytes)
+        }
+    }
+    let fd = if runs.len() == 2 {
+        vulkan_sys.Udmabuf.export_memfd(file.descriptor, runs[0], runs[1])
+    } else {
+        vulkan_sys.Udmabuf.export_memfd_runs(file.descriptor, a.put_u64s(runs), runs.len() / 2)
+    }
+    if fd < 0 {
+        std.sys.Stdio.eprintln("vk: /dev/udmabuf refused ${size >> 20} MiB of the game's memory at ${runs[0]} (errno ${0 - fd})")
+        fail .Memory
+    }
+    try {
+        let props = vulkan_sys.VkMemoryFdPropertiesKHR.empty().put(mut a)
+        let handle = vulkan_sys.VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT
+        succeed(vulkan_sys.VulkanRaw.get_memory_fd_properties_khr(device, handle, fd, props), "vkGetMemoryFdPropertiesKHR")?
+        let kind = import_kind(allocator, vulkan_sys.VkMemoryFdPropertiesKHR.read(a, props).memory_type_bits)?
+        let chain: u64 = 0
+        let flags = vulkan_sys.VkMemoryAllocateFlagsInfo.empty()
+        flags.flags = vulkan_sys.VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT
+        flags.chain(mut a, mut chain)
+        let import = vulkan_sys.VkImportMemoryFdInfoKHR.empty()
+        import.handle_type = handle
+        import.fd = fd
+        import.chain(mut a, mut chain)
+        let info = vulkan_sys.VkMemoryAllocateInfo.empty()
+        info.p_next = chain
+        info.allocation_size = size
+        info.memory_type_index = kind
+        let out = a.put_u64(0)
+        succeed(vulkan_sys.VulkanRaw.allocate_memory(device, info.put(mut a), 0, out), "vkAllocateMemory for the game's memory")?
+        a.read_u64(out)
+    } catch {
+        // Vulkan takes ownership of the fd only on success.
+        e => {
+            vulkan_sys.Udmabuf.close_fd(fd)
+            fail e
+        }
+    }
+}
+
+fn fewer_chunks(count: u64) -> u64 {
+    if count > IMPORT_FALLBACK { IMPORT_FALLBACK } else { 1 }
+}
+
+/// A chunk's lease ends only after its last import is freed.
+pub fn run_importer(
+    device: Device,
+    allocator: Allocator,
+    move file: memory.BackingFile,
+    jobs: std.sync.Channel<ImportJob>,
+    move desk: std.sync.Shared<std.sync.Mutex<ImportDesk>>
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vulkan_sys.Udmabuf, std.sys.Stdio } {
+    defer file.release()
+    defer release_desk(move desk)
+    loop {
+        let ImportJob { raw, chunks } = jobs.recv() catch { std.sync.ChannelClosed { .. } => break }
+        if raw == 0 {
+            let made = import_chunks(device.raw, allocator, file, chunks) catch { e => { std.sys.Stdio.eprintln("vk: merging imports failed, $e"); 0 } }
+            std.sync.Shared.with_mutex(desk) { mut st => st.made = .Some(made) }
+            continue
+        }
+        vulkan_sys.VulkanRaw.free_memory(device.raw, raw, 0)
+        if chunks.is_empty() { continue }
+        for c in chunks { file.unexport_chunk(c) }
+        let wake: Vec<std.sync.Sink<()>> = Vec.new_linear()
+        std.sync.Shared.with_mutex(desk) { mut st =>
+            st.indices.retain { idx => !chunks.contains(idx) }
+            std.mem.replace(mut st.waiters, Vec.new_linear()).drain_with { move pair =>
+                let (idx, w) = move pair
+                if chunks.contains(idx) { Vec.push_linear(mut wake, move w) } else { Vec.push_linear(mut st.waiters, (idx, move w)) }
+            }
+        }
+        wake.drain_with { move w =>
+            let _ = w.send(())
+            w.release()
+        }
+    }
+}
+
+struct Merge {
+    chunks: Vec<u64>
+    /// 0 while still being built.
+    raw: u64
+    waited: u64
+    /// A chunk the merge left out was revived.
+    stale: bool
+}

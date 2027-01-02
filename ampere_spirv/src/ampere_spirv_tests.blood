@@ -1,10 +1,5 @@
 namespace ampere_spirv
 
-// Comprehensive unit tests, pkg/verify property tests, and real spirv-val
-// Vulkan 1.3 binary validation for the Blood Ampere SM86 -> SPIR-V 1.4 compiler.
-
-// --- Test fixture builders (NVN2 control headers, SPH, SASS words) ---
-
 priv fn put_u32_le(mut buf: Vec<u8>, off: u64, v: u32) {
     buf[off] = (v & 0xff).to_u8()
     buf[off + 1] = ((v >> 8) & 0xff).to_u8()
@@ -42,7 +37,6 @@ priv fn make_graphics_fixture(
 
     let code = Vec.with_capacity<u8>(code_len.to_u64())
     for _ in 0..0x80 { code.push(0) }
-    // SPH header word 0: low5=1 (graphics), bits 5..9 = 4, bits 10..13 = stage_kind
     let sph0: u32 = 1 | (4 << 5) | (stage_kind << 10)
     put_u32_le(mut code, 0, sph0)
     put_u32_le(mut code, 4, local_bytes & 0x00ff_ffff)
@@ -90,14 +84,11 @@ priv fn make_compute_fixture(
     (ctrl, code)
 }
 
-// --- SASS instruction encoders for realistic test shaders ---
-
 priv fn enc_nop() -> Word {
     Word.from_words(0x918 | (7 << 12), 0, 0, 0)
 }
 
 priv fn enc_exit() -> Word {
-    // EXIT (PT, cond PT at bits 87..90 = 7)
     Word.from_words(0x94d | (7 << 12), 0, 7 << 23, 0)
 }
 
@@ -106,51 +97,42 @@ priv fn enc_kill(pred: u32) -> Word {
 }
 
 priv fn enc_mov_imm(dst: u32, imm: u32) -> Word {
-    // MOV R_dst, imm (opcode 0x802, lane mask bits 72..75 = 15)
     Word.from_words(0x802 | (7 << 12) | (dst << 16), imm, 15 << 8, 0)
 }
 
 priv fn enc_mov_cbuf(dst: u32, bank: u32, byte: u32) -> Word {
-    // MOV R_dst, c[bank][byte] (opcode 0xa02)
     let w1 = ((byte & 0xffff) << 6) | ((bank & 0x1f) << 22)
     Word.from_words(0xa02 | (7 << 12) | (dst << 16), w1, 15 << 8, 0)
 }
 
 priv fn enc_fadd_reg(dst: u32, a: u32, b: u32) -> Word {
-    // FADD R_dst, R_a, R_b (opcode 0x221, form=1 -> b at bits 32..39)
     Word.from_words(0x221 | (7 << 12) | (dst << 16) | (a << 24), b, 0, 0)
 }
 
 priv fn enc_fmul_reg(dst: u32, a: u32, b: u32) -> Word {
-    // FMUL R_dst, R_a, R_b (opcode 0x220, scale=4 at bits 84..86)
     Word.from_words(0x220 | (7 << 12) | (dst << 16) | (a << 24), b, 4 << 20, 0)
 }
 
 priv fn enc_ffma_reg(dst: u32, a: u32, b: u32, c: u32) -> Word {
-    // FFMA R_dst, R_a, R_b, R_c (opcode 0x223)
     Word.from_words(0x223 | (7 << 12) | (dst << 16) | (a << 24), b, c, 0)
 }
 
 priv fn enc_iadd3_imm(dst: u32, a: u32, imm: u32, c: u32) -> Word {
-    // Native IADD3 R_dst, R_a, imm, R_c (opcode 0x810)
     Word.from_words(0x810 | (7 << 12) | (dst << 16) | (a << 24), imm, c, 0)
 }
 
 priv fn enc_isetp_imm(p_dst: u32, cmp_code: u32, a: u32, imm: u32) -> Word {
-    // ISETP.cmp P_dst, PT, R_a, imm, PT (opcode 0x80c, form=4)
     let w2 = (cmp_code << 12) | (p_dst << 17) | (7 << 20) | (7 << 23)
     Word.from_words(0x80c | (7 << 12) | (a << 24), imm, w2, 0)
 }
 
 priv fn enc_fsetp_reg(p_dst: u32, cmp_code: u32, a: u32, b: u32) -> Word {
-    // FSETP.cmp P_dst, PT, R_a, R_b, PT (opcode 0x20b)
     let w2 = (cmp_code << 12) | (p_dst << 17) | (7 << 20) | (7 << 23)
     Word.from_words(0x20b | (7 << 12) | (a << 24), b, w2, 0)
 }
 
 @overflow(wrap)
 priv fn enc_bra(pred: u32, rel_insts: i64) -> Word {
-    // BRA @pred, rel_bytes (opcode 0x947, cond=PT at bits 87..90 = 7)
     let rel_bytes = rel_insts * 16
     let masked = rel_bytes.to_u64() & ((1u64 << 50) - 1)
     let w1 = (masked & 0xffff_fffc).to_u32()
@@ -160,103 +142,85 @@ priv fn enc_bra(pred: u32, rel_insts: i64) -> Word {
 }
 
 priv fn enc_ald(dst: u32, address: u32, count: u32) -> Word {
-    // ALD R_dst, [address] (opcode 0x321, base=255 at bits 24..31, count-1 at bits 74..75)
     let w1 = (address & 0x3ff) << 8
     let w2 = ((count - 1) & 3) << 10
     Word.from_words(0x321 | (7 << 12) | (dst << 16) | (255 << 24), w1, w2, 0)
 }
 
 priv fn enc_ast(src: u32, address: u32, count: u32) -> Word {
-    // AST [address], R_src (opcode 0x322, base=255 at bits 24..31, src at bits 32..39)
     let w1 = (src & 0xff) | ((address & 0x3ff) << 8)
     let w2 = ((count - 1) & 3) << 10
     Word.from_words(0x322 | (7 << 12) | (255 << 24), w1, w2, 0)
 }
 
 priv fn enc_ipa(dst: u32, address: u32) -> Word {
-    // IPA R_dst, a[address] (opcode 0x326, bits 32..39 = 255, bits 64..71 = address/4)
     Word.from_words(0x326 | (7 << 12) | (dst << 16), 255, (address / 4) & 0xff, 0)
 }
 
 priv fn enc_s2r(dst: u32, sr_id: u32) -> Word {
-    // S2R R_dst, SR_id (opcode 0x919, id at bits 72..79)
     Word.from_words(0x919 | (7 << 12) | (dst << 16), 0, sr_id << 8, 0)
 }
 
 priv fn enc_uldc(ur_dst: u32, bank: u32, byte: u32, width: u32) -> Word {
-    // ULDC UR_dst, c[bank][byte] (opcode 0xab9, width at bits 73..75: 4=32b, 5=64b)
     let w1 = ((byte & 0xffff) << 6) | ((bank & 0x1f) << 22)
     let w2 = (width & 7) << 9
     Word.from_words(0xab9 | (7 << 12) | (ur_dst << 16), w1, w2, 0)
 }
 
 priv fn enc_ldg_ur64(dst: u32, addr_r: u32, ur_base: u32) -> Word {
-    // LDG.E.32 R_dst, [R_addr + UR_base64] (opcode 0x981, kind=4 at 73..75, ur64=1 at 72, bits 32..37=ur_base)
     let w1 = ur_base & 0x3f
     let w2 = (1 << 8) | (4 << 9) | (7 << 17) | (1 << 27)
     Word.from_words(0x981 | (7 << 12) | (dst << 16) | (addr_r << 24), w1, w2, 0)
 }
 
 priv fn enc_stg_ur64(src: u32, addr_r: u32, ur_base: u32) -> Word {
-    // STG.E.32 [R_addr + UR_base64], R_src (opcode 0x986, src at 32..39, ur_base at 64..69)
     let w1 = src & 0xff
     let w2 = (ur_base & 0x3f) | (1 << 8) | (4 << 9) | (1 << 27)
     Word.from_words(0x986 | (7 << 12) | (addr_r << 24), w1, w2, 0)
 }
 
 priv fn enc_sts(addr_r: u32, src: u32, off: u32) -> Word {
-    // STS [R_addr + off], R_src (opcode 0x388, kind=4=32b)
     let w1 = (src & 0xff) | ((off & 0xff_ffff) << 8)
     let w2 = 4 << 9
     Word.from_words(0x388 | (7 << 12) | (addr_r << 24), w1, w2, 0)
 }
 
 priv fn enc_lds(dst: u32, addr_r: u32, off: u32) -> Word {
-    // LDS R_dst, [R_addr + off] (opcode 0x984, kind=4=32b)
     let w1 = (off & 0xff_ffff) << 8
     let w2 = 4 << 9
     Word.from_words(0x984 | (7 << 12) | (dst << 16) | (addr_r << 24), w1, w2, 0)
 }
 
 priv fn enc_bar_sync() -> Word {
-    // BAR.SYNC 0 (opcode 0xb1d)
     Word.from_words(0xb1d | (7 << 12), 0, 0, 0)
 }
 
 priv fn enc_atoms_add(dst: u32, addr_r: u32, data_r: u32) -> Word {
-    // ATOMS.ADD R_dst, [R_addr], R_data (opcode 0x38c, aop=0 at 87..90)
     Word.from_words(0x38c | (7 << 12) | (dst << 16) | (addr_r << 24), data_r & 0xff, 0, 0)
 }
 
 priv fn enc_tex2d(dst: u32, coord_base: u32, bank: u32, slot_word: u32) -> Word {
-    // TEX.2D R_dst, R_coord, c[bank][slot_word*4] (opcode 0xb60, dim=1 at 61..63, mask=0xf at 72..75)
     let w1 = ((slot_word & 0x3fff) << 8) | ((bank & 0x1f) << 22) | (1 << 29)
     let w2 = 0xf << 8
     Word.from_words(0xb60 | (7 << 12) | (dst << 16) | (coord_base << 24), w1, w2, 0)
 }
 
 priv fn enc_vote_ballot(dst: u32, pred: u32) -> Word {
-    // VOTE.ALL R_dst, PT, P_pred (opcode 0x806)
     let w2 = (7 << 17) | (pred << 23)
     Word.from_words(0x806 | (7 << 12) | (dst << 16), 0, w2, 0)
 }
 
 priv fn enc_shfl_imm(dst: u32, src: u32, lane: u32) -> Word {
-    // SHFL.IDX R_dst, R_src, lane (opcode 0x989)
     Word.from_words(0x989 | (7 << 12) | (dst << 16) | (src << 24), (lane & 31) << 21, 0, 0)
 }
 
 priv fn enc_hfma2(dst: u32, a: u32, b: u32, c: u32) -> Word {
-    // HFMA2 R_dst, R_a, R_b, R_c (opcode 0x231)
     Word.from_words(0x231 | (7 << 12) | (dst << 16) | (a << 24), b, c, 0)
 }
 
 priv fn enc_ret_indirect(reg: u32) -> Word {
-    // RET.REL.NODEC R_reg (opcode 0x950)
     Word.from_words(0x950 | (7 << 12) | (reg << 24), 0, 0, 0)
 }
-
-// --- Unit Tests ---
 
 test "inspect rejects invalid control headers and parses vertex/fragment/compute" {
     let bad_ctrl: Vec<u8> = [0, 1, 2, 3, 4, 5, 6, 7]
@@ -330,7 +294,6 @@ test "decode_instructions SoA decodes ALU, moves, control, memory, images, colle
 }
 
 test "blocks, shared barriers, and flow structurizer handle skip, diamond, and loop" {
-    // Loop: R0=0; header: R0=R0+1; P0=(R0<10); @P0 BRA header; EXIT
     let loop_prog: Vec<Word> = [
         enc_mov_imm(0, 0),
         enc_iadd3_imm(0, 0, 1, 255),
@@ -354,7 +317,6 @@ test "blocks, shared barriers, and flow structurizer handle skip, diamond, and l
     }
     assert has_loop
 
-    // Shared memory store -> load barrier insertion
     let sh_prog: Vec<Word> = [
         enc_sts(255, 0, 0),
         enc_lds(1, 255, 0),
@@ -367,9 +329,6 @@ test "blocks, shared barriers, and flow structurizer handle skip, diamond, and l
 }
 
 test "analysis detects constants, compute_group_reads, SSBO direct hints, and CanonicalSampledLayout" {
-    // Compute shader: reads C0[4] (NumWorkgroups.x), loads SSBO slot 0 descriptor at C0[storage_start],
-    // reads via LDG, stores via STG.
-    // With driver roots=[0;8], uniform_buffers=0 -> root_end=16 -> storage_start=16 (0x10).
     let prog: Vec<Word> = [
         enc_mov_cbuf(0, 0, 4),
         enc_uldc(0, 0, 0x10, 5),
@@ -385,7 +344,6 @@ test "analysis detects constants, compute_group_reads, SSBO direct hints, and Ca
     assert an.ssbo_direct_targets.len() == 2
     assert an.ssbo_direct_targets[0].direct_ur_base
 
-    // Fragment shader with 2D TEX -> CanonicalSampledLayout
     let tex_prog: Vec<Word> = [
         enc_ipa(0, 0x80),
         enc_ipa(1, 0x84),

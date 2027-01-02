@@ -1,9 +1,5 @@
 namespace kernel
 
-// Wait list. Wake order is the lowest raw priority, then the smallest `seq`.
-// `ns == 0` times out without releasing the core. Any other wait releases it first.
-// Mirrors `kernel/src/wait.rs`.
-
 @derive(Copy, Eq, Hash, Show)
 pub enum WaitStart {
     TimedOut
@@ -20,9 +16,6 @@ priv struct AddressBucket {
     overflow: Vec<ThreadId>
 }
 
-/// Exact live address membership; wake order stays with priority/seq.
-/// Flat bucket list stores up to 8 waiters inline per address to eliminate
-/// heap alloc/free on hot WaitForAddress/SignalToAddress/ArbitrateLock paths.
 @derive(Eq, Show)
 pub struct AddressQueue {
     priv buckets: Vec<AddressBucket>
@@ -57,7 +50,6 @@ pub fn AddressQueue.insert(mut q: AddressQueue, address: u64, id: ThreadId) {
                 q.buckets[i].len = (n + 1u64).to_u8()
                 return
             }
-            // Spill to overflow vector once more than 8 waiters share one address.
             let zero = ThreadId.from_raw(0u64)
             q.buckets[i].overflow.reserve(INLINE_WAITERS + 1u64)
             for j in 0..INLINE_WAITERS {
@@ -212,7 +204,6 @@ priv fn sched_of(kind: WaitKind) -> SchedState {
     }
 }
 
-/// Lowest raw priority, then the smallest wait sequence.
 pub fn Kernel.best_of(k: Kernel, ids: [ThreadId]) -> Option<ThreadId> fails { KernelError } {
     let has_best = false
     let best_prio: u8 = 255u8
@@ -241,7 +232,6 @@ pub fn Kernel.best_of(k: Kernel, ids: [ThreadId]) -> Option<ThreadId> fails { Ke
     }
 }
 
-/// Freezes priority and wait sequence order once before waking or moving waiters.
 pub fn Kernel.ordered_waiters(k: Kernel, ids: [ThreadId]) -> Vec<(u8, u64, ThreadId)> fails { KernelError } {
     let ordered = Vec.with_capacity<(u8, u64, ThreadId)>(ids.len())
     for id in ids {
@@ -365,7 +355,7 @@ pub fn Kernel.begin_wait(
         .None => {}
     }
     if kind == .Lock {
-        // The blocked lock waiter now donates priority; refresh owner preempt requests.
+        // The new lock waiter donates priority to the owner.
         k.core_kick()?
     }
     .Parked

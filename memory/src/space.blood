@@ -1,8 +1,5 @@
 namespace memory
 
-// Core 39-bit guest `AddressSpace`: lifecycle, reservation placement,
-// stack backing, canonical leases, fast regions, and verified guest access.
-
 @derive(Copy)
 priv struct StackMap {
     dst: u64
@@ -30,8 +27,6 @@ priv fn kernel_alloc_new() -> KernelAlloc {
     KernelAlloc { free, bump: 0, committed: 0 }
 }
 
-/// Guest 39-bit virtual address space.
-/// Linear: must be explicitly closed via `AddressSpace.close` to unmap host VM.
 pub linear struct AddressSpace {
     priv phase: Phase
     priv config: LayoutConfig
@@ -75,7 +70,6 @@ pub fn AddressSpace.unreserved() -> AddressSpace {
     }
 }
 
-/// Consumes the address space, unmapping all host reservations and memfds.
 pub fn AddressSpace.close(move sp: AddressSpace) needs { platform.OsMem } {
     let AddressSpace { host, .. } = move sp
     HostMap.close(move host)
@@ -88,15 +82,10 @@ pub fn AddressSpace.ready(sp: AddressSpace) -> () fails { Error } {
     fail Error.Unreserved
 }
 
-/// Placed guest regions (`mem_layout`).
 pub fn AddressSpace.layout(sp: AddressSpace) -> GuestLayout fails { Error } {
     sp.ready()?
     sp.layout.duplicate()
 }
-
-// ============================================================================
-// Placement (`space/place.rs`)
-// ============================================================================
 
 pub fn planned_layout(config: LayoutConfig, low: u64, alias: u64, pool: u64) -> GuestLayout {
     GuestLayout {
@@ -158,7 +147,6 @@ pub fn low_candidates(config: LayoutConfig, mods_lo: u64) -> Vec<u64> {
     }
 }
 
-/// Where the alias region goes for a stack and heap block at `low`.
 pub fn alias_after(config: LayoutConfig, low: u64, mods_lo: u64) -> Option<u64> {
     let .Some(start) = checked_add_u64(low, config.low_size) else {
         return .None
@@ -172,8 +160,6 @@ pub fn alias_after(config: LayoutConfig, low: u64, mods_lo: u64) -> Option<u64> 
     if config.alias_align == 0 || config.alias_size == 0 || end > mods_lo { .None } else { .Some(at) }
 }
 
-/// Reserves every region using the standard 39-bit Horizon layout (`mem_init`).
-/// Idempotent once reserved. Partial reservations are rolled back on failure.
 pub fn AddressSpace.reserve(
     mut sp: AddressSpace,
     modules: [Range],
@@ -183,7 +169,6 @@ pub fn AddressSpace.reserve(
     sp.reserve_with_config(LayoutConfig.horizon(), modules, pool, heap_extra)?
 }
 
-/// Reserves every region using an explicit `LayoutConfig` (useful on `OsMem.Sim`).
 pub fn AddressSpace.reserve_with_config(
     mut sp: AddressSpace,
     config: LayoutConfig,
@@ -247,7 +232,7 @@ priv fn AddressSpace.try_reserve(
         HostFail { .. } => fail Error.RegionTaken { what: "the host-function window" }
     }
 
-    // One file holds all of it, so that the graphics card can see all of it.
+    // One shared file backs stacks, heap and alias region so the GPU can import all of it.
     let placed: Option<(u64, u64)> = .None
     for at in low_candidates(config, mods_lo) {
         let .Some(alias) = alias_after(config, at, mods_lo) else { continue }
@@ -268,10 +253,6 @@ priv fn AddressSpace.try_reserve(
     sp.alias_pages = PageStates.new(config.alias_size / PAGE_SIZE, 0)
     sp.phase = .Reserved
 }
-
-// ============================================================================
-// Backing helpers (`space/backing.rs`) & Canonical access (`space/canonical.rs`)
-// ============================================================================
 
 pub fn AddressSpace.commit_internal(
     mut sp: AddressSpace,
@@ -322,7 +303,6 @@ pub fn AddressSpace.protect_internal(
     }
 }
 
-/// Commits `[base, base + size)` when that span lies in the stack region.
 pub fn AddressSpace.commit_stack(
     mut sp: AddressSpace,
     base: GuestAddr,
@@ -339,31 +319,23 @@ pub fn AddressSpace.commit_stack(
     sp.commit_internal(addr, size, "main stack")?
 }
 
-// ============================================================================
-// Guest byte & atomic access (`space/access.rs`)
-// ============================================================================
-
-/// Copies `out.len()` bytes from guest `addr`, refusing unmapped/inaccessible pages.
 pub fn AddressSpace.read(sp: AddressSpace, addr: GuestAddr, mut out: [u8]) -> () needs { GuestIo } fails { Error } {
     sp.host.read_guest(addr.raw, mut out)?
 }
 
-/// The file behind the heap, the stacks and the alias region, for as long as the space lives.
+/// Backs stacks, heap and alias region. The descriptor is valid until the space closes.
 pub fn AddressSpace.heap_file(sp: AddressSpace) -> Option<BackingFile> {
     sp.host.file_at(sp.layout.heap.base.raw)
 }
 
-/// Reports whether `[addr, addr + size)` is committed readable in `HostMap`.
 pub fn AddressSpace.readable(sp: AddressSpace, addr: GuestAddr, size: u64) -> bool {
     sp.host.is_readable(addr.raw, size)
 }
 
-/// Reports whether `[addr, addr + size)` is committed writable in `HostMap`.
 pub fn AddressSpace.writable(sp: AddressSpace, addr: GuestAddr, size: u64) -> bool {
     sp.host.is_writable(addr.raw, size)
 }
 
-/// Stores `data` at guest `addr`, refusing non-RW pages with `Error.NotWritable`.
 pub fn AddressSpace.write(mut sp: AddressSpace, addr: GuestAddr, data: [u8]) -> () needs { GuestIo } fails { Error } {
     let _ = try {
         sp.host.write(addr.raw, data)?

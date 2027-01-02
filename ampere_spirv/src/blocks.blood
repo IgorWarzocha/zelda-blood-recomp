@@ -1,8 +1,5 @@
 namespace ampere_spirv
 
-// CFG basic block discovery, terminators, range-edge extrema,
-// call/return proofs, constant indirect targets, and subgroup shared-memory barriers.
-
 @derive(Copy, Eq)
 pub enum Term {
     Fall { next: u64 }
@@ -50,8 +47,6 @@ pub fn BlockPlan.block_containing(p: BlockPlan, inst_idx: u64) -> u64 {
     }
     if lo > 0 { lo - 1 } else { 0 }
 }
-
-// --- Segment tree for exact range extrema of immutable CFG edges ---
 
 @derive(Copy, Eq)
 pub struct EdgeBounds {
@@ -177,8 +172,6 @@ pub fn CfgEdges.new(edges: [(u64, u64)]) -> CfgEdges {
         outgoing: EdgeRanges.new(edges)
     }
 }
-
-// --- Conservative register preservation for proofs ---
 
 fn popcount_u32(v: u32) -> u32 {
     let x = v
@@ -335,8 +328,6 @@ priv fn native_preserves_ur(w: Word, reg: u8) -> bool {
         _ => false
     }
 }
-
-// --- Caller/Callee return-site proof ---
 
 @derive(Copy, Eq)
 pub struct CallInfo {
@@ -557,8 +548,6 @@ priv fn prove_callee(
     .Some(CallInfo { target, returned: ret })
 }
 
-// --- Closed indirect entries from immutable C1 bank ---
-
 const MAX_CONSTANT_SUCCESSORS: u64 = 16384
 
 pub struct ConstantTargets {
@@ -686,8 +675,6 @@ pub fn prove_constant_targets(guest: Guest, code: [u8], insts: [Inst]) -> Option
     .Some(ConstantTargets { sites, targets, qualified })
 }
 
-// --- Basic block planning ---
-
 pub fn plan_blocks(
     insts: [Inst],
     calls: Option<Map<u64, CallInfo>>,
@@ -774,8 +761,6 @@ pub fn plan_blocks(
         constant_targets: constant_targets.clone()
     }
 }
-
-// --- Subgroup shared-memory barrier placement ---
 
 pub struct BarrierSites {
     pub sites: Vec<u64>
@@ -987,7 +972,6 @@ pub fn compute_barriers(
         edges.push(succ)
     }
 
-    // Backward pass: which blocks want a barrier before executing
     let wants = Vec.with_capacity<bool>(count)
     let preds = Vec.with_capacity<Vec<u64>>(count)
     let queue = Vec.new<u64>()
@@ -1027,7 +1011,6 @@ pub fn compute_barriers(
         }
     }
 
-    // Forward pass: propagate pending shared stores
     let incoming = Vec.with_capacity<bool>(count)
     let outgoing = Vec.with_capacity<bool>(count)
     let seen = Vec.with_capacity<bool>(count)

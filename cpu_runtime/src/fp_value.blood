@@ -1,6 +1,5 @@
 namespace cpu_runtime
 
-// Value-only cold lane evaluator (`cg_guest_fp_value_v2`), borrowing the lifter's slot.
 // Ported from `lifter/src/runtime/fp_value.rs` (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
 
 pub const FP_VALUE_OPERANDS: u64 = 3u64
@@ -13,9 +12,8 @@ const RECPE_CODE: u32 = 16u32
 const RSQRTE_CODE: u32 = 17u32
 const RECPX_CODE: u32 = 18u32
 
-/// Slot ABI v2: 64 bytes (align 8).
-/// Words 0..2 = operand 0, 2..4 = operand 1, 4..6 = operand 2, 6..8 = output.
-/// Unused operand words and initial output may be uninitialized and are never read.
+/// Layout shared with `fp_exact_call` in `guest_lift/src/llvm_fp.blood`: three 16-byte operands, then the output.
+/// Unused operands and the initial output are uninitialized, so never read them.
 @repr(C)
 @derive(Copy, Eq)
 pub struct FpValueSlot {
@@ -84,8 +82,7 @@ priv fn eval_int_cast(fpcr: u64, recipe: u32, in_lo: u64, in_hi: u64) -> (u64, u
     }
 }
 
-/// Evaluate a checked compiler recipe on its active inputs, writing `slot.words[6..8]`.
-/// Compatible with `@c_fn(..., signal_safe: true)`: zero allocs, zero `Unsafe`.
+/// Runs under a `signal_safe` entry, so no allocation.
 @overflow(wrap)
 pub fn fp_value(fpcr: u64, recipe: u32, mut slot: FpValueSlot) needs { CpuHwRaw } {
     if (recipe & INT_CAST) != 0u32 {

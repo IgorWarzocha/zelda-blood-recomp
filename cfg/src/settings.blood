@@ -1,14 +1,7 @@
 namespace cfg
 
-// `ZELDA_*` environment variables and `zelda.ini` (`cfg/src/settings.rs`).
-// The environment wins over the file. The device profile sits below both and
-// above the menu default. An empty value counts as unset.
-
 pub const ENV_PREFIX: str = "ZELDA_"
 
-/// Deck defaults, below the environment and `zelda.ini` and above the menu table.
-/// Resetting a key on Deck returns to this row. OoT does not take the Deck
-/// `OUTPUT_RES`; `game` stays unless the player set it.
 pub fn deck_defaults() -> Vec<(str, str)> {
     [
         ("FULLSCREEN", "1"),
@@ -20,7 +13,6 @@ pub fn deck_defaults() -> Vec<(str, str)> {
     ]
 }
 
-/// In-memory row. The key is upper case and has no prefix.
 @derive(Eq)
 pub enum SettingEntry {
     Clean { key: str, value: str }
@@ -28,7 +20,6 @@ pub enum SettingEntry {
     Removed { key: str }
 }
 
-/// One setting for a bug report (`cfg_each_active`).
 @derive(Eq)
 pub struct ActiveSetting {
     pub key: str
@@ -36,7 +27,6 @@ pub struct ActiveSetting {
     pub from_env: bool
 }
 
-/// Internal slot row in `Settings`.
 pub struct Slot {
     pub key: str
     pub value: Option<str>
@@ -44,7 +34,6 @@ pub struct Slot {
     pub removed: bool
 }
 
-/// Loaded settings. Owns the entry table, cached profile, version counter, and last save status.
 pub struct Settings {
     pub slots: Vec<Slot>
     pub profile: Option<DeviceProfile>
@@ -54,7 +43,6 @@ pub struct Settings {
     pub oot_flag: bool
 }
 
-/// Creates an empty `Settings` table with no backing file path.
 pub fn Settings.new() -> Settings {
     Settings {
         slots: [],
@@ -66,8 +54,6 @@ pub fn Settings.new() -> Settings {
     }
 }
 
-/// Load one explicitly owned profile file. Unlike `init`, this never looks
-/// beside the executable or silently ignores an unreadable existing file.
 pub fn Settings.at_path(path: str) -> Settings needs { std.sys.Fs } fails { Error } {
     let settings = Settings.new()
     settings.ini_path = .Some(path.clone())
@@ -94,7 +80,6 @@ pub fn Settings.at_path(path: str) -> Settings needs { std.sys.Fs } fails { Erro
     settings
 }
 
-/// Initializes `Settings`, loading `zelda.ini` beside the executable if present.
 pub fn Settings.init() -> Settings needs { std.sys.Fs, std.sys.Process } {
     let settings = Settings.new()
     if ini_beside_exe() is .Some(path) {
@@ -112,7 +97,6 @@ pub fn Settings.bump(mut s: Settings) {
     s.version_num = s.version_num + 1
 }
 
-/// Resolves and caches the device profile (`Desktop` or `Deck`). The first answer sticks.
 pub fn Settings.device_profile(mut s: Settings) -> DeviceProfile needs { std.sys.Env, std.sys.Fs } {
     if s.profile is .Some(p) {
         return p
@@ -134,7 +118,6 @@ pub fn Settings.is_oot(s: Settings) -> bool {
     s.oot_flag
 }
 
-/// Returns a snapshot of all slots as `SettingEntry` values.
 pub fn Settings.entries(s: Settings) -> Vec<SettingEntry> {
     let out: Vec<SettingEntry> = []
     for i in 0..s.slots.len() {

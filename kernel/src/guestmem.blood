@@ -1,14 +1,9 @@
 namespace kernel
 
-// Guest memory access through the shared 39-bit `memory.AddressSpace`.
-// Mirrors `kernel/src/guestmem.rs`.
-
 priv fn mem_fault(addr: u64, size: u64, write: bool) -> KernelError {
     KernelError.fatal(.Memory { addr, size, write })
 }
 
-/// Shared handle to the authoritative guest `memory.AddressSpace`.
-/// Linear: must be explicitly closed or unwrapped via `GuestWords.close` / `into_shared`.
 pub linear struct GuestWords {
     pub space: std.sync.Shared<std.sync.Mutex<memory.AddressSpace>>
 }
@@ -28,7 +23,6 @@ pub fn GuestWords.close(move gw: GuestWords) needs { platform.OsMem } {
     }
 }
 
-/// Live memory GetInfo values.
 pub fn GuestWords.info(gw: GuestWords, id: u32) -> Option<u64> fails { KernelError } {
     let res = std.sync.Shared.with_mutex<memory.AddressSpace, Result<Option<u64>, memory.Error>>(gw.space) { sp =>
         try sp.info(id)
@@ -86,7 +80,6 @@ pub fn GuestWords.write_bytes(gw: GuestWords, addr: u64, bytes: [u8]) -> () need
     }
 }
 
-/// Hardware CAS serializes against generated guest atomics.
 pub fn GuestWords.cas_u32(
     gw: GuestWords,
     addr: u64,

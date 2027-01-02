@@ -1,9 +1,6 @@
 namespace nvn_api
 
-// Tables of textures and samplers, the handles shaders find them by, and samplers.
-
 const SAMPLER: u32 = 0x0050_4d53
-/// A handle is a texture's slot, then a sampler's from this bit.
 const SAMPLER_SHIFT: u64 = 20
 const TEXTURE_SLOTS: u64 = 1 << 20
 const SAMPLER_SLOTS: u64 = 1 << 12
@@ -36,8 +33,7 @@ fn make_table(f: Front, mut c: cpu.Cpu, samplers: bool) needs { std.Unsafe } fai
     c.x[0] = if sound { 1 } else { 0 }
 }
 
-/// Where the table at `at` is for the card, and `raw` as one of its slots.
-priv fn table_slot(at: u64, raw: u64) -> (u64, u32) needs { std.Unsafe } fails { Stop } {
+fn table_slot(at: u64, raw: u64) -> (u64, u32) needs { std.Unsafe } fails { Stop } {
     let t = guest.load<Table>(at)
     if word(raw).to_u64() >= t.slots {
         fail .Fault { why: "slot outside its table", value: raw }
@@ -50,7 +46,7 @@ fn put_texture(f: Front, c: cpu.Cpu, stored: bool) needs { std.Unsafe } fails { 
     let texture = needed(c.x[2], c.x[3])?
     f.send(.TextureSlot { address, slot, texture, stored })?
     if !stored {
-        f.note_managed(c, texture.texture, address, slot)
+        f.note_managed(c, address, slot)
     }
 }
 
@@ -63,36 +59,32 @@ fn put_sampler(f: Front, x: [u64; 3], from_builder: bool) needs { std.Unsafe } f
     f.send(.SamplerSlot { address, slot, words })?
 }
 
-/// The handle for texture slot `texture` with sampler slot `sampler`.
 fn handle_of(texture: u64, sampler: u64) -> u64 fails { Stop } {
     count(texture, TEXTURE_SLOTS - 1)? | (count(sampler, SAMPLER_SLOTS - 1)? << SAMPLER_SHIFT.to_u32())
 }
 
-/// Half a handle, sign and all: -1 means none.
+/// -1 means none.
 fn signed_word(raw: u64) -> u64 {
     let low = raw & 0xffff_ffff
     if low >> 31 == 0 { low } else { low | 0xffff_ffff_0000_0000 }
 }
 
-/// A slot the game's texture manager filled, by the address of its entry.
 priv struct Managed {
-    texture: u64
+    owner: u64
     address: u64
     slot: u32
 }
 
-// The game keeps its own list of texture slots and reuses one only once the
-// card is done with it. That is the moment a slot really ends, and nothing in
-// the graphics API says so, so these recognise the calls by where they return to.
+// The API has no slot release, so recognise the game's texture manager by return address.
 const FILL_X23: u64 = 0x70_0004_4b7c
 const FILL_X27: u64 = 0x70_0004_38c0
 const FILL_X27_AGAIN: u64 = 0x70_0004_501c
 const FILL_X19: u64 = 0x70_0004_6780
 const DROP: u64 = 0x70_0053_74d4
-/// Only the drain at the end of a frame has waited for the card.
+/// Only the end-of-frame drain has waited for the GPU.
 const DROP_CALLER: u64 = 0x70_0053_738c
 
-fn Front.note_managed(f: Front, c: cpu.Cpu, texture: u64, address: u64, slot: u32) {
+fn Front.note_managed(f: Front, c: cpu.Cpu, address: u64, slot: u32) needs { std.Unsafe } {
     if !f.options.knows_manager {
         return
     }
@@ -102,19 +94,21 @@ fn Front.note_managed(f: Front, c: cpu.Cpu, texture: u64, address: u64, slot: u3
         FILL_X19 => c.x[19]
         _ => return
     }
-    f.managed.with { mut all => all.insert(entry, Managed { texture, address, slot }) }
+    let owner = guest.load<u64>(c.x[2] + 80)
+    f.managed.with { mut all => all.insert(entry, Managed { owner, address, slot }) }
 }
 
-fn Front.take_managed(f: Front, c: cpu.Cpu, texture: u64) -> Option<(u64, u32)> needs { std.Unsafe } {
+fn Front.take_managed(f: Front, c: cpu.Cpu) -> Option<(u64, u32)> needs { std.Unsafe } {
     if !f.options.knows_manager || c.x[30] != DROP || guest.load<u64>(c.x[29] + 8) != DROP_CALLER {
         return .None
     }
     let entry = c.x[26]
+    let owner = guest.load<u64>(c.x[0] + 80)
     f.managed.with { mut all =>
         if all.is_empty() { return Option.None }
         match all.remove(entry) {
             .Some(m) => {
-                if m.texture == texture {
+                if m.owner == owner {
                     Option.Some((m.address, m.slot))
                 } else {
                     all.insert(entry, m)
@@ -126,8 +120,8 @@ fn Front.take_managed(f: Front, c: cpu.Cpu, texture: u64) -> Option<(u64, u32)> 
     }
 }
 
-fn Front.release_managed(f: Front, c: cpu.Cpu, texture: u64) needs { std.Unsafe } fails { Stop } {
-    if f.take_managed(c, texture) is .Some((address, slot)) {
+fn Front.release_managed(f: Front, c: cpu.Cpu) needs { std.Unsafe } fails { Stop } {
+    if f.take_managed(c) is .Some((address, slot)) {
         f.send(.SlotFree { address, slot })?
     }
 }

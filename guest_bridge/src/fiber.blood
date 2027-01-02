@@ -1,25 +1,22 @@
 namespace guest_bridge
 
-// Migratable guest fibers, matching `compiled-guest/bridge/src/fiber.rs`.
+const HOST_STACK: u64 = 268_435_456
 
-const HOST_STACK: u64 = 268_435_456 // 256 << 20
-
-/// Internal fiber state (1440 bytes, 16-byte aligned).
 @repr(C)
 @align(16)
 pub struct Fiber {
-    pub cpu: cpu.Cpu            //    0..1024
-    pub call: Call              // 1024..1376
-    pub root: u64               // 1376..1384
-    pub saved_sp: u64           // 1384..1392
-    pub mapping: u64            // 1392..1400
-    pub mapping_size: u64       // 1400..1408
-    pub address: u64            // 1408..1416
-    pub owner: u64              // 1416..1424
-    pub references: u32         // 1424..1428 (atomic)
-    pub running: u32            // 1428..1432 (atomic)
-    pub finished: u32           // 1432..1436 (atomic)
-    pub _pad: u32               // 1436..1440
+    pub cpu: cpu.Cpu
+    pub call: Call
+    pub root: u64
+    pub saved_sp: u64
+    pub mapping: u64
+    pub mapping_size: u64
+    pub address: u64
+    pub owner: u64
+    pub references: u32
+    pub running: u32
+    pub finished: u32
+    pub _pad: u32
 }
 
 pub const FIBER_CPU: u64 = 0
@@ -66,8 +63,7 @@ pub fn fiber_claim_core(fiber: u64) -> i32 needs { BridgeSys } {
         return 1
     }
     let _ = BridgeSys.atomic_fetch_add_u32_relaxed(fiber + FIBER_REFERENCES, 1)
-    // Completion may race the first finished read while the caller is paused
-    // before the CAS. A successful claim must check it again.
+    // The fiber may have finished before the CAS.
     if BridgeSys.atomic_load_u32_acquire(fiber + FIBER_FINISHED) != 0 {
         fiber_release_raw(fiber)
         return 2
@@ -110,8 +106,7 @@ pub fn fiber_finalize_core(fiber: u64) -> i32 needs { BridgeSys } {
     0
 }
 
-// The departing context remains claimed until execution is off its stack.
-// Runs after either an initial stack entry or a transfer.
+// Releases the departing fiber only once execution is off its stack.
 fn resumed() needs { BridgeSys } {
     let previous = BridgeSys.swap_leaving_fiber(0)
     if previous != 0 {
@@ -251,8 +246,7 @@ pub fn bridge_fiber_start(fiber: u64, start_addr: u64) needs { BridgeSys } {
 
 @c_fn("bridge_fiber_finish", signal_safe: true)
 pub fn bridge_fiber_finish(fiber: u64) -> Action needs { BridgeSys } {
-    // Faults and ExitThread are published to the *current* base. No bridge
-    // resource survives on the terminal stack, which the next worker releases.
+    // Nothing owned by the bridge may remain on this stack, which another worker may free.
     BridgeSys.atomic_store_u32_release(fiber + FIBER_FINISHED, 1)
     let base_call = BridgeSys.read_u64(BridgeSys.base_frame() + FRAME_CALL)
     BridgeSys.memcpy(base_call + CALL_REPLY, fiber + FIBER_CALL + CALL_REPLY, 272)
@@ -296,15 +290,15 @@ pub fn fiber_new_core(spec_addr: u64, reply_addr: u64) -> u64 needs { BridgeSys 
         }
         return 0
     }
-    // `fiber_alloc` zeroed Fiber via calloc. Populate nonzero Cpu/Call/Fiber fields.
+    // `fiber_alloc` returns zeroed memory.
     BridgeSys.write_u64(fiber + FIBER_CPU + CPU_SP, top & 0xffff_ffff_ffff_fff0)
     BridgeSys.write_u64(fiber + FIBER_CPU + CPU_X0, argument)
     BridgeSys.write_u64(fiber + FIBER_CPU + CPU_EXCL_ADDR, std.u64.MAX)
     BridgeSys.write_u64(fiber + FIBER_CALL + CALL_CPU, fiber + FIBER_CPU)
     BridgeSys.write_u64(fiber + FIBER_CALL + CALL_ENTRY, entry)
 
-    // fx controls, r15/r14/r13/r12/rbx/rbp and return PC as consumed by
-    // `.Lswap_stack`. The final pad gives entry SysV `rsp % 16 == 8`.
+    // Frame consumed by `.Lswap_stack` in `asm/gateway.s`: FP controls, r15 to rbp, return PC.
+    // The final pad word leaves rsp % 16 == 8 on entry.
     let stack_top = mapping + mapping_size - 80
     BridgeSys.write_u64(stack_top, 0x037f)
     BridgeSys.write_u64(stack_top + 8, 0x1f80)

@@ -25,13 +25,11 @@ namespace input
 //    misrepresented as being the original software.
 // 3. This notice may not be removed or altered from any source distribution.
 
-/// The game repeats a vibration it wants to last.
+/// The game repeats vibrations it wants to sustain.
 const VIBRATION_NS: u64 = 250_000_000
-/// No use sending changes faster than this, or repeats faster than that.
 const CHANGE_NS: u64 = 10_000_000
 const REPEAT_NS: u64 = 50_000_000
 
-/// What the gamepad should do now, and for how long.
 @derive(Copy, Eq)
 pub struct Shake {
     pub low: u16
@@ -43,13 +41,11 @@ pub struct Shake {
 }
 
 pub struct Rumble {
-    /// What the game asked of each side, and when.
     pub sides: [Vibration; 2]
     at: [u64; 2]
     pub allowed: bool
     sent: Shake
     sent_at: u64
-    /// For the thread with the gamepad to carry out.
     due: Option<Shake>
 }
 
@@ -84,7 +80,6 @@ fn Rumble.update(mut r: Rumble, now: u64, options: Options) {
         let v = r.sides[i]
         let a = unit(v.low)
         let b = unit(v.high)
-        // The heavy motor takes the deep share of both bands, the light one the rest.
         let light_a = lightness(v.low_hz)
         let light_b = lightness(v.high_hz)
         side_low[i] = length(a * (1.0 - light_a), b * (1.0 - light_b))
@@ -96,12 +91,9 @@ fn Rumble.update(mut r: Rumble, now: u64, options: Options) {
             high_hz: v.high_hz
         }
     }
-    // Preserve left/right stereo weighting across the heavy (left) and light (right) grip motors,
-    // while keeping symmetric two-sided hits at 100% full punch.
+    // The heavy motor is on the left and the light one on the right.
     let low = std.f32.max(side_low[0], side_low[1] * 0.65)
     let high = std.f32.max(std.f32.max(side_high[1], side_high[0] * 0.65), side_low[1] * 0.25)
-    // Independent stereo impulse triggers: each trigger carries its own side's crisp high-band
-    // detail plus a touch of low-band impact weight.
     let tl = length(side_high[0] * 0.90, side_low[0] * 0.30)
     let tr = length(side_high[1] * 0.90, side_low[1] * 0.30)
     let on_low = motor(unit(low), curve, strength)
@@ -132,7 +124,6 @@ fn length(a: f32, b: f32) -> f32 {
     std.f32.sqrt(a * a + b * b)
 }
 
-/// 0 up to 160 Hz, 1 from 320 Hz.
 fn lightness(hz: f32) -> f32 {
     if hz > 160.0 { if hz < 320.0 { std.f32.log2(hz / 160.0) } else { 1.0 } } else { 0.0 }
 }
@@ -166,7 +157,6 @@ fn step_of(amplitude: f32) -> u64 {
     step
 }
 
-/// 32 steps for each octave above 10 Hz.
 fn pitch(hz: f32, least: i32, most: i32) -> u32 {
     let code = std.f32.round(std.f32.log2(std.f32.max(hz, 1.0) / 10.0) * 32.0).to_i32()
     clamp_i32(code, least, most).to_u32()
@@ -186,7 +176,7 @@ fn side_bytes(v: Vibration) -> [u8; 4] {
     ]
 }
 
-/// SDL fills in the counter after the report's kind.
+/// SDL fills in the counter in byte 1.
 fn switch_packet(sides: [Vibration; 2]) -> [u8; 10] {
     let l = side_bytes(sides[0])
     let r = side_bytes(sides[1])

@@ -1,8 +1,5 @@
 namespace guest_lift
 
-// Register effect bitset, compare-kind tracking, and writeback fixed-point planner.
-// Mirrors `lifter/src/native/{register_effects,compare,writeback}.rs`.
-
 @derive(Copy, Eq)
 pub struct CpuFields {
     pub w0: u64

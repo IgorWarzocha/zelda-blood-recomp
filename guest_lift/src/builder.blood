@@ -1,10 +1,5 @@
 namespace guest_lift
 
-// Unified single-command guest builder CLI (`guest-lift build`):
-// manifest -> parallel tiered LLVM + shim emit -> in-process guest_image -> asm -> lld link
-// -> execution-product.json -> optional ZELDAHOT01 sidecar.
-// Replaces `compiled-guest/tools/{link_guest,native_emission,native_layout,text_layout}.py`.
-
 pub struct BuildOptions {
     pub exefs_dir: str
     pub patches_path: str
@@ -64,8 +59,6 @@ fn resolve_abs_path(p: str) -> str needs { std.sys.Fs } fails { Error } {
     if p.starts_with("/") {
         return std.path.normalize(p)
     }
-    // `std.sys.cwd()` requires extern service `std.sys.FsSys`; `Fs.resolve(".")`
-    // delegates to `std.sys.cwd()` inside `SystemFs` with no subprocess.
     let cwd = std.sys.Fs.resolve(".") catch {
         std.sys.IoError { .. } => fail err_msg("failed to resolve working directory")
     }
@@ -162,7 +155,6 @@ fn emit_product_json(
     let buf = std.bytes.Bytes.new()
     buf.push_str("{\n")
     buf.push_str("  \"schema\": 1,\n")
-    // tools/run_evidence.py requires backend == "rust-native".
     buf.push_str("  \"backend\": \"rust-native\",\n")
     buf.push_str("  \"emitter\": \"blood-llvm\",\n")
     buf.push_str("  \"opt\": ")
@@ -234,7 +226,6 @@ pub fn run_build_pipeline(opts: BuildOptions) needs { std.sys.Fs, std.sys.Stdio,
         std.sys.IoError { .. } => fail err_msg("failed to create $obj_dir")
     }
 
-    // 1. Optional layout profile (for -O2 hot tier + lld symbol ordering + hot-RX sidecar)
     let profile = match opts.layout_profile {
         .Some(pdir) => {
             log_build("loading layout profile $pdir")
@@ -243,7 +234,6 @@ pub fn run_build_pipeline(opts: BuildOptions) needs { std.sys.Fs, std.sys.Stdio,
         .None => LayoutProfile.empty()
     }
 
-    // 2. In-process manifest generation
     log_build("generating manifest from ${opts.exefs_dir}")
     let layout = compute_layout(opts.exefs_dir)?
     let table = if opts.patches_path.is_empty() {
@@ -259,7 +249,6 @@ pub fn run_build_pipeline(opts: BuildOptions) needs { std.sys.Fs, std.sys.Stdio,
     }
     let manifest_sha = sha256_bytes(manifest_bytes.view_of())
 
-    // 3. Load or synthesize expected.json
     let expected_bytes: Vec<u8> = match opts.expected_path {
         .Some(ep) => {
             std.sys.Fs.read(ep) catch {
@@ -277,7 +266,6 @@ pub fn run_build_pipeline(opts: BuildOptions) needs { std.sys.Fs, std.sys.Stdio,
     }
     let expected_sha = sha256_bytes(expected_bytes.view_of())
 
-    // 4. In-process guest_image ELF metadata compilation
     let built_img = guest_image.compile_bytes(manifest_bytes.view_of(), expected_bytes.view_of(), opts.tick_hz) catch {
         guest_image.Error.Message { detail } => fail err_msg("guest_image failed: $detail")
     }
@@ -287,7 +275,6 @@ pub fn run_build_pipeline(opts: BuildOptions) needs { std.sys.Fs, std.sys.Stdio,
     }
     log_build("image.o (${built_img.module_count} modules, ${built_img.entry_count} entries)")
 
-    // 5. Assemble gateway & continuation ABI shims
     let gateway_obj = std.path.join(work_dir, "gateway.o")
     let continuation_obj = std.path.join(work_dir, "continuation.o")
     let gw_args = ["-c", "-fPIC", opts.gateway_asm.clone(), "-o", gateway_obj.clone()]
@@ -295,7 +282,6 @@ pub fn run_build_pipeline(opts: BuildOptions) needs { std.sys.Fs, std.sys.Stdio,
     run_tool(opts.clang, gw_args, "assemble gateway.s")?
     run_tool(opts.clang, ct_args, "assemble continuation.s")?
 
-    // 6. Parallel tiered LLVM + entry shim emission for every module
     let resolved_cpu = resolve_llvm_cpu(opts.cpu)
     let emitted_objs: Vec<str> = []
     for mi in 0..manifest.modules.len() {
@@ -318,7 +304,6 @@ pub fn run_build_pipeline(opts: BuildOptions) needs { std.sys.Fs, std.sys.Stdio,
         log_build("$mname objects=${res.objects.len()} admitted=${res.admitted} rejected=${res.rejected} hot_cluster=${res.hot_cluster_count}")
     }
 
-    // 7. Write exports.map, link.rsp, and optional symbol ordering file
     let exports_path = std.path.join(work_dir, "exports.map")
     write_text_file(exports_path, exports_map_text())?
 
@@ -380,7 +365,6 @@ pub fn run_build_pipeline(opts: BuildOptions) needs { std.sys.Fs, std.sys.Stdio,
     log_build("linking $so_path")
     run_tool(opts.clang, link_args.view_of(), "lld link")?
 
-    // 8. Inspect linked ELF, write optional ZELDAHOT01 sidecar, and record execution-product.json
     let info = inspect_elf_so(so_path, !profile.symbol_order.is_empty())?
     let so_sha = sha256_file(so_path)?
     if !profile.symbol_order.is_empty() {

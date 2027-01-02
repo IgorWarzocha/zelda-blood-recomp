@@ -1,6 +1,5 @@
 namespace cpu_runtime
 
-// Integer two-register miscellaneous and across-lane AdvSIMD decode/exec.
 // Ported from `lifter/src/runtime/vector_int_misc.rs` (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
 
 @derive(Copy, Eq)

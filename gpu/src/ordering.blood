@@ -1,18 +1,11 @@
 namespace gpu
 
-// What has to finish before the next command may start.
-//
-// Every image the game sees stays in the general layout, so one memory barrier
-// can carry every dependency a command has. Uses add what they need to a
-// `Barrier`, and `emit` records it once and remembers what it settled for
-// everything else. State carries over from one submission to the next: they run
-// in order on one queue.
+// All images stay in GENERAL. State carries across submissions on the one ordered queue.
 
 const VERTEX_INPUT: u64 = vulkan_sys.VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT
     | vulkan_sys.VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT
     | vulkan_sys.VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT
 const DEPTH_STAGES: u64 = vulkan_sys.VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | vulkan_sys.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT
-/// Stages that may depend on one another inside a render pass.
 const PASS_STAGES: u64 = DEPTH_STAGES
     | vulkan_sys.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT
     | vulkan_sys.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT
@@ -41,9 +34,9 @@ const ANY_STAGE: u64 = vulkan_sys.VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT
 const ANY_READ: u64 = vulkan_sys.VK_ACCESS_2_MEMORY_READ_BIT
 const ANY_WRITE: u64 = vulkan_sys.VK_ACCESS_2_MEMORY_WRITE_BIT
 
-// The game's own barrier bits.
+// The game's barrier bits.
 const ORDER_PRIMITIVES: u32 = 0x01
-/// Fragments, and fragments through tiles. Either asks for both.
+/// Fragment and tiled-fragment bits, always treated together.
 const ORDER_FRAGMENTS: u32 = 0x06
 const ORDER_INDIRECT: u32 = 0x08
 const ORDER_TEXTURES: u32 = 0x10
@@ -52,12 +45,11 @@ const ORDER_DEPTH: u32 = 0x80
 const ORDER_ALL: u32 = ORDER_PRIMITIVES | ORDER_FRAGMENTS | ORDER_INDIRECT | ORDER_TEXTURES | ORDER_SHADERS | ORDER_DEPTH
 priv const DOMAINS: [u32; 6] = [ORDER_PRIMITIVES, ORDER_FRAGMENTS, ORDER_INDIRECT, ORDER_TEXTURES, ORDER_SHADERS, ORDER_DEPTH]
 
-/// Dependencies gathered for one command.
 @derive(Copy)
 pub struct Barrier {
     pub before: Use = Use { stages: 0, access: 0 }
     pub after: Use = Use { stages: 0, access: 0 }
-    /// Something in it reaches beyond the pixels a pass orders by itself.
+    /// Cannot be satisfied inside a render pass.
     pub outside: bool = false
 }
 
@@ -65,7 +57,6 @@ pub fn Barrier.is_empty(b: Barrier) -> bool {
     b.before.stages == 0 || b.after.stages == 0
 }
 
-/// Whether it can be recorded without ending the render pass.
 pub fn Barrier.fits_pass(b: Barrier) -> bool {
     !b.outside
 }
@@ -80,29 +71,25 @@ fn Barrier.add(mut b: Barrier, before: Use, after: Use) {
     }
 }
 
-/// Written memory that a later command may still depend on.
 @derive(Copy)
 priv struct Written {
     low: u64
     high: u64
     by: Use
-    /// Stages that already come after it and see it.
+    /// Stages the write is already visible to.
     seen: u64
 }
 
 @derive(Copy)
 priv struct ImageUse {
     image: u64
-    /// Union of `VkImageAspectFlags` seen for this image; 0 falls back to a memory barrier.
+    /// 0 falls back to a global memory barrier.
     aspect: u32
     written: Use
-    /// Stages that already come after the last write and see it.
     seen: u64
-    /// Stages that have read it since.
     read: u64
-    /// The last write belongs to the command being gathered, after its barrier.
+    /// The write belongs to the command being gathered.
     coming: bool
-    /// Present in `Ordering.fresh_indices`.
     in_fresh: bool
 }
 
@@ -114,7 +101,6 @@ priv struct PendingImage {
     after: Use
 }
 
-/// Opt-in per-interval Vulkan recording counters (`ZELDA_GPU_STATS=1`).
 @derive(Copy)
 pub struct GpuStats {
     pub enabled: bool = false
@@ -158,45 +144,34 @@ pub struct Ordering {
     writes: Vec<Written>
     writes_lo: u64
     writes_hi: u64
-    /// Stages that read memory by name since they were last waited for.
-    /// Overwriting waits for them all, as the game's own hardware does when it
-    /// switches from drawing to copying.
+    /// Stages that read memory since they were last waited on; any overwrite waits for all of them.
     reading: u64
-    /// Stages that already come after all of those.
     waited: u64
-    /// Those of the command being gathered, which its barrier does not cover.
+    /// Reads of the command being gathered, not covered by its barrier.
     coming: u64
     images: Vec<ImageUse>
-    /// Map from `VkImage` handle to index in `images`.
     image_index: Map<u64, u64>
-    /// Indices in `images` with `written.stages != 0 && (shaders & ~seen) != 0`.
+    /// Images whose last write some shader stage has not seen.
     fresh_indices: Vec<u64>
-    /// Indices in `images` with `coming == true`.
     coming_indices: Vec<u64>
-    /// Per-image barriers gathered for the next `emit`.
     pending_images: Vec<PendingImage>
-    /// Scratch buffer for `cmd_pipeline_barrier2`.
     vk_images: Vec<vulkan_sys.VkImageMemoryBarrier2>
-    /// Shader stages that wrote through addresses since each of the game's
-    /// kinds of barrier was last honoured.
+    /// Per `DOMAINS` entry: shader stages that wrote through addresses since that barrier was honoured.
     unordered: [u64; 6]
-    /// Shader stages that wrote through addresses since copies last waited.
+    /// Shader stages that wrote through addresses since transfers last waited.
     stored: u64
-    /// Timeline value of the latest shader storage write (`stored != 0`).
+    /// Submission of the latest such write; 0 if unknown.
     stored_at: u64
-    /// Timeline value of the latest draw/dispatch that may have read images through the heap.
+    /// Latest submission that may have accessed images through the heap.
     pub sampled_at: u64
-    /// The game's barriers not yet honoured.
+    /// Game barriers not yet honoured.
     asked: u32
-    /// Copies since the last barrier that showed them to drawing.
+    /// Pending visibility of transfers.
     copied: bool
-    /// Copies into brand-new operand bump memory since the last barrier that showed them.
     operand_copied: bool
-    /// Copies into the descriptor heap or its sidebands since the last shader barrier.
     heap_copied: bool
     /// Attachments written since fragments were last ordered.
     drawn: bool
-    /// The game's memory was written and the processor may read it.
     guest_written: bool
 }
 
@@ -253,7 +228,6 @@ pub fn shader_stages(c: Caps) -> u64 {
     stages
 }
 
-/// Memory about to be read.
 @inline
 pub fn Ordering.read(mut o: Ordering, place: u64, bytes: u64, by: Use, mut b: Barrier) {
     o.coming |= by.stages
@@ -262,7 +236,6 @@ pub fn Ordering.read(mut o: Ordering, place: u64, bytes: u64, by: Use, mut b: Ba
     }
 }
 
-/// Smallest index whose entry ends strictly after `place`, or `o.writes.len()`.
 priv fn Ordering.first_after(o: Ordering, place: u64) -> u64 {
     let lo: u64 = 0
     let hi = o.writes.len()
@@ -277,7 +250,6 @@ priv fn Ordering.first_after(o: Ordering, place: u64) -> u64 {
     lo
 }
 
-/// Whoever has seen a write must still wait to replace it.
 priv fn Ordering.after_writes(o: Ordering, place: u64, bytes: u64, by: Use, replaces: bool, mut b: Barrier) {
     if bytes == 0 || o.writes.len() == 0 {
         return
@@ -300,8 +272,7 @@ priv fn Ordering.after_writes(o: Ordering, place: u64, bytes: u64, by: Use, repl
     }
 }
 
-/// Memory about to be written. Say `wrote` after its barrier is recorded, so
-/// that two ranges of one command never wait for each other.
+/// Call `wrote` after `emit`, so ranges of one command don't wait on each other.
 pub fn Ordering.write(o: Ordering, place: u64, bytes: u64, by: Use, mut b: Barrier) {
     if bytes == 0 {
         return
@@ -312,8 +283,7 @@ pub fn Ordering.write(o: Ordering, place: u64, bytes: u64, by: Use, mut b: Barri
     o.after_writes(place, bytes, by, true, mut b)
 }
 
-/// Private host buffer about to be written; never read by named guest/draw
-/// stages, so it only orders against prior writes to the same range.
+/// Only for private buffers no tracked reader touches.
 pub fn Ordering.write_private(o: Ordering, place: u64, bytes: u64, by: Use, mut b: Barrier) {
     if bytes == 0 {
         return
@@ -332,7 +302,7 @@ priv fn Ordering.sync_write_bounds(mut o: Ordering) {
     }
 }
 
-/// Remember a write, keeping `o.writes` disjoint and sorted by `low`.
+/// Keeps `writes` disjoint and sorted by `low`.
 pub fn Ordering.wrote(mut o: Ordering, place: u64, bytes: u64, by: Use) {
     if bytes == 0 {
         return
@@ -342,7 +312,6 @@ pub fn Ordering.wrote(mut o: Ordering, place: u64, bytes: u64, by: Use) {
         o.guest_written = true
     }
     let n = o.writes.len()
-    // Fast path: empty or strictly after every existing write.
     if n == 0 || place >= o.writes_hi {
         if n > 0 {
             let last = o.writes[n - 1]
@@ -444,12 +413,10 @@ priv fn Ordering.add_image_barrier(mut o: Ordering, image: u64, aspect: u32, bef
     o.pending_images.push(PendingImage { image, aspect, before, after })
 }
 
-/// An image about to be used by name, not through the descriptor heap.
 pub fn Ordering.image(mut o: Ordering, image: u64, by: Use, writes: bool, mut b: Barrier) {
     o.image_aspect(image, 0, by, writes, mut b)
 }
 
-/// Like `image`, emitting a per-image `VkImageMemoryBarrier2` when `aspect` is known.
 pub fn Ordering.image_aspect(mut o: Ordering, image: u64, aspect: u32, by: Use, writes: bool, mut b: Barrier) {
     let at = o.find_image(image)
     if aspect != 0 {
@@ -458,8 +425,7 @@ pub fn Ordering.image_aspect(mut o: Ordering, image: u64, aspect: u32, by: Use, 
     let known = o.images[at].aspect
     let u = o.images[at]
     if u.written.stages != 0 && (writes || by.stages & ~u.seen != 0) {
-        // A stage in seen can use either descriptor without another barrier.
-        // Storage visibility alone does not cover a later sampled read.
+        // A stage in `seen` must be covered for both sampled and storage reads.
         let after = if !writes && by.access & SHADER_READS != 0 {
             Use { access: by.access | SHADER_READS, ..by }
         } else { by }
@@ -517,7 +483,6 @@ priv fn fixup_index_vec(mut xs: Vec<u64>, removed: u64, last: u64) {
     xs.truncate(kept)
 }
 
-/// The image is gone, or its handle means something new.
 pub fn Ordering.forget(mut o: Ordering, image: u64) {
     let .Some(at) = o.image_index.remove(image) else {
         if !o.pending_images.is_empty() {
@@ -539,15 +504,12 @@ pub fn Ordering.forget(mut o: Ordering, image: u64) {
     }
 }
 
-/// Shaders at these stages may sample any image, so every image written must be
-/// ready for them. `except` are about to be drawn to and not sampled.
+/// `except`: attachments about to be drawn to and not sampled.
 pub fn Ordering.sample(o: Ordering, stages: u64, except: [u64], mut b: Barrier) {
     o.sample_in(stages, except, [], mut b)
 }
 
-/// Like `sample`, staying inside the open render pass with `BY_REGION` only
-/// for framebuffer-local feedback reads of attachments listed in `local_in_pass`
-/// when `VK_KHR_dynamic_rendering_local_read` is enabled.
+/// Only `local_in_pass` attachments may be ordered within the pass.
 pub fn Ordering.sample_in(o: Ordering, stages: u64, except: [u64], local_in_pass: [u64], mut b: Barrier) {
     if stages == 0 || o.fresh_indices.is_empty() {
         return
@@ -566,8 +528,7 @@ pub fn Ordering.sample_in(o: Ordering, stages: u64, except: [u64], local_in_pass
     }
 }
 
-/// Like `sample_in`, emitting per-image `VkImageMemoryBarrier2` barriers for
-/// images whose aspect is known so GFX12 keeps L2 coherency without global flushes.
+/// Per-image barriers let GFX12 avoid global flushes.
 pub fn Ordering.sample_images_in(mut o: Ordering, stages: u64, except: [u64], local_in_pass: [u64], mut b: Barrier) {
     if stages == 0 || o.fresh_indices.is_empty() {
         return
@@ -602,17 +563,14 @@ priv fn listed(images: [u64], image: u64) -> bool {
     false
 }
 
-/// A render pass opens that writes attachments.
 pub fn Ordering.drawing(mut o: Ordering) {
     o.drawn = true
 }
 
-/// An attachment the render pass that just ended wrote.
 pub fn Ordering.drew(mut o: Ordering, image: u64, by: Use) {
     o.drew_aspect(image, 0, by)
 }
 
-/// Like `drew`, recording the image's `VkImageAspectFlags` for per-image barriers.
 pub fn Ordering.drew_aspect(mut o: Ordering, image: u64, aspect: u32, by: Use) {
     let at = o.find_image(image)
     let prev = o.images[at]
@@ -624,7 +582,6 @@ pub fn Ordering.drew_aspect(mut o: Ordering, image: u64, aspect: u32, by: Use) {
     o.drawn = true
 }
 
-/// Shaders at these stages may have written anywhere through an address.
 pub fn Ordering.shaders_wrote(mut o: Ordering, stages: u64) {
     for d in mut o.unordered {
         d |= stages
@@ -633,8 +590,6 @@ pub fn Ordering.shaders_wrote(mut o: Ordering, stages: u64) {
     o.guest_written = true
 }
 
-/// Like `shaders_wrote`, also recording the submission timeline value `at` so
-/// async compute knows whether the write belongs to an earlier submitted batch.
 pub fn Ordering.shaders_wrote_at(mut o: Ordering, stages: u64, at: u64) {
     o.shaders_wrote(stages)
     if at > o.stored_at {
@@ -642,29 +597,24 @@ pub fn Ordering.shaders_wrote_at(mut o: Ordering, stages: u64, at: u64) {
     }
 }
 
-/// Record that a draw or dispatch at submission `at` may read sampled/storage images.
 pub fn Ordering.note_sampled(mut o: Ordering, at: u64) {
     if at > o.sampled_at {
         o.sampled_at = at
     }
 }
 
-/// A copy or fill of ours wrote memory the game may use next.
 pub fn Ordering.copy_wrote(mut o: Ordering) {
     o.copied = true
 }
 
-/// A copy of ours wrote brand-new bump-allocated operand memory.
 pub fn Ordering.operand_copy_wrote(mut o: Ordering) {
     o.operand_copied = true
 }
 
-/// A copy of ours wrote into the descriptor heap or its sidebands.
 pub fn Ordering.heap_copy_wrote(mut o: Ordering) {
     o.heap_copied = true
 }
 
-/// The game asked for an ordering. Honour it when something needs it.
 pub fn Ordering.ask(mut o: Ordering, bits: u32) {
     let all = bits & ORDER_ALL
     if all & ORDER_FRAGMENTS != 0 {
@@ -673,7 +623,6 @@ pub fn Ordering.ask(mut o: Ordering, bits: u32) {
     o.asked |= all
 }
 
-/// Copies of ours come after everything shaders wrote, asked or not.
 pub fn Ordering.after_shaders(mut o: Ordering, mut b: Barrier) {
     if o.stored != 0 {
         if o.stats.enabled { o.stats.mem_after_shaders += 1 }
@@ -692,7 +641,6 @@ pub fn Ordering.after_shaders(mut o: Ordering, mut b: Barrier) {
     }
 }
 
-/// Show copies to whatever draws or dispatches next.
 @inline
 pub fn Ordering.show_copies(mut o: Ordering, mut b: Barrier) {
     if o.copied {
@@ -723,7 +671,6 @@ pub fn Ordering.show_copies(mut o: Ordering, mut b: Barrier) {
     }
 }
 
-/// Add the game's own barriers that the next command falls under.
 pub fn Ordering.honour(mut o: Ordering, kinds: u32, sampled: u64, except: [u64], mut b: Barrier) {
     o.honour_in(kinds, sampled, except, [], mut b)
 }
@@ -735,7 +682,6 @@ pub fn Ordering.honour_in(mut o: Ordering, kinds: u32, sampled: u64, except: [u6
     }
     o.asked = o.asked & ~due
     let before = Use { stages: 0, access: 0 }
-    // Only a kind with something to wait for makes anything wait.
     let live: u32 = 0
     for i in 0..6 {
         if due & DOMAINS[i] != 0 && o.unordered[i] != 0 {
@@ -792,19 +738,16 @@ pub fn Ordering.honour_in(mut o: Ordering, kinds: u32, sampled: u64, except: [u6
     b.add(before, after)
 }
 
-/// Everything before, visible to everything after.
 pub fn Barrier.everything() -> Barrier {
     Barrier { before: Use { stages: ANY_STAGE, access: ANY_WRITE }, after: Use { stages: ANY_STAGE, access: ANY_READ | ANY_WRITE }, outside: true }
 }
 
-/// Whether a barrier covers a use.
 priv fn covers(have: Use, need: Use) -> bool {
     let stages = have.stages & ANY_STAGE != 0 || need.stages & ~have.stages == 0
     stages && (have.access & ANY_WRITE != 0 || need.access & ~have.access == 0)
 }
 
-/// Record the barrier gathered for a command, right before the command. Call it
-/// even when the barrier is empty.
+/// Must be called before each command, even with an empty barrier.
 @inline
 pub fn Ordering.emit(
     mut o: Ordering,
@@ -827,8 +770,6 @@ pub fn Ordering.emit(
     o.emit_buffers(command, b, in_pass, [], mut a)
 }
 
-/// Like `emit`, folding additional buffer barriers into the same
-/// `vkCmdPipelineBarrier2` call.
 pub fn Ordering.emit_buffers(
     mut o: Ordering,
     command: u64,
@@ -894,7 +835,7 @@ pub fn Ordering.emit_buffers(
         info.p_image_memory_barriers = vulkan_sys.VkImageMemoryBarrier2.put_all(o.vk_images, mut a)
     }
     vulkan_sys.VulkanRaw.cmd_pipeline_barrier2(command, info.put(mut a))
-    // Inside a pass it orders only what falls on the same pixels.
+    // In-pass barriers are per-pixel, so they settle nothing globally.
     if !in_pass {
         if has_imgs {
             let saw_read = false
@@ -941,7 +882,6 @@ priv fn Ordering.compact_fresh(mut o: Ordering) {
     o.fresh_indices.truncate(kept)
 }
 
-/// What was gathered now counts as done, after the barrier.
 priv fn Ordering.command_follows(mut o: Ordering) {
     if !o.pending_images.is_empty() {
         o.pending_images.clear()
@@ -956,7 +896,6 @@ priv fn Ordering.command_follows(mut o: Ordering) {
     }
 }
 
-/// Work out what a recorded barrier settled for uses it was not made for.
 priv fn Ordering.settle(mut o: Ordering, b: Barrier) {
     let whole = b.after.stages & ANY_STAGE != 0
     let stages = if whole { std.u64.MAX } else { b.after.stages }
@@ -1014,8 +953,6 @@ priv fn Ordering.settle(mut o: Ordering, b: Barrier) {
             let u = o.images[idx]
             if u.written.stages != 0 {
                 if !u.coming && covers(b.before, u.written) {
-                    // As with a per-image barrier, these stages can now sample
-                    // without revisiting the image before its next overwrite.
                     o.images[idx].seen |= stages & shaders
                     o.images[idx].read |= stages & shaders
                 }
@@ -1056,8 +993,6 @@ priv fn Ordering.settle(mut o: Ordering, b: Barrier) {
     }
 }
 
-/// Let the processor see what the card wrote in the game's memory. Belongs at
-/// the end of a submission.
 pub fn Ordering.show_processor(mut o: Ordering, mut b: Barrier) {
     if o.guest_written {
         o.guest_written = false

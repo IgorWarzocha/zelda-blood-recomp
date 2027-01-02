@@ -1,9 +1,6 @@
 namespace gpu
 
-// Images in the card's own memory.
-
 pub struct ImageSpec {
-    /// `VK_IMAGE_TYPE_*`.
     pub kind: u32 = vulkan_sys.VK_IMAGE_TYPE_2D
     pub format: u32
     pub width: u32
@@ -13,13 +10,10 @@ pub struct ImageSpec {
     pub layers: u32 = 1
     pub samples: u32 = 1
     pub cube: bool = false
-    /// Copying in and out is always possible.
+    /// Transfer usage is always added.
     pub usage: u32
-    /// Other formats it will be viewed as.
     pub view_formats: Vec<u32> = []
-    /// It may be viewed as any format its own can be.
     pub any_view: bool = false
-    /// Share with the async compute family when one exists (`CONCURRENT`).
     pub concurrent: bool = false
 }
 
@@ -35,10 +29,9 @@ pub struct Image {
     pub layers: u32
     pub samples: u32
     pub aspect: u32
-    /// What the driver agreed to, which can be less than was asked.
+    /// May be less than requested.
     pub usage: u32
     pub memory: Allocation
-    /// Created with `VK_SHARING_MODE_CONCURRENT` across graphics and compute families.
     pub concurrent: bool = false
 }
 
@@ -66,14 +59,12 @@ priv fn valid(s: ImageSpec) -> bool {
     }
 }
 
-/// Whether whole blocks of a compressed image can be drawn as single pixels.
-/// The card cannot do it in volumes with blocks of 16 bytes.
+/// The card cannot render to block views of 3D images with 16-byte blocks.
 pub fn draws_blocks(format: u32, kind: u32) -> bool {
     let .Some(b) = format_block(format) else { return false }
     b.width > 1 && (kind == vulkan_sys.VK_IMAGE_TYPE_2D || (kind == vulkan_sys.VK_IMAGE_TYPE_3D && b.bytes == 8))
 }
 
-/// Whether the driver takes an image like this.
 priv fn supported(
     device: Device,
     info: vulkan_sys.VkImageCreateInfo,
@@ -124,7 +115,6 @@ pub fn Image.new(
     if blocks {
         info.flags |= vulkan_sys.VK_IMAGE_CREATE_BLOCK_TEXEL_VIEW_COMPATIBLE_BIT
     }
-    // Lets a slice of a 3D image be drawn to.
     if s.kind == vulkan_sys.VK_IMAGE_TYPE_3D && s.usage & color != 0 {
         info.flags |= vulkan_sys.VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT
     }
@@ -157,8 +147,7 @@ pub fn Image.new(
     if device.caps.feedback && !blocks && s.usage & vulkan_sys.VK_IMAGE_USAGE_SAMPLED_BIT != 0 && s.usage & drawn != 0 {
         info.usage |= vulkan_sys.VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT
     }
-    // The question is about the compressed format, which nothing can draw to,
-    // though its plain block view may be.
+    // Only the uncompressed block view is an attachment, so retry the query without that usage.
     let through_blocks = blocks && s.usage & color != 0
     if !supported(device, info, info.usage, mut a)
         && !(through_blocks && supported(device, info, info.usage & (std.u32.MAX ^ color), mut a)) {
@@ -209,7 +198,6 @@ pub fn Image.new(
     }
 }
 
-/// Every part of the image.
 pub fn Image.whole(i: Image) -> vulkan_sys.VkImageSubresourceRange {
     let range = vulkan_sys.VkImageSubresourceRange.empty()
     range.aspect_mask = i.aspect
@@ -218,7 +206,6 @@ pub fn Image.whole(i: Image) -> vulkan_sys.VkImageSubresourceRange {
     range
 }
 
-/// Describe a view, to encode as a descriptor or to create for drawing.
 pub fn Image.view_info(i: Image, view_type: u32, format: u32) -> vulkan_sys.VkImageViewCreateInfo {
     let info = vulkan_sys.VkImageViewCreateInfo.empty()
     info.image = i.raw
@@ -228,7 +215,6 @@ pub fn Image.view_info(i: Image, view_type: u32, format: u32) -> vulkan_sys.VkIm
     info
 }
 
-/// The GPU must be finished with it.
 pub fn Image.destroy(
     move i: Image,
     device: Device,

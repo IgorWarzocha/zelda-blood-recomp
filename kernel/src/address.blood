@@ -1,9 +1,7 @@
 namespace kernel
 
-// Address-arbiter SVCs:
-// - WaitForAddress (0x34): IfLessThan (0), IfLessThanDecrement (1), IfEqual (2), IfEqual64 (3)
-// - SignalToAddress (0x35): Wake (0), IncrementIfEqual (1), ModifyByWaiters (2)
-// Mirrors `kernel/src/address.rs`.
+// Wait kinds: 0 if less, 1 if less then decrement, 2 if equal, 3 if equal as 64 bits.
+// Signal kinds: 0 wake, 1 increment if equal, 2 adjust by waiter count.
 
 pub fn Kernel.svc_address(
     mut k: Kernel,

@@ -1,36 +1,32 @@
 namespace guest_bridge
 
-// Per-entry bridge frame on the guest stack (`gateway.s:.Lenter`, 256 bytes).
-
 pub const RET_HOST: u64 = 0x70200ff000
 
-/// Exact 256-byte frame allocated by `gateway.s:.Lenter` (`subq $256, %rsp`).
-/// `stop` MUST be at offset 0 (passed directly to `__wrap__setjmp`).
+/// `.Lenter` in `asm/gateway.s` allocates 256 bytes and passes offset 0 to `__wrap__setjmp`.
 @repr(C)
 @derive(Copy)
 pub struct Frame {
-    pub stop: [u64; 8]               //   0..64
-    pub call: u64                    //  64..72
-    pub previous: u64                //  72..80
-    pub caller_fp: u32               //  80..84
-    pub clock_stride: u32            //  84..88
-    pub checkpoint_after_ns: u64     //  88..96
-    pub last_clock_ns: u64           //  96..104
-    pub counters: Counters           // 104..184
-    pub first_override: u64          // 184..192
-    pub lease: u64                   // 192..200
-    pub recorder: u64                // 200..208
-    pub stop_word: u64               // 208..216
-    pub saved_base: u64              // 216..224
-    pub saved_pc: u64                // 224..232
-    pub saved_lr: u64                // 232..240
-    pub saved_jumps: u64             // 240..248
-    pub fused: u8                    // 248
-    pub leaf_clock_failed: u8        // 249
-    pub _pad: [u8; 6]                // 250..256
+    pub stop: [u64; 8]
+    pub call: u64
+    pub previous: u64
+    pub caller_fp: u32
+    pub clock_stride: u32
+    pub checkpoint_after_ns: u64
+    pub last_clock_ns: u64
+    pub counters: Counters
+    pub first_override: u64
+    pub lease: u64
+    pub recorder: u64
+    pub stop_word: u64
+    pub saved_base: u64
+    pub saved_pc: u64
+    pub saved_lr: u64
+    pub saved_jumps: u64
+    pub fused: u8
+    pub leaf_clock_failed: u8
+    pub _pad: [u8; 6]
 }
 
-// Byte offsets into `Frame` (for cold/aliasing-safe raw-address helpers).
 pub const FRAME_STOP: u64 = 0
 pub const FRAME_CALL: u64 = 64
 pub const FRAME_PREVIOUS: u64 = 72
@@ -82,8 +78,7 @@ pub fn enter_begin_core(
     let c = BridgeSys.read_u64(call_addr + CALL_CPU)
     let previous = BridgeSys.current_frame()
     let saved_base = BridgeSys.base_frame()
-    // A new fiber starts with guest FP state. Its host is the receiving
-    // worker's base, not the environment installed on the new stack.
+    // A new fiber starts in guest FP state, so its host state comes from the receiving worker's base frame.
     let caller_fp = if previous == 0 && saved_base != 0 {
         BridgeSys.read_u32(saved_base + FRAME_CALLER_FP)
     } else {

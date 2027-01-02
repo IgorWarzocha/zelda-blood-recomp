@@ -1,20 +1,16 @@
 namespace lifted
 
-// The lifted game library: what it was built from and its startup switches.
-
-/// Guest counter ticks per second the rest of the host is written for.
 pub const TICK_HZ: u64 = 31_250_000
 
 pub struct Error { pub detail: str }
 
-/// One game module at the address its code was lifted for.
 pub struct Module {
     pub name: str
     pub base: u64
     pub size: u64
 }
 
-/// A word the build replaced: written over the image before it is sealed.
+/// Applied to the image before it is sealed.
 @repr(C)
 @derive(Copy, Eq)
 pub struct Patch {
@@ -23,14 +19,12 @@ pub struct Patch {
     pub replacement: u32
 }
 
-/// A group of patches that can be switched at startup.
 pub struct PatchSet {
     pub name: str
     pub variable: str
     pub default_on: bool
 }
 
-/// Where a patch set keeps its scene parameters inside the patch page.
 @derive(Copy, Eq)
 pub struct SceneParameters {
     pub set: u32
@@ -39,12 +33,11 @@ pub struct SceneParameters {
 
 pub struct PatchTable {
     pub sets: Vec<PatchSet>
-    /// Guest page the lifted patch code reads its parameters from; 0 for none.
+    /// Guest page of patch parameters, or 0 for none.
     pub page: u64
     pub scene: Option<SceneParameters>
 }
 
-/// A file the library was built from.
 pub struct Source {
     pub name: str
     pub sha256: str
@@ -107,7 +100,6 @@ priv struct RawTable {
     scene_offset: u32
 }
 
-/// The text a C buffer holds up to its NUL.
 fn c_text(bytes: [u8]) -> str {
     let n: u64 = 0
     while n < bytes.len() && bytes[n] != 0 {
@@ -122,8 +114,7 @@ priv fn text(address: u64) -> str needs { LiftedRaw } {
     std.text.from_utf8_lossy(out[0..n])
 }
 
-/// Load the lifted library. One per process; guest time starts at `epoch_ns`
-/// on the host's monotonic clock.
+/// One per process. `epoch_ns` is the host monotonic time at which guest time starts.
 pub fn open(path: str, epoch_ns: u64) -> Library needs { LiftedRaw, std.Unsafe } fails { Error } {
     let why = [0u8; 256]
     let opened = provide { std.mem.Arena } {
@@ -178,7 +169,7 @@ priv fn patch_table() -> PatchTable needs { LiftedRaw, std.Unsafe } fails { Erro
     PatchTable { sets, page: raw.page, scene }
 }
 
-/// Choose the patch sets, one flag each, before any guest code runs.
+/// One flag per patch set, before any guest code runs.
 pub fn configure_patches(on: [bool]) -> () needs { LiftedRaw } fails { Error } {
     let flags: Vec<u8> = []
     for flag in on {
@@ -189,17 +180,15 @@ pub fn configure_patches(on: [bool]) -> () needs { LiftedRaw } fails { Error } {
     }
 }
 
-/// Guest addresses the host answers itself, sorted. Once, before any lane.
+/// Sorted guest addresses the host handles. Call once, before any lane.
 pub fn answer(addresses: [u64]) needs { LiftedRaw } {
     LiftedRaw.answer(addresses)
 }
 
-/// Make every guest thread return from its call at its next chance.
 pub fn stop(code: u32) needs { LiftedRaw } {
     LiftedRaw.stop(code)
 }
 
-/// The guest's counter now.
 pub fn ticks() -> u64 needs { LiftedRaw } {
     LiftedRaw.ticks()
 }

@@ -1,8 +1,6 @@
 namespace fs
 
-// Guest `nn::fs::DirectoryEntry`.
-// The name occupies 769 bytes with a trailing NUL. `kind` is at 0x304 and
-// `size` at 0x308. The whole record is 0x310 bytes.
+// DirectoryEntry has the 0x310-byte guest layout of nn::fs::DirectoryEntry.
 
 pub const DIRECTORY_ENTRY_NAME_CAP: u64 = 768
 pub const DIRECTORY_ENTRY_NAME_BUF: u64 = 769

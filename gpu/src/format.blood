@@ -1,6 +1,6 @@
 namespace gpu
 
-// Sizes and families of Vulkan formats, by their fixed numbers.
+// Numbers are raw `VkFormat` values.
 
 @derive(Copy, Eq, Show)
 pub struct Block {
@@ -13,7 +13,6 @@ priv fn within(f: u32, first: u32, last: u32) -> bool {
     f >= first && f <= last
 }
 
-/// Bytes per texel of an uncompressed colour format.
 pub fn texel_bytes(f: u32) -> Option<u32> {
     if f == 1 || within(f, 9, 15) {
         .Some(1)
@@ -43,7 +42,6 @@ pub fn texel_bytes(f: u32) -> Option<u32> {
 priv const ASTC_WIDTH: [u32; 14] = [4, 5, 5, 6, 6, 8, 8, 8, 10, 10, 10, 10, 12, 12]
 priv const ASTC_HEIGHT: [u32; 14] = [4, 4, 5, 5, 6, 5, 6, 8, 5, 6, 8, 10, 10, 12]
 
-/// The smallest unit of a colour format that can be copied.
 pub fn format_block(f: u32) -> Option<Block> {
     if within(f, 157, 184) {
         let size = ((f - 157) / 2).to_u64()
@@ -61,8 +59,7 @@ pub fn format_block(f: u32) -> Option<Block> {
     .None
 }
 
-/// The block of one plane as copies see it, which for depth is not always how
-/// the card stores it.
+/// Sizes as buffer copies see them, not as the card stores depth.
 pub fn plane_block(f: u32, aspect: u32) -> Option<Block> {
     if aspect == vulkan_sys.VK_IMAGE_ASPECT_COLOR_BIT {
         return format_block(f)
@@ -94,7 +91,6 @@ pub fn format_aspect(f: u32) -> u32 {
     }
 }
 
-/// Whether a plain view of `view` covers one compressed block of `base`.
 fn views_blocks(base: u32, view: u32) -> bool {
     if format_block(base) is .Some(b) {
         if format_block(view) is .Some(v) {
@@ -104,7 +100,6 @@ fn views_blocks(base: u32, view: u32) -> bool {
     false
 }
 
-/// Whether an image of one format can be viewed as the other.
 pub fn formats_alias(base: u32, view: u32) -> bool {
     if base == view || views_blocks(base, view) {
         return true
@@ -119,7 +114,6 @@ pub fn formats_alias(base: u32, view: u32) -> bool {
     texel_bytes(base).is_some() && texel_bytes(base) == texel_bytes(view)
 }
 
-/// What the numbers in a colour format are to a shader.
 @derive(Copy, Eq)
 pub enum Numbers {
     Fraction
@@ -128,7 +122,7 @@ pub enum Numbers {
 }
 
 pub fn numeric_class(f: u32) -> Numbers {
-    // Formats come in runs that list the same kinds in the same order.
+    // Position within each run of VkFormats: 4 is UINT, 5 is SINT.
     let kind = if within(f, 9, 57) {
         (f - 9) % 7
     } else if within(f, 58, 69) {

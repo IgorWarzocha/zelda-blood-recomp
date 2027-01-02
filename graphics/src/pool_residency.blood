@@ -1,7 +1,6 @@
 namespace graphics
 
-// A physical guest chunk can belong to multiple pools, including pools with
-// no mapped address. Redirecting a view does not release its source pool.
+// Ownership counts pools, mapped or not. Redirecting a mapping does not release its source pool.
 @derive(Copy)
 struct LastUse {
     index: u64

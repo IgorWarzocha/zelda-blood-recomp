@@ -1,8 +1,5 @@
 namespace guest_lift
 
-// ELF64 DSO inspection, optional perf-based layout profile loading (replacing
-// `compiled-guest/tools/{text_layout,native_layout}.py`), and ZELDAHOT01 hot-RX sidecar emission.
-
 pub const HOT_RX_PAGE_SIZE: u64 = 2u64 * 1024u64 * 1024u64
 pub const HOT_RX_MAX_PAGES: u64 = 16u64
 
@@ -171,7 +168,6 @@ pub fn inspect_elf_so_bytes(b: [u8], label: str, with_symbols: bool) -> ElfSoInf
         fail err_msg("invalid ELF64 program header table in $label")
     }
 
-    // Validate section headers first so SHN_XINDEX / e_shnum == 0 escapes can read shdr[0].
     let e_shnum: u64 = 0u64
     let sh0_info: u64 = 0u64
     if e_shoff != 0u64 {
@@ -383,7 +379,6 @@ pub fn load_layout_profile(profile_dir: str, profile_dso_opt: Option<str>) -> La
     let maps_bytes = std.sys.Fs.read(std.path.join(prof_sub, "maps-at-trigger-private.json")) catch {
         std.sys.IoError { .. } => fail err_msg("missing maps-at-trigger-private.json in $prof_sub")
     }
-    // Locate the matching executable owner mapping for orig_path.
     let map_start: u64 = 0u64
     let map_end: u64 = 0u64
     let map_foff: u64 = 0u64
@@ -490,7 +485,6 @@ pub fn load_layout_profile(profile_dir: str, profile_dso_opt: Option<str>) -> La
     for i in 0..ranked.len() {
         let (nm, cnt) = ranked[i]
         symbol_order.push(nm.clone())
-        // Promote functions covering the top 85% of samples (capped at 512) to -O2.
         if hot_pcs.len() < 512u64 && hot_acc * 100u64 < total_samples * 85u64 {
             if parse_guest_symbol_pc(nm) is .Some(pc) {
                 hot_pcs.insert(pc)

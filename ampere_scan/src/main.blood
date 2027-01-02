@@ -1,9 +1,5 @@
 namespace ampere_scan
 
-// CONTROL CODE OUTPUT      compile a captured shader and write its SPIR-V
-// inspect CONTROL CODE     print the source analysis
-// flow CONTROL CODE        print the structured plan
-// verify SHARD             recompile a tools/shader_corpus shard and compare
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()

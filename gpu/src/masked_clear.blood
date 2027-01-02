@@ -1,13 +1,12 @@
 namespace gpu
 
-// Clearing only some channels, or some stencil bits. A clear replaces them
-// all, so these are drawn through a write mask instead.
+// Vulkan clears ignore write masks, so partial clears are drawn.
 
 @derive(Copy)
 priv struct MaskPipeline {
     format: u32
     samples: u32
-    /// Channels, or zero for stencil.
+    /// 0 for stencil.
     mask: u32
     raw: u64
 }
@@ -101,8 +100,7 @@ priv fn MaskedClears.pipeline(
     raw
 }
 
-/// Inside a pass whose only attachment is the one to clear. For stencil,
-/// `mask` is zero and `value` holds the bits and which of them to write.
+/// The pass's only attachment must be the target. `mask` 0 means stencil, with value and write mask in `value[0..2]`.
 fn MaskedClears.draw(
     mut m: MaskedClears,
     mut g: Gpu,

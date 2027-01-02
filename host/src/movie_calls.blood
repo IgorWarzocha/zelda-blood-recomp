@@ -1,8 +1,5 @@
 namespace host
 
-// The SDK's movie functions: AV1 decoders, the pools their pictures are read
-// from, and the sync points that say when a picture is ready.
-
 @derive(Copy)
 enum MovieCall {
     Start, Finish, Open, Close, Play, Flush, Register, Ready, Submit, Acquire, Release, Form
@@ -39,11 +36,9 @@ const MOVIE_CALLS: [(str, MovieCall); 26] = [
     ("_ZN2nn6syncpt3sdk21DestroySyncPointEventEPNS1_18SyncPointEventTypeE", .Cancel)
 ]
 
-/// The game tries again when it gets this.
 const NOT_YET: u64 = 0x1c_266f
 const POOL_BYTES: u64 = 0x1000
 const MOST_PACKET: u64 = 64 << 20
-/// Pictures as plain memory, the only kind the game asks for.
 const TO_MEMORY: u32 = 1
 
 fn no_decoder(key: u64) -> Halt {
@@ -51,7 +46,7 @@ fn no_decoder(key: u64) -> Halt {
 }
 
 fn Host.movie_call(h: Host, mut t: Thread, call: MovieCall) -> u64 needs {
-    lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs,
+    std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs,
     std.sys.Stdio, std.Unsafe
 } fails { Halt } {
     let x = t.lane.state.cpu.x
@@ -87,7 +82,7 @@ fn Host.movie_call(h: Host, mut t: Thread, call: MovieCall) -> u64 needs {
             0
         }
         .Flush => {
-            // Pictures in their slots stay until the game lets go of them.
+            // Pictures already in slots survive a flush.
             let there = h.movies.with { mut m => m.change(first) { mut d => d.forget() } }
             if !there { fail no_decoder(first) }
             h.movie_news.notify()
@@ -144,7 +139,7 @@ fn Host.movie_call(h: Host, mut t: Thread, call: MovieCall) -> u64 needs {
             0
         }
         .OpenPool => {
-            // The size is in the game's wishes, less one.
+            // Width and height are stored minus one.
             let size = h.load_u32(x[3] + 8)?
             h.store_u16(first + 0x20, ((size & 0xffff) + 1).to_u16())?
             h.store_u16(first + 0x22, ((size >> 16) + 1).to_u16())?
@@ -156,7 +151,7 @@ fn Host.movie_call(h: Host, mut t: Thread, call: MovieCall) -> u64 needs {
             h.movies.with { mut m => if !m.pools.contains(first) { m.pools.push(first) } }
             0
         }
-        // Slots keep their pictures; a movie may end after its pools do.
+        // Slots keep their pictures; a movie may outlive its pools.
         .ClosePool => h.movies.with { mut m => m.pools.retain { p => p != first }; 0 }
         .PoolSize => {
             h.store_u64(first, POOL_BYTES)?
@@ -181,7 +176,7 @@ fn Host.movie_call(h: Host, mut t: Thread, call: MovieCall) -> u64 needs {
             picture.close()
             0
         }
-        // There is none, so the game copies pictures from memory.
+        // None, so the game copies pictures from memory.
         .NativeImage => 0
         .TryPoint => if h.is_ready(h.load_u32(first)?)? { 1 } else { 0 }
         .OpenEvent => { let _ = h.game_event(mut t, first)?; 0 }
@@ -221,12 +216,10 @@ fn bad_ticket(ticket: u32) -> Halt {
     .Fault { detail: "movie: ${hex(ticket.to_u64())} is no sync point of a picture" }
 }
 
-/// The picture to read, unless the slot waits for another.
 fn Slot.ready(s: Slot) -> Option<Shown> {
     if s.state == .Waiting { .None } else { s.shown }
 }
 
-/// Make a decoder for `key`, in place of an older one.
 fn Movies.open(mut m: Movies, key: u64) -> bool needs { media_codecs.CodecsRaw } {
     if key == 0 || !m.started { return false }
     let place = m.place_of(key)
@@ -243,7 +236,6 @@ fn Movies.open(mut m: Movies, key: u64) -> bool needs { media_codecs.CodecsRaw }
     true
 }
 
-/// Do something to the decoder with `key`. Says whether there is one.
 fn Movies.change(mut m: Movies, key: u64, f: |mut Decoder| -> ()) -> bool {
     let .Some(place) = m.place_of(key) else { return false }
     let .Some(found) = m.places[place].take() else { return false }
@@ -253,7 +245,6 @@ fn Movies.change(mut m: Movies, key: u64, f: |mut Decoder| -> ()) -> bool {
     true
 }
 
-/// Whether the picture a ticket is for is ready. Nothing for a bad ticket.
 fn Movies.is_ready(m: Movies, ticket: u32) -> Option<bool> {
     let place = (ticket >> 8 & 0xff).to_u64()
     let slot = (ticket & 0xff).to_u64()
@@ -268,7 +259,6 @@ fn Host.is_ready(h: Host, ticket: u32) -> bool fails { Halt } {
     ready ?? fail bad_ticket(ticket)
 }
 
-/// Another handle to the picture whose slot has `pool`.
 fn Movies.picture_in(m: Movies, pool: u64) -> Option<media_codecs.Picture> needs { media_codecs.CodecsRaw } {
     for p in m.places {
         if p is .Some(d) {
@@ -305,9 +295,8 @@ fn Host.submit(h: Host, number: u64, key: u64, data: u64, size: u64, time: i64, 
     0
 }
 
-/// Give the game a slot for the next picture, and a ticket to wait for it.
 fn Host.acquire(h: Host, mut t: Thread, index: u64, ticket: u64, key: u64) -> u64 needs {
-    lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs,
+    std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs,
     std.sys.Stdio, std.Unsafe
 } fails { Halt } {
     let news: Vec<kernel.EventId> = []
@@ -347,9 +336,8 @@ fn Host.acquire(h: Host, mut t: Thread, index: u64, ticket: u64, key: u64) -> u6
     0
 }
 
-/// The SDK event that stands for one of the game's objects.
 fn Host.game_event(h: Host, mut t: Thread, key: u64) -> GameEvent needs {
-    lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
+    std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
 } fails { Halt } {
     if h.movies.with({ mut m => m.events.lookup(key) }) is .Some(made) { return made }
     let placed = std.sync.Shared.with_mutex(h.space) { mut space => try space.kernel_alloc(0x100, 16) }
@@ -357,7 +345,6 @@ fn Host.game_event(h: Host, mut t: Thread, key: u64) -> GameEvent needs {
     let address = at.get()
     h.create_event(mut t, address, false)?
     let made = GameEvent { address, event: h.host_end(mut t, address)? }
-    // Two threads may both have made one; the first counts.
     h.movies.with { mut m =>
         if m.events.lookup(key) is .Some(other) { other } else {
             m.events.insert(key, made)

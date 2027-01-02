@@ -1,7 +1,5 @@
 namespace cpu_crypto
 
-// Pure AArch64 CRC32, CRC32C, AES (AESE/AESD/AESMC/AESIMC), PMULL, and SHA-1/SHA-256
-// instruction kernels replacing `cpu/src/crypto.rs`.
 // Tables and algorithms follow `runtime/simd.h` (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
 
 @overflow(wrap)
@@ -39,7 +37,6 @@ priv fn u128_byte(lo: u64, hi: u64, idx: u64) -> u8 {
     ((word >> shift) & 0xff).to_u8()
 }
 
-/// AArch64 `CRC32` instruction (1, 2, 4, or 8 bytes consumed LSB-first).
 @overflow(wrap)
 pub fn crc32(acc_init: u32, value: u64, bytes: i32) -> u32 {
     let acc = acc_init
@@ -55,7 +52,6 @@ pub fn crc32(acc_init: u32, value: u64, bytes: i32) -> u32 {
     acc
 }
 
-/// AArch64 `CRC32C` instruction (1, 2, 4, or 8 bytes consumed LSB-first).
 @overflow(wrap)
 pub fn crc32c(acc_init: u32, value: u64, bytes: i32) -> u32 {
     let acc = acc_init
@@ -71,7 +67,7 @@ pub fn crc32c(acc_init: u32, value: u64, bytes: i32) -> u32 {
     acc
 }
 
-/// AArch64 AdvSIMD AES step: `op` 0=AESE, 1=AESD, 2=AESMC, 3=AESIMC.
+/// `op`: 0 AESE, 1 AESD, 2 AESMC, 3 AESIMC.
 @overflow(wrap)
 pub fn aes(
     op: i32,
@@ -117,7 +113,7 @@ pub fn aes(
     out_hi = hi_acc
 }
 
-/// AArch64 `SHA1C`/`SHA1P`/`SHA1M` (`op` 0, 1, 2).
+/// `op`: 0 SHA1C, 1 SHA1P, 2 SHA1M.
 @overflow(wrap)
 pub fn sha1hash(
     op: i32,
@@ -161,7 +157,7 @@ pub fn sha1hash(
     out_hi = pack_lo(x2, x3)
 }
 
-/// AArch64 `SHA256H` (`part1 != 0`) or `SHA256H2` (`part1 == 0`).
+/// Nonzero `part1` selects SHA256H, zero selects SHA256H2.
 @overflow(wrap)
 pub fn sha256hash(
     part1: u32,
@@ -216,7 +212,7 @@ pub fn sha256hash(
     }
 }
 
-/// AArch64 `SHA1SU0`/`SHA1SU1`/`SHA256SU0`/`SHA256SU1`/`SHA1H` (`op` 0..=4).
+/// `op`: 0 SHA1SU0, 1 SHA1SU1, 2 SHA256SU0, 3 SHA256SU1, 4 SHA1H.
 @overflow(wrap)
 pub fn sha_misc(
     op: i32,
@@ -271,7 +267,7 @@ pub fn sha_misc(
 }
 
 
-/// 64x64 carry-less (GF(2)) polynomial multiplication returning `(lo, hi)`.
+/// Returns (lo, hi).
 @overflow(wrap)
 pub fn pmul64(a: u64, b: u64) -> (u64, u64) {
     let lo = a.clmul(b)

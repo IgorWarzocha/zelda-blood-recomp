@@ -1,17 +1,11 @@
 namespace gpu
 
-// Rebuilding the game's world out of several frames with AMD's FSR.
-//
-// FSR works from colours, depth and how far each pixel moved. The game may
-// draw over its depth before the picture is due, so that is copied early.
-
 pub struct UpscalerSetup {
-    /// Where AMD's libraries are.
+    /// Directory of the FSR libraries.
     pub directory: str
-    /// The size the game draws its world at, and the size to make of it.
     pub scene: (u32, u32)
     pub output: (u32, u32)
-    /// From 0 to 1.
+    /// 0 to 1.
     pub sharpness: f32
 }
 
@@ -33,16 +27,12 @@ pub struct Upscaler {
     color: Image
     depth: Image
     motion: Image
-    /// The surfaces of the frame before and of this one, taking turns.
     surfaces: [Image; 2]
     turn: u64
-    /// The rebuilt picture, from `Upscaler.make` on.
     pub output: Image
-    /// The camera of the last picture made, unless the shot has ended since.
+    /// Last host-side camera, cleared on a cut.
     before: Option<Camera>
-    /// When that was.
     made_ns: u64
-    /// Opt-in GPU timestamp probe (`ZELDA_GPU_STATS=1`); zero when disabled.
     time_pool: u64
     time_slot: u64
     time_values: [u64; 8]
@@ -63,14 +53,12 @@ priv const HALF_COLOR: u32 = vulkan_sys.VK_FORMAT_R16G16B16A16_SFLOAT
 priv const HALF_PAIR: u32 = vulkan_sys.VK_FORMAT_R16G16_SFLOAT
 priv const SURFACE_FORMAT: u32 = vulkan_sys.VK_FORMAT_R16G16_UNORM
 priv const PLAIN: u32 = vulkan_sys.VK_IMAGE_VIEW_TYPE_2D
-/// The library's own work, whatever kind it is.
 priv const LIBRARY: Use = Use {
     stages: vulkan_sys.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | vulkan_sys.VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT
     access: vulkan_sys.VK_ACCESS_2_SHADER_READ_BIT | vulkan_sys.VK_ACCESS_2_SHADER_WRITE_BIT
         | vulkan_sys.VK_ACCESS_2_TRANSFER_READ_BIT | vulkan_sys.VK_ACCESS_2_TRANSFER_WRITE_BIT
 }
 
-/// Zero when it cannot be had.
 priv fn open_library(directory: str, s: fsr_sys.Setup) -> u64 needs { fsr_sys.FsrRaw } {
     provide { std.mem.Arena } {
         let path = std.ffi.CStr.from_str(directory) catch {
@@ -80,7 +68,6 @@ priv fn open_library(directory: str, s: fsr_sys.Setup) -> u64 needs { fsr_sys.Fs
     }
 }
 
-/// Everything it draws from or into goes back when any of it cannot be made.
 pub fn Upscaler.open(
     mut g: Gpu,
     move setup: UpscalerSetup
@@ -158,23 +145,19 @@ pub fn Upscaler.open(
     }
 }
 
-/// Whether an image is the size it expects the world to be.
 pub fn Upscaler.takes(u: Upscaler, i: Image) -> bool {
     let (width, height) = u.setup.scene
     i.width == width && i.height == height && i.samples == 1 && i.kind == vulkan_sys.VK_IMAGE_TYPE_2D
 }
 
-/// Update sharpening strength (0 to 1) for subsequent frames.
 pub fn Upscaler.set_sharpness(mut u: Upscaler, sharpness: f32) {
     u.setup.sharpness = std.f32.clamp(sharpness, 0.0, 1.0)
 }
 
-/// Whether a verified host-side camera snapshot is already available for FSR intrinsics.
 pub fn Upscaler.has_camera(u: Upscaler) -> bool {
     u.before.is_some()
 }
 
-/// The shot is over: the next picture starts from nothing.
 pub fn Upscaler.cut(mut u: Upscaler) {
     u.before = .None
     u.has_previous = false
@@ -185,9 +168,6 @@ pub fn Upscaler.cut(mut u: Upscaler) {
     }
 }
 
-/// Snapshot the guest camera buffer on the GPU and derive `scene.comp`'s
-/// matrices via `camera.comp`, ordered purely on the graphics queue with no
-/// CPU wait or deadlock hazard.
 pub fn Upscaler.capture_camera(
     mut u: Upscaler,
     mut r: Recorder,
@@ -203,7 +183,6 @@ pub fn Upscaler.capture_camera(
     let b = Barrier {}
     r.ordering.after_shaders(mut b)
     r.ordering.read(source.place, CAMERA_BYTES, COPY_READ, mut b)
-    // Order GPU-only slot reuse on the single graphics queue (no CPU wait).
     b.add(COMPUTE_READ, COPY_WRITE)
     r.ordering.emit(command, b, false, mut r.arena)
     let copy = vulkan_sys.VkBufferCopy { src_offset: source.offset, dst_offset: 0, size: CAMERA_BYTES }
@@ -241,7 +220,7 @@ pub fn Upscaler.capture_camera(
     u.slot = next
 }
 
-/// Keep the world's depth as it is now.
+/// The game may overwrite depth before `make`.
 pub fn Upscaler.keep_depth(
     mut u: Upscaler,
     mut r: Recorder,
@@ -267,7 +246,6 @@ pub fn Upscaler.keep_depth(
     r.arena.clear()
 }
 
-/// Put descriptors for one run of the scene shader.
 priv fn Upscaler.place(
     u: Upscaler,
     mut g: Gpu,
@@ -286,10 +264,7 @@ priv fn Upscaler.place(
     u.plan.place(mut g.heap, rows)?
 }
 
-/// Rebuild the picture in `output` from the world's colours and the depth kept
-/// before. `camera` is `None` when recording ahead of an unsignalled event, in
-/// which case `scene.comp` still uses the exact GPU-derived matrices from
-/// `capture_camera` while FSR intrinsics reuse the last verified snapshot.
+/// Without `camera`, FSR reuses the last one's intrinsics; motion still uses the GPU-captured camera.
 pub fn Upscaler.make(
     mut u: Upscaler,
     mut r: Recorder,
@@ -320,7 +295,6 @@ pub fn Upscaler.make(
     r.ordering.image_aspect(from.raw, from.aspect, COMPUTE_READ, false, mut b)
     r.ordering.emit(command, b, false, mut r.arena)
 
-    // Everything but the last frame's surface is made afresh.
     let general = vulkan_sys.VK_IMAGE_LAYOUT_GENERAL
     let nothing = vulkan_sys.VK_IMAGE_LAYOUT_UNDEFINED
     let readable = vulkan_sys.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
@@ -348,7 +322,7 @@ pub fn Upscaler.make(
         i.order(command, COMPUTE_WRITE, COMPUTE_READ, general, readable, mut r.arena)
     }
     u.output.order(command, Use { stages: ANY_STAGE, access: ANY_READ }, COMPUTE_WRITE, nothing, general, mut r.arena)
-    // It leaves waiting for its own last frame to us.
+    // FSR doesn't synchronise with its own previous frame.
     order(command, LIBRARY, LIBRARY, mut r.arena)
     let (x, y) = active.jitter(width, height)
     let (near, far) = active.planes()
@@ -372,7 +346,7 @@ pub fn Upscaler.make(
         fov_y: active.fov().to_f32()
         reset: if fresh { 1 } else { 0 }
     }) != 0
-    // The library binds things its own way.
+    // FSR disturbs descriptor and pipeline bindings.
     g.heap.bind(command, mut r.arena)
     r.bound = Bound.nothing()
     if u.time_pool != 0 {
@@ -430,7 +404,6 @@ pub fn Upscaler.make(
     u.turn = 1 - u.turn
 }
 
-/// The card must have finished with it.
 pub fn Upscaler.close(
     move u: Upscaler,
     g: Gpu

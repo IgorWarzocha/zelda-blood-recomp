@@ -1,7 +1,5 @@
 namespace cfg
 
-// FSR 4.1.1 preset codes, enum, parsing, and internal scene extents.
-
 pub const FSR_OFF: i32 = 0
 pub const FSR_NATIVE: i32 = 1
 pub const FSR_QUALITY: i32 = 2
@@ -17,7 +15,7 @@ pub enum FsrPreset {
     Performance
 }
 
-/// Parses `ZELDA_FSR411_PRESET` text into `0..=4` (or `-1` on unknown preset).
+/// -1 if unknown.
 pub fn fsr_preset_parse(s: [u8]) -> i32 {
     if s.len() == 0 { return FSR_NATIVE }
     if s.eq(b"off") { return FSR_OFF }
@@ -28,7 +26,6 @@ pub fn fsr_preset_parse(s: [u8]) -> i32 {
     -1
 }
 
-/// Returns the internal scene dimensions for an FSR preset code (`0..=4`).
 pub fn fsr_preset_scene(preset: i32, mut w: u32, mut h: u32) -> i32 {
     if preset == FSR_OFF || preset == FSR_NATIVE {
         w = 1920

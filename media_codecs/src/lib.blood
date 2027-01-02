@@ -1,7 +1,6 @@
 namespace media_codecs
 
-// The game's sound and movie decoders. One thread at a time may use a decoder;
-// pictures belong to whoever holds them.
+// One thread at a time per decoder.
 
 pub shareable extern service CodecsRaw {
     fn opus_open(rate: i32, channels: i32) -> u64 = "zcod_opus_open"
@@ -56,18 +55,15 @@ pub fn Opus.reset(d: Opus) -> bool needs { CodecsRaw } {
     CodecsRaw.opus_reset(d.raw) == 0
 }
 
-/// Decode the packet at `packet` to 16-bit samples at `samples`, at most
-/// `frames` for each channel. Gives how many; nothing for a bad packet.
+/// Writes i16 samples. `frames` and the result count samples per channel.
 pub fn Opus.decode(d: Opus, packet: u64, bytes: u64, samples: u64, frames: u64) -> Option<u32> needs { CodecsRaw } {
     let made = CodecsRaw.opus_decode(d.raw, packet, bytes.to_i32(), samples, frames.to_i32())
     if made < 0 { .None } else { .Some(made.cast_unsigned()) }
 }
 
-/// An AV1 decoder.
 @derive(Copy)
 pub struct Movie {
     priv raw: u64
-    /// The graphics card decodes. It works on several pictures at once.
     pub on_card: bool
 }
 
@@ -91,27 +87,24 @@ priv fn Movie.trouble(m: Movie) -> Error needs { CodecsRaw } {
     Error { detail: std.text.from_utf8_lossy(text[..count]) }
 }
 
-/// Give the decoder a packet shown at `time`. Says no when a picture must be
-/// received first.
+/// False when a picture must be received first.
 pub fn Movie.send(m: Movie, data: [u8], time: i64) -> bool needs { CodecsRaw } fails { Error } {
     let done = CodecsRaw.movie_send(m.raw, data, time)
     if done < 0 { fail m.trouble() }
     done == 1
 }
 
-/// No packets follow; the pictures still inside come out. Answers like `send`.
+/// False when a picture must be received first.
 pub fn Movie.finish(m: Movie) -> bool needs { CodecsRaw } fails { Error } {
     let done = CodecsRaw.movie_finish(m.raw)
     if done < 0 { fail m.trouble() }
     done == 1
 }
 
-/// Forget everything, to start elsewhere.
 pub fn Movie.flush(m: Movie) needs { CodecsRaw } {
     CodecsRaw.movie_flush(m.raw)
 }
 
-/// The next picture in the order they are shown, if it is on its way.
 pub fn Movie.receive(m: Movie) -> Option<Picture> needs { CodecsRaw } fails { Error } {
     let raw = CodecsRaw.movie_receive(m.raw)
     if raw != 0 { return .Some(Picture { raw }) }
@@ -119,14 +112,14 @@ pub fn Movie.receive(m: Movie) -> Option<Picture> needs { CodecsRaw } fails { Er
     .None
 }
 
-/// Wait until `p` is decoded and its pixels are in memory. Uses `p` up.
+/// Consumes `p`.
 pub fn Movie.fetch(m: Movie, p: Picture) -> Picture needs { CodecsRaw } fails { Error } {
     let raw = CodecsRaw.movie_fetch(m.raw, p.raw)
     if raw == 0 { fail m.trouble() }
     Picture { raw }
 }
 
-/// One picture of a movie. Copies are the same handle; close it once.
+/// Copies alias one handle, which must be closed once.
 @derive(Copy)
 pub struct Picture {
     priv raw: u64
@@ -143,7 +136,6 @@ pub fn Picture.close(p: Picture) needs { CodecsRaw } {
     CodecsRaw.picture_close(p.raw)
 }
 
-/// Another handle to the same pixels.
 pub fn Picture.share(p: Picture) -> Picture needs { CodecsRaw } {
     Picture { raw: CodecsRaw.picture_share(p.raw) }
 }
@@ -154,32 +146,26 @@ pub fn Picture.form(p: Picture) -> Form needs { CodecsRaw } {
     Form { width: form[0].to_u64(), height: form[1].to_u64(), time: form[2] }
 }
 
-/// Where a plane goes in memory.
 @derive(Copy)
 pub struct Plane {
     pub address: u64
-    /// Bytes from one row to the next.
     pub pitch: u64
     pub size: u64
 }
 
-/// Copy the part of a fetched picture at `x`, `y` to memory: brightness, then
-/// colour at half the size in pairs of bytes. Leaves out what does not fit.
+/// Writes NV12 and clips to the picture and the planes.
 pub fn Picture.place(p: Picture, x: u64, y: u64, width: u64, height: u64, light: Plane, colour: Plane) needs { CodecsRaw } {
     CodecsRaw.picture_copy(p.raw, [
         x, y, width, height, light.address, light.pitch, light.size, colour.address, colour.pitch, colour.size
     ])
 }
 
-/// Decompress one or more Zstandard frames directly between guest buffers,
-/// using an optional raw dictionary when `dict != 0 && dict_size != 0`.
 pub fn zstd_decompress(dst: u64, dst_cap: u64, src: u64, src_size: u64, dict: u64, dict_size: u64) -> u64 needs { CodecsRaw } {
     CodecsRaw.zstd_decompress(dst, dst_cap, src, src_size, dict, dict_size)
 }
 
-/// Decompress one input chunk of a streaming Zstandard frame keyed by `key`.
-/// Returns `(written_bytes, content_size_on_init, status)` where status is:
-/// 0 = need more input, 1 = frame done, 2 = dst too small, 3 = error.
+/// Returns (bytes written, content size on init, status).
+/// Status: 0 more input needed, 1 done, 2 destination too small, 3 error.
 pub fn zstd_stream_chunk(
     key: u64, is_init: bool, dst: u64, dst_cap: u64, src: u64, src_size: u64, dict: u64, dict_size: u64
 ) -> (u64, u64, u64) needs { CodecsRaw } {

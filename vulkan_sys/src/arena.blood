@@ -1,17 +1,9 @@
 namespace vulkan_sys
 
-// Stable memory for the structures a Vulkan call reads and fills.
-//
-// Vulkan takes addresses, and structures point at one another. Blood values have
-// no address of their own, so each is written here once and passed by address.
-
 priv const BLOCK_WORDS: u64 = 2048
 
-/// Addresses stay valid until `clear` or until the arena is dropped.
-///
-/// Blood drops a local at its last use, which is before the call when that use is
-/// writing the call's own argument. Follow `let a = CallArena.new()` with
-/// `defer a.clear()` to keep it to the end of the block.
+/// Addresses stay valid until `clear` or drop. Blood drops a local at its last use,
+/// so follow `CallArena.new()` with `defer a.clear()` to keep it alive past the call.
 pub struct CallArena {
     priv blocks: Vec<Vec<u64>>
     priv bases: Vec<u64>
@@ -23,13 +15,12 @@ pub fn CallArena.new() -> CallArena {
     CallArena { blocks: [], bases: [], block: 0, used: 0 }
 }
 
-/// Reuse the memory. Every address handed out before this is dead.
 pub fn CallArena.clear(mut a: CallArena) {
     a.block = 0
     a.used = 0
 }
 
-/// `bytes` of memory, 16-byte aligned. The contents are whatever was there before.
+/// 16-byte aligned and uninitialized.
 pub fn CallArena.reserve(mut a: CallArena, bytes: u64) -> u64 needs { VulkanMemory } {
     let words = ((bytes + 15) / 16) * 2
     while a.block < a.blocks.len() {
@@ -41,7 +32,7 @@ pub fn CallArena.reserve(mut a: CallArena, bytes: u64) -> u64 needs { VulkanMemo
         a.block += 1
         a.used = 0
     }
-    // One spare word lets the base round up to 16 bytes.
+    // The spare word allows rounding the base up to 16 bytes.
     let size = std.num.max(words, BLOCK_WORDS)
     let block: Vec<u64> = Vec.filled(size + 1, 0)
     let raw = VulkanMemory.address_of_words(mut block)
@@ -53,7 +44,6 @@ pub fn CallArena.reserve(mut a: CallArena, bytes: u64) -> u64 needs { VulkanMemo
     base
 }
 
-/// Copy text in with its terminating zero.
 pub fn CallArena.put_text(mut a: CallArena, text: str) -> u64 needs { VulkanMemory } {
     let at = a.reserve(text.len() + 1)
     let bytes = std.bytes.of_str(text)
@@ -62,7 +52,6 @@ pub fn CallArena.put_text(mut a: CallArena, text: str) -> u64 needs { VulkanMemo
     at
 }
 
-/// Trap on an address this arena does not own.
 fn CallArena.check(a: CallArena, at: u64, bytes: u64) {
     for i in 0..a.bases.len() {
         let base = a.bases[i]
@@ -75,7 +64,6 @@ fn CallArena.check(a: CallArena, at: u64, bytes: u64) {
     assert(false)
 }
 
-/// Text of a fixed-size, zero-terminated field.
 pub fn field_text(bytes: [u8]) -> str {
     let n: u64 = 0
     while n < bytes.len() && bytes[n] != 0 {

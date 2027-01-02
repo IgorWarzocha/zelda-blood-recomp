@@ -1,8 +1,5 @@
 namespace guest_bridge
 
-// Cooperative checkpoints, leaf admission, service leases, and scalar recorder fast path.
-// Matches `compiled-guest/bridge/src/checkpoint.rs`.
-
 pub const MAX_GRANT: u64 = 250_000
 const HOST_CLOCK_STRIDE: u32 = 64
 const CLOCK_SAFETY_MARGIN_NS: u64 = 24_000
@@ -12,7 +9,7 @@ fn saturating_add_u64(a: u64, b: u64) -> u64 {
     if a > std.u64.MAX - b { std.u64.MAX } else { a + b }
 }
 
-// Fast-path leaf probe: cannot call host, fault, or switch stacks.
+// Must not call the host, fault or switch stacks.
 @c_fn("bridge_leaf_admit_in", signal_safe: true)
 pub fn bridge_leaf_admit_in(mut frame: Frame, pc: u64, stop_val: u32) -> i32 needs { BridgeSys } {
     leaf_admit_core(mut frame, pc, stop_val)
@@ -194,7 +191,7 @@ fn checkpoint_due(frame_addr: u64, cpu_addr: u64) -> StepBool needs { BridgeSys 
     if remaining > MAX_GRANT {
         return .Err { control: fault_str("invalid cooperative checkpoint grant") }
     }
-    // Anchor before the callback: scheduling/return time cannot extend a grant.
+    // Anchored before the callback so its duration cannot extend the grant.
     BridgeSys.write_u64(frame_addr + FRAME_CHECKPOINT_AFTER_NS, start + remaining)
     let stride = if remaining > CLOCK_SAFETY_MARGIN_NS {
         HOST_CLOCK_STRIDE - 1
@@ -205,8 +202,7 @@ fn checkpoint_due(frame_addr: u64, cpu_addr: u64) -> StepBool needs { BridgeSys 
     .Ok { value: true }
 }
 
-// Host callback calls this between its two logical operations, before a
-// possible nested guest entry. It must return normally even when stopped.
+// Called from the host callback before a possible nested guest entry. Must return normally even when stopped.
 @overflow(wrap)
 @c_fn("bridge_prepare_host_call", signal_safe: true)
 pub fn bridge_prepare_host_call(dispatch_addr: u64) -> u32 needs { BridgeSys } {
@@ -290,7 +286,6 @@ fn dispatch_due(frame_addr: u64, cpu_addr: u64, address: u64, start: u64) -> Ste
         .Err { control } => return .Err { control }
         .Ok { .. } => {}
     }
-    // Re-resolve Cpu.pc when the checkpoint redirected execution.
     .Ok { value: dispatch.dispatched != 0 }
 }
 
@@ -310,7 +305,7 @@ fn complete_recorder(
     let hc = BridgeSys.read_u64(frame_addr + FRAME_CNT_HOST_CALLS)
     BridgeSys.write_u64(frame_addr + FRAME_CNT_HOST_CALLS, hc + 1)
     if receipt.result == 2 || receipt.remaining_ns == 0 {
-        // Only the rendezvous remains. Redispatch would repeat the setter.
+        // The recorder already applied the effect, so only rendezvous. Redispatch would repeat it.
         let act = BridgeSys.read_u64(frame_addr + FRAME_CNT_ACTUAL)
         BridgeSys.write_u64(frame_addr + FRAME_CNT_ACTUAL, act + 1)
         BridgeSys.write_u64(frame_addr + FRAME_CHECKPOINT_AFTER_NS, 0)

@@ -1,44 +1,37 @@
 namespace render
 
-// Events: words in the game's memory that a queue waits for.
-//
-// Most are set by another queue. But the game also hands over a whole frame
-// behind an event that it sets itself, once the card is done with the frame
-// before. What lies behind such a gate is recorded right away and kept from the
-// card until the gate opens, so that the card can go straight on. Nothing says
-// who will set an event, so only those count that the game has set before and
-// the card never has.
+// The game queues a frame behind an event its CPU sets once the previous frame is done.
+// Work behind such a gate is recorded early and withheld from the GPU until it opens.
+// Only events the CPU has set before and the GPU never has count as gates.
 
-/// How long a gate may stay shut while the card has nothing else to do.
+/// Idle wait before a shut gate is forced open, if the GPU is also idle.
 const GATE_PATIENCE_NS: u64 = 100_000_000
 
 @derive(Copy, Eq)
 struct Event {
     address: u64
     value: u32
-    /// Later values will do too.
+    /// Wraparound-safe greater-or-equal.
     at_least: bool
 }
 
-/// A word the card has been asked to write.
 @derive(Copy)
 struct Signal {
     address: u64
-    /// Unknown when it was added to.
+    /// None for an additive signal.
     value: Option<u32>
-    /// When it will be there, 0 until handed over.
+    /// Timeline value it completes at, or 0 before submission.
     at: u64
 }
 
 struct Gates {
     signals: Vec<Signal>
-    /// A queue waits for memory the card is still to write.
+    /// A queue waits on a pending GPU signal, so completion must wake the worker.
     listening: bool
-    /// Events queues wait for that the card has not been asked to set.
+    /// Waited-on events with no pending GPU signal.
     blocked: Vec<Event>
-    /// What is recorded and not handed over waits for this.
+    /// Sealed work is withheld until this event is met.
     shut: Option<Event>
-    /// Events the game has set itself, and those the card has been asked to.
     by_game: Set<u64>
     by_card: Set<u64>
 }
@@ -56,7 +49,7 @@ priv fn difference(a: u32, b: u32) -> i32 {
     (a - b).to_i32()
 }
 
-/// Whether an event has happened, or will have by the time the card gets here.
+/// True if the event is met now or will be when the GPU reaches this point.
 fn World.has_event(
     mut w: World,
     e: Event
@@ -96,10 +89,9 @@ fn World.has_event(
     false
 }
 
-/// Hand over what was kept back if its gate has opened.
 fn World.check_gate(
     mut w: World
-) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Clock, std.sys.Stdio, std.Unsafe } fails { gpu.Error } {
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Clock, std.sys.Stdio, std.Unsafe } fails { gpu.Error } {
     let .Some(e) = w.gates.shut else {
         return
     }
@@ -119,11 +111,13 @@ fn World.check_gate(
                 w.idle_stats.sealed_hands += 1
             }
         }
+        w.card.space.memory.tidy(mut w.card.gpu, w.busy_until)?
+        w.card.textures.set_bound_wait(w.card.space.memory.bound_wait())
         w.card.gpu.hand_over([], .None)?
+        w.busy_until = std.num.max(w.busy_until, w.card.gpu.submitted())
     }
 }
 
-/// Someone needs the card to get on whether the gate is open or not.
 fn World.force_gate(mut w: World) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Clock, std.sys.Stdio } fails { gpu.Error } {
     let .Some(e) = w.gates.shut else {
         return
@@ -147,7 +141,6 @@ fn World.force_gate(mut w: World) needs { vulkan_sys.VulkanRaw, vulkan_sys.Vulka
     w.card.gpu.hand_over([], .None)?
 }
 
-/// The gate to record behind, if a queue is held up by one.
 fn Gates.find(g: Gates) -> Option<Event> {
     if g.shut.is_some() {
         return .None

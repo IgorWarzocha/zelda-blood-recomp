@@ -1,15 +1,10 @@
 namespace gpu
 
-// Copies between images and the tiled memory the game keeps them in.
-//
-// Copies queue up and run together: every one that needs the image's old
-// contents fetches them, then all are rearranged at once, then all land.
-
-/// Part of one level and layer, in texels.
+/// In texels.
 @derive(Copy)
 pub struct TileArea {
     pub geometry: guest_layout.LevelGeometry
-    /// Bytes between rows when the memory is not tiled, otherwise zero.
+    /// Linear row pitch in bytes, or 0 when tiled.
     pub stride: u32 = 0
     pub level: u32 = 0
     pub layer: u32 = 0
@@ -22,27 +17,25 @@ pub struct TileArea {
     pub depth: u32 = 1
 }
 
-/// Texels in plain rows, for when no image can hold them as they are.
 @derive(Copy)
 pub struct Rows {
     pub at: Span
-    /// Bytes from one row to the next, and from one slice.
+    /// Pitches in bytes.
     pub row: u64
     pub slice: u64
 }
 
 @derive(Copy)
 priv struct Job {
-    /// Zero when there are rows instead.
+    /// 0 when copying to or from `rows`.
     image: u64
     aspect: u32
     rows: Option<Rows>
     copy: vulkan_sys.VkBufferImageCopy
-    /// Places it may touch.
     low: u64
     high: u64
     raw: u64
-    /// Where its list of owned bytes starts among all of them, when it has one.
+    /// Offset into `TileCopier.owned`.
     owned: Option<u64>
     words: [u32; 16]
 }
@@ -51,13 +44,11 @@ pub struct TileCopier {
     plan: HeapPlan
     pipeline: u64
     scratch: Buffer
-    /// Scratch the queued copies take.
     used: u64
-    /// Scratch bytes recorded since the last submission.
     recorded: u64
     arena: vulkan_sys.CallArena
     jobs: Vec<Job>
-    /// Owned bytes, as pairs of 32-bit offsets from each copy's start.
+    /// Pairs of u32 offsets relative to each job's start.
     owned: Vec<u8>
     to_image: bool
     stats_enabled: bool
@@ -68,7 +59,7 @@ pub struct TileCopier {
 
 priv const PIECE: u64 = 8 << 20
 priv const SCRATCH: u64 = 32 << 20
-/// Any block size divides it.
+/// Multiple of every block size.
 const SPACING: u64 = 192
 priv const PUSH_BYTES: u32 = 96
 const COPY_BOTH: Use = Use {
@@ -80,7 +71,6 @@ const COMPUTE_BOTH: Use = Use {
     access: COMPUTE_READ.access | COMPUTE_WRITE.access
 }
 
-/// Snapshot of tiled-copy transfer counters for capture telemetry.
 @derive(Copy, Eq)
 pub struct TileStats {
     pub batches: u64 = 0
@@ -132,7 +122,6 @@ pub fn TileCopier.retire(
     g.retire(.Buffer { buffer: t.scratch })?
 }
 
-/// Bytes from the level's base to its end, padding included.
 pub fn footprint(area: TileArea) -> u64 {
     let l = area.geometry
     if area.stride != 0 {
@@ -144,7 +133,6 @@ pub fn footprint(area: TileArea) -> u64 {
     across * down * deep * (512 << (l.tile_h + l.tile_d).to_u64())
 }
 
-/// Whether the area is inside both the memory described and the image.
 fn lies_within(area: TileArea, image: Image) -> bool {
     let l = area.geometry
     let b = l.block
@@ -197,11 +185,7 @@ fn image_copy(area: TileArea, offset: u64) -> vulkan_sys.VkBufferImageCopy {
     c
 }
 
-/// Queue a copy between `image` and the tiled texture that `memory` holds.
-/// `owned` lists the bytes of it that may be read or written, sorted and apart;
-/// none means all of the area. Bytes of the image
-/// outside it keep their value. Call `run` before recording anything that
-/// depends on it.
+/// `owned` must be sorted and disjoint; empty means everything. Call `run` before dependent work.
 pub fn TileCopier.add(
     mut t: TileCopier,
     mut g: Gpu,
@@ -222,8 +206,7 @@ pub fn TileCopier.add(
     t.divide(mut g, mut o, memory, area, owned, image.raw, image.aspect, .None, to_image)?
 }
 
-/// Queue a copy between the tiled memory of a texture and plain rows. The
-/// texture's image, which may be decoded, says how large it is.
+/// `image` only supplies dimensions.
 pub fn TileCopier.add_rows(
     mut t: TileCopier,
     mut g: Gpu,
@@ -241,7 +224,6 @@ pub fn TileCopier.add_rows(
     t.divide(mut g, mut o, memory, area, [], 0, 0, .Some(rows), !to_memory)?
 }
 
-/// Queue a copy in pieces that fit.
 priv fn TileCopier.divide(
     mut t: TileCopier,
     mut g: Gpu,
@@ -261,7 +243,6 @@ priv fn TileCopier.divide(
     let b = area.geometry.block
     let row = ((area.width + b.width - 1) / b.width).to_u64() * b.bytes.to_u64()
     let rows = (area.height + b.height - 1) / b.height
-    // Whole slices when they fit, otherwise rows of one slice.
     let most_rows = PIECE / row
     if most_rows == 0 {
         fail .Unsupported
@@ -352,7 +333,7 @@ priv fn TileCopier.piece(
             }
         }
     }
-    // The kernel adds with wrap-around, so the level may begin before the span.
+    // The kernel wraps on overflow, so the level may start before the span.
     let base = ((place + l.base).to_i64() - start.to_i64()) & 0xffffffff
     let base32 = base.to_u32()
     let words: [u32; 16] = [
@@ -382,7 +363,6 @@ priv fn push_word(mut bytes: Vec<u8>, word: u64) {
     }
 }
 
-/// The smallest part of the area that holds every owned byte in it.
 priv fn narrowed(area: TileArea, owned: [tiling.ByteRange]) -> TileArea {
     let l = area.geometry
     let b = l.block
@@ -423,7 +403,6 @@ priv fn narrowed(area: TileArea, owned: [tiling.ByteRange]) -> TileArea {
 
 priv const MOST_RUNS: u64 = 65536
 
-/// Whether every byte of the area is owned.
 priv fn covers_area(area: TileArea, owned: [tiling.ByteRange]) -> bool {
     let b = area.geometry.block
     let row = (area.width + b.width - 1) / b.width * b.bytes
@@ -437,7 +416,6 @@ priv fn covers_area(area: TileArea, owned: [tiling.ByteRange]) -> bool {
     n > 0 && tiling.covered_bytes(runs[0..n.to_u64()], owned) == size
 }
 
-/// Whether running this beside the queued copies could change the outcome.
 priv fn TileCopier.conflicts(t: TileCopier, area: TileArea, image: u64, low: u64, high: u64) -> bool {
     for j in t.jobs {
         if t.to_image {
@@ -451,7 +429,6 @@ priv fn TileCopier.conflicts(t: TileCopier, area: TileArea, image: u64, low: u64
     false
 }
 
-/// Whether a queued copy into `target` shares texels with this area of `image`.
 fn hits(target: u64, c: vulkan_sys.VkBufferImageCopy, image: u64, area: TileArea) -> bool {
     let s = c.image_subresource
     if target != image || s.mip_level != area.level || s.base_array_layer != area.layer || s.aspect_mask & area.aspect == 0 {
@@ -463,7 +440,6 @@ fn hits(target: u64, c: vulkan_sys.VkBufferImageCopy, image: u64, area: TileArea
         && z < area.z + area.depth && area.z < z + c.image_extent.depth
 }
 
-/// Copy between a job's rows and scratch, where rows have no gaps.
 priv fn Job.copy_rows(
     j: Job,
     command: u64,
@@ -490,7 +466,6 @@ priv fn Job.copy_rows(
     vulkan_sys.VulkanRaw.cmd_copy_buffer(command, from, to, parts.len().to_u32(), vulkan_sys.VkBufferCopy.put_all(parts, mut a))
 }
 
-/// Order accesses to a scratch buffer without flushing unrelated work.
 fn scratch_barrier(
     command: u64,
     buffer: u64,
@@ -517,7 +492,7 @@ fn scratch_barrier(
     vulkan_sys.VulkanRaw.cmd_pipeline_barrier2(command, dep.put(mut a))
 }
 
-/// Record every queued copy. No render pass may be open.
+/// No render pass may be open.
 pub fn TileCopier.run(
     mut t: TileCopier,
     mut g: Gpu,
@@ -534,7 +509,6 @@ pub fn TileCopier.run(
     let command = g.command()?
     let a = std.mem.replace(mut t.arena, vulkan_sys.CallArena.new())
     let general = vulkan_sys.VK_IMAGE_LAYOUT_GENERAL
-    // Scratch is reused from here on, so earlier users must be done with it.
     let scratch_all = Use {
         stages: COMPUTE_BOTH.stages | COPY_BOTH.stages
         access: COMPUTE_BOTH.access | COPY_BOTH.access
@@ -585,7 +559,6 @@ pub fn TileCopier.run(
         vulkan_sys.VulkanRaw.cmd_dispatch(command, (j.words[11] + 255) / 256, 1, 1)
     }
     if t.to_image {
-        // Scratch is ready to copy out, and fetched images must finish reading before writeback.
         let bar = vulkan_sys.VkBufferMemoryBarrier2.empty()
         bar.src_stage_mask = COMPUTE_WRITE.stages
         bar.src_access_mask = COMPUTE_WRITE.access

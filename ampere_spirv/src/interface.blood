@@ -1,7 +1,5 @@
 namespace ampere_spirv
 
-// Native Ampere->SPIR-V compiler/runtime ABI v5 contract.
-
 pub const ABI_VERSION: u32 = 5
 pub const TIC_MASK: u32 = (1 << 20) - 1
 pub const TSC_SHIFT: u32 = 20
@@ -411,7 +409,6 @@ pub fn ImageBinding.typed_storage_format(b: ImageBinding) -> Option<u32> {
     .None
 }
 
-/// Whether the declared format needs the extended storage formats capability.
 pub fn ImageBinding.requires_extended_storage_formats(b: ImageBinding) -> bool {
     let .Some(format) = b.typed_storage_format() else {
         return false

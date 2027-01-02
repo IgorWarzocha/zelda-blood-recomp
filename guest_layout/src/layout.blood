@@ -1,8 +1,6 @@
 namespace guest_layout
 
-// Allocation layout of an NVN texture. An altered port of nvn_tex.c
-// (deko3d/MacNativeGames); see LICENSE.layout. Mirrors Rust
-// `nvn/src/guest_layout/{mod,storage}.rs`.
+// An altered port of nvn_tex.c (deko3d/MacNativeGames); see LICENSE.layout.
 
 @derive(Copy, Eq, Hash, Show)
 pub struct TexDesc {
@@ -73,7 +71,7 @@ fn mul(a: u64, b: u64) -> u64 fails { Error } {
     a * b
 }
 
-/// `b` is a power of two.
+/// b must be a power of two.
 priv fn align(a: u64, b: u64) -> u64 fails { Error } {
     add(a, b - 1)? & ~(b - 1)
 }
@@ -89,7 +87,6 @@ priv fn mip(size: u32, level: u32) -> u32 {
     if level >= 32 { 1 } else { std.num.max(size >> level, 1) }
 }
 
-/// Rounded-up quotient.
 fn blocks(a: u32, b: u32) -> u32 {
     a / b + (if a % b != 0 { 1 } else { 0 })
 }
@@ -137,7 +134,6 @@ priv fn pick(gobs: u32) -> u32 {
     if gobs >= 16 { 4 } else if gobs >= 8 { 3 } else if gobs >= 4 { 2 } else if gobs >= 2 { 1 } else { 0 }
 }
 
-/// Shrinks a tile shift while half of it still covers the extent.
 @overflow(wrap)
 priv fn adjust(shift: u32, unit: u32, extent: u32) -> u32 {
     let out = shift
@@ -171,7 +167,6 @@ priv fn level_size(g: LevelGeometry) -> u64 fails { Error } {
     mul(mul(mul(across, down)?, deep)?, 1u64 << (9 + g.tile_h + g.tile_d).to_u64())?
 }
 
-/// Bytes of every level before `level`.
 priv fn levels_before(d: TexDesc, s: Shape, block: Block, level: u32, tile_h: u32, tile_d: u32) -> u64 fails { Error } {
     let out: u64 = 0
     for index in 0..level {
@@ -249,7 +244,6 @@ pub fn layout(d: TexDesc) -> Layout fails { Error } {
     out
 }
 
-/// Layout of anything but a buffer.
 pub fn image_layout(d: TexDesc) -> Layout fails { Error } {
     if d.target == BUFFER {
         fail .Unsupported { reason: "buffer detile" }
@@ -257,8 +251,7 @@ pub fn image_layout(d: TexDesc) -> Layout fails { Error } {
     layout(d)?
 }
 
-/// Geometry within the allocation retained with its original description.
-/// Selection bounds remain live; this carries no mapping or content proof.
+/// d must be the description this layout came from.
 pub fn Layout.level_geometry(l: Layout, d: TexDesc, level: u32, layer: u32) -> LevelGeometry fails { Error } {
     if d.target == BUFFER {
         fail .Unsupported { reason: "buffer detile" }

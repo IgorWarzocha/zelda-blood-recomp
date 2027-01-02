@@ -1,14 +1,5 @@
 namespace input
 
-// Platform-neutral key/pad IDs, Switch action name tables, default Zelda
-// control scheme, `ZELDA_BIND_*` parsing & formatting, menu
-// remapping, deadzone/curve evaluation, and two-button chord gates
-// (porting `input/map/{action,bind,bits,eval,gate,key,model,pad,remap}.rs`).
-
-// ============================================================================
-// KeyId (0..96) & Key Name Table (`map/key.rs`)
-// ============================================================================
-
 pub const KEY_NONE: u8 = 0
 pub const KEY_A: u8 = 1
 pub const KEY_C: u8 = 3
@@ -80,8 +71,7 @@ pub const KEY_BACKSLASH: u8 = 94
 pub const KEY_GRAVE: u8 = 95
 pub const KEY_COUNT: u64 = 96
 
-/// Platform-neutral keyboard & mouse button ID (`0..KEY_COUNT`).
-/// F1, F8, F10, F11, and Esc are reserved and have no `KeyId`.
+/// F1, F8, F10, F11 and Esc are reserved and have no KeyId.
 @derive(Copy, Eq, Hash, Show)
 pub struct KeyId {
     pub raw: u8
@@ -205,10 +195,6 @@ pub fn key_from_name(name: str) -> Option<KeyId> {
     .None
 }
 
-// ============================================================================
-// PadId (0..21), PadLayout, PadFaceLabel (`map/pad.rs`)
-// ============================================================================
-
 pub const PAD_SOUTH: u8 = 1
 pub const PAD_EAST: u8 = 2
 pub const PAD_WEST: u8 = 3
@@ -230,7 +216,6 @@ pub const PAD_RPADDLE1: u8 = 18
 pub const PAD_LPADDLE2: u8 = 19
 pub const PAD_RPADDLE2: u8 = 20
 pub const PAD_COUNT: u64 = 21
-/// Physical gamepad control ID by position (`0..PAD_COUNT`).
 @derive(Copy, Eq, Hash, Show)
 pub struct PadId {
     pub raw: u8
@@ -240,14 +225,11 @@ pub fn PadId.index(p: PadId) -> u64 {
     p.raw.to_u64()
 }
 
-/// Which physical face button maps to Switch A (`ZELDA_PAD_LAYOUT`).
 @derive(Copy, Eq, Hash, Show)
 pub enum PadLayout {
-    /// East A, south B, west Y, north X.
     Nintendo
-    /// South X (Jump), east A (Action/Roll), west Y (Attack), north B (Cancel/Put away).
+    /// South jumps (X), east acts (A), west attacks (Y), north cancels (B).
     XboxAction
-    /// South A, east B, west X, north Y.
     Xbox
 }
 
@@ -290,9 +272,6 @@ pub fn pad_from_name(name: str) -> Option<PadId> {
     .None
 }
 
-/// `"nintendo"` and `"xbox_prompts"` select Nintendo; `"xbox_action"` selects
-/// XboxAction (Jump on South/A, Attack on West/X, Action/Roll on East/B,
-/// Cancel/Put away on North/Y); `"xbox"` selects Xbox; anything else follows `east_is_a`.
 pub fn pad_layout_pick(setting: str, east_is_a: bool) -> PadLayout {
     match to_ascii_lower(setting) {
         "nintendo" | "xbox_prompts" => .Nintendo
@@ -301,10 +280,6 @@ pub fn pad_layout_pick(setting: str, east_is_a: bool) -> PadLayout {
         _ => if east_is_a { .Nintendo } else { .Xbox }
     }
 }
-
-// ============================================================================
-// Action Name Table (`map/action.rs`)
-// ============================================================================
 
 pub fn action_name(action: Action) -> Option<str> {
     match action {
@@ -346,10 +321,6 @@ pub fn action_from_name(name: str) -> Option<Action> {
     .None
 }
 
-// ============================================================================
-// Binding Model (`map/model.rs`)
-// ============================================================================
-
 pub const BINDING_MAX: u64 = 96
 pub const PAD_BINDING_MAX: u64 = 48
 
@@ -365,7 +336,6 @@ pub struct PadBinding {
     pub action: Action
 }
 
-/// Keyboard/mouse bindings plus per-layout gamepad bindings.
 @derive(Eq, Show)
 pub struct InputMap {
     pub keys: Vec<KeyBinding>
@@ -417,10 +387,6 @@ pub fn put_pads(mut map: InputMap, layout: PadLayout, action: Action, list: [Pad
     }
 }
 
-// ============================================================================
-// Default Zelda Control Scheme & Bind Text Format (`map/bind.rs`)
-// ============================================================================
-
 priv fn make_layout_pads(south: Action, east: Action, west: Action, north: Action) -> Vec<PadBinding> {
     [
         PadBinding { pad: PadId { raw: PAD_SOUTH }, action: south },
@@ -442,7 +408,6 @@ priv fn make_layout_pads(south: Action, east: Action, west: Action, north: Actio
     ]
 }
 
-/// Default Zelda keyboard/mouse bindings and both gamepad layouts.
 pub fn default_input_map() -> InputMap {
     let keys: Vec<KeyBinding> = [
         KeyBinding { key: KeyId { raw: KEY_W }, action: .StickLUp },
@@ -534,7 +499,6 @@ priv fn parse_bind_list(action: Action, list: str) -> ParsedBind {
     parsed
 }
 
-/// Replaces bindings for the named action. Returns `true` when applied.
 pub fn bind_action(mut map: InputMap, button: str, list: str) -> bool {
     let .Some(action) = action_from_name(button) else {
         return false
@@ -574,19 +538,10 @@ pub fn bind_action(mut map: InputMap, button: str, list: str) -> bool {
     true
 }
 
-/// The setting that holds what `action` is bound to.
 pub fn bind_setting(action: Action) -> Option<str> {
     let .Some(name) = action_name(action) else { return .None }
     .Some("BIND_$name")
 }
-
-// ============================================================================
-// Menu Remapping (`map/remap.rs`)
-// ============================================================================
-
-// ============================================================================
-// Evaluation: Buttons, Sticks, Deadzone, Curve, Mouse Camera (`map/eval.rs`)
-// ============================================================================
 
 pub const DIAGONAL_REACH: i32 = 23170
 pub const MOUSE_FULL_CPS: f64 = 3000.0
@@ -611,7 +566,6 @@ pub fn eval_pad_buttons(map: InputMap, down: [bool], layout: PadLayout) -> NpadB
     bits
 }
 
-/// Evaluates keyboard/mouse button bits `0..15` (excluding stick directions).
 pub fn eval_key_buttons(map: InputMap, down: [bool]) -> NpadButtons {
     let bits = NpadButtons.empty()
     for b in map.keys {
@@ -653,7 +607,6 @@ pub fn stick_from_keys(map: InputMap, down: [bool], side: StickSide) -> Stick {
     Stick { x: dx * reach, y: dy * reach }
 }
 
-/// Full deflection is `3000 / sens` counts per second. Up (`dy < 0`) is `+y`.
 pub fn mouse_stick(dx: i32, dy: i32, dt_s: f64, sens: f32) -> Stick {
     if !(dt_s > 0.0) || !(sens > 0.0) {
         return Stick.neutral()
@@ -674,13 +627,11 @@ pub fn mouse_stick(dx: i32, dy: i32, dt_s: f64, sens: f32) -> Stick {
     }
 }
 
-/// Circular deadzone as a fraction of full deflection (`0..1`). Inside the
-/// circle the stick returns neutral; outside it rescales linearly to `0..1`.
 pub fn pad_stick(x: i32, y: i32, dead: f32) -> Stick {
     pad_stick_curved(x, y, dead, 1.0)
 }
 
-/// Circular deadzone with optional response curve exponent (`curve = 1.0` is linear).
+/// dead is a fraction of full deflection. curve is an exponent, 1.0 being linear.
 pub fn pad_stick_curved(x: i32, y: i32, dead: f32, curve: f32) -> Stick {
     let max_f = STICK_MAX.to_f64()
     let fx = x.to_f64() / max_f
@@ -704,11 +655,7 @@ pub fn pad_stick_curved(x: i32, y: i32, dead: f32, curve: f32) -> Stick {
     }
 }
 
-// ============================================================================
-// Chord Gates (`map/gate.rs`)
-// ============================================================================
-
-/// Caller-owned latch for a two-button chord.
+/// Stays latched, hiding the chord, until both buttons are released.
 @derive(Copy, Eq, Show)
 pub struct ChordLatch {
     pub held: bool
@@ -735,14 +682,11 @@ priv fn eval_chord(mut latch: ChordLatch, mut buttons: NpadButtons, combo: NpadB
     edge
 }
 
-/// Minus+Plus opens/closes the menu. Returns true on the rising edge and strips
-/// both bits while the chord remains latched.
 fn menu_gate(mut latch: ChordLatch, mut buttons: NpadButtons) -> bool {
     let combo = NpadButtons.bit(.Minus).union(NpadButtons.bit(.Plus))
     eval_chord(mut latch, mut buttons, combo)
 }
 
-/// L3+R3 steps the performance overlay and suppresses both stick clicks while held.
 fn overlay_gate(mut latch: ChordLatch, mut buttons: NpadButtons) -> bool {
     let combo = NpadButtons.bit(.StickL).union(NpadButtons.bit(.StickR))
     eval_chord(mut latch, mut buttons, combo)

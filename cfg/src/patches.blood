@@ -1,9 +1,5 @@
 namespace cfg
 
-// Code-patch sets (`cfg/src/patches.rs`).
-// Validates original image words against `read_word` and tracks per-set on/off switches
-// plus the shared 4 KiB patch-page address.
-
 @derive(Copy, Eq, Hash)
 pub struct PatchId {
     pub raw: u16
@@ -31,7 +27,6 @@ pub struct ImageWord {
     pub replacement: u32
 }
 
-// 4 KiB patch page field offsets (matching `PatchPage` in `cfg/src/patches.rs`).
 pub const PATCH_PAGE_BYTES: u64 = 4096
 pub const PATCH_PAGE_FRAME_RATIO: u64 = 0
 pub const PATCH_PAGE_FRAME_SECONDS: u64 = 4
@@ -61,15 +56,12 @@ priv fn initial_on(settings: Settings, set: PatchSet) -> bool needs { std.sys.En
     }
 }
 
-/// Initializes an empty `PatchTable` with no patch sets.
 pub fn PatchTable.init(mut settings: Settings) -> PatchTable needs { std.sys.Env, std.sys.Fs } fails { Error } {
     let empty_sets: [PatchSet; 0] = []
     let empty_img: [ImageWord; 0] = []
     PatchTable.with_sets(mut settings, empty_sets, .None, empty_img, { _ => .None })?
 }
 
-/// Validates every original instruction word in `image`, records OoT mode if `oot_native1080`
-/// is present, and initializes per-set switches from `settings`.
 pub fn PatchTable.with_sets(
     mut settings: Settings,
     sets: [PatchSet],

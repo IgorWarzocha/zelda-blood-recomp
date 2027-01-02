@@ -1,8 +1,5 @@
 namespace guest_lift
 
-// Static jump-table solver, CFG construction, function-wide must-facts, and interface
-// (matching `compiled-guest/codegen/recomp/jumptables.py`).
-
 @derive(Eq)
 struct Cand {
     expr: u32
@@ -427,7 +424,6 @@ fn solve_targets(
         }
     }
 
-    // k = 1
     for i in 0..uniq.len() {
         let d0 = uniq[i].vals.view_of()
         if d0.len() > JT_MAX_COUNT {
@@ -463,7 +459,6 @@ fn solve_targets(
     }
 
     let n_pair = if uniq.len() < JT_MAX_CANDS { uniq.len() } else { JT_MAX_CANDS }
-    // k = 2
     for i in 0..n_pair {
         let d0 = uniq[i].vals.view_of()
         for j in (i + 1u64)..n_pair {
@@ -507,7 +502,6 @@ fn solve_targets(
         }
     }
 
-    // k = 3
     for i in 0..n_pair {
         let d0 = uniq[i].vals.view_of()
         for j in (i + 1u64)..n_pair {
@@ -663,7 +657,7 @@ pub fn is_computed(m: GuestMod, br_pc: u64, entry: u64) -> bool {
     }
 }
 
-// Per-function facts map: 31 slots per block (NO_EXPR = unknown).
+// `NO_EXPR` means unknown.
 @derive(Eq)
 struct FactMap {
     present: bool
@@ -729,7 +723,7 @@ fn mentions_name(arena: SymArena, e: u32, addr: u64) -> bool {
     }
 }
 
-// Sentinel in FactMap.regs for 'z' (zero-extended 32-bit value)
+// Sentinel in `FactMap.regs` for a zero-extended 32-bit value.
 const FACT_Z: u32 = 0xffff_fffeu32
 
 fn fact_is_zext(arena: SymArena, f: u32) -> bool {
@@ -895,7 +889,6 @@ fn build_cfg(m: GuestMod, entry: u64, end: u64, tables: [TableState]) -> JtCfg {
             unknown.insert(edges[i].dst)
         }
     }
-    // Landing pads inside [entry, end)
     let pad_set: Set<u64> = Set.new()
     let raw_pad_addrs: Vec<u64> = []
     let raw_pad_sites: Vec<Vec<RangeU64>> = []
@@ -1336,7 +1329,7 @@ fn solve_round(
                 }
             }
             if !facts.is_empty() {
-                // Keep fact_arena alive; pass a clone of facts using fact_arena so expr IDs match!
+                // Fact expression IDs are only valid in `fact_arena`.
                 let (r2, exh2) = explore_br(m, mut fact_arena, cfg, facts.view_of(), brs[i], mut step_budget)
                 if exh2 { return (out, true) }
                 r = move r2
@@ -1377,7 +1370,6 @@ pub fn resolve_function_tables(m: GuestMod, entry: u64, end: u64) -> FuncJumpCac
     let tables: Vec<TableState> = []
     let step_budget = JT_MAX_STEPS
 
-    // Growth phase
     for _ in 0..JT_MAX_ROUNDS {
         let (rnd, exh) = solve_round(m, entry, end, brs.view_of(), tables.view_of(), mut step_budget)
         if exh {
@@ -1412,7 +1404,6 @@ pub fn resolve_function_tables(m: GuestMod, entry: u64, end: u64) -> FuncJumpCac
         }
     }
 
-    // Check phase
     let dead: Set<u64> = Set.new()
     let final_res = none_res.clone()
     for _ in 0..JT_MAX_ROUNDS {

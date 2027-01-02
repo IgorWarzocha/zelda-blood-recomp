@@ -1,9 +1,8 @@
 namespace audio
 
-// DSP-ADPCM: frames of 8 bytes, one that picks the predictor and scale, then
-// fourteen samples of 4 bits.
+// Each 8-byte frame holds a predictor and scale byte, then fourteen 4-bit samples.
 
-/// The last two samples decoded, and which sample of which buffer is next.
+/// h1 and h2 are the last two decoded samples. at is the next sample index in buffer slot buffer.
 @derive(Copy)
 pub struct AdpcmCursor {
     pub h1: i16 = 0i16
@@ -16,7 +15,6 @@ pub fn AdpcmCursor.initial() -> AdpcmCursor {
     AdpcmCursor {}
 }
 
-/// The sample at `index`, decoding on from where the cursor is.
 fn adpcm_sample(mut c: AdpcmCursor, buffer: WaveBuffer, slot: u64, index: u64, coefficients: [i16; 16]) -> f32 needs {
     std.Unsafe
 } fails { Error } {

@@ -1,23 +1,16 @@
 namespace gpu
 
-// The camera a frame of the game's world was drawn with, from the game's own
-// constants, and what has moved since the one before.
-
-/// Bytes the game keeps about its camera.
 pub const CAMERA_BYTES: u64 = 336
 
-/// Rows of four, as the game stores them: the view, view and projection
-/// together, the projection, where the eye is, then the clip distances.
+/// Game layout in vec4 rows: 0-2 view, 3-6 view-projection, 7-10 projection, 11-13 eye in column 3, 14 near/far.
 pub struct Camera {
     rows: Vec<f64>
 }
 
-/// Four rows of four.
 priv struct Matrix {
     of: [f64; 16]
 }
 
-/// None unless it is a camera with the usual projection.
 pub fn Camera.read(bytes: [u8]) -> Option<Camera> {
     if bytes.len() < CAMERA_BYTES {
         return .None
@@ -50,17 +43,15 @@ priv fn Camera.at(c: Camera, row: u64, column: u64) -> f64 {
     c.rows[row * 4 + column]
 }
 
-/// How near and how far it sees.
 pub fn Camera.planes(c: Camera) -> (f64, f64) {
     (c.at(14, 0), c.at(14, 1))
 }
 
-/// How far it is moved within a pixel, in pixels.
+/// In pixels.
 fn Camera.jitter(c: Camera, width: u32, height: u32) -> (f64, f64) {
     (-c.at(7, 2) * width.to_f64() * 0.5, c.at(8, 2) * height.to_f64() * 0.5)
 }
 
-/// The angle it sees from top to bottom.
 fn Camera.fov(c: Camera) -> f64 {
     2.0 * (1.0 / c.at(8, 1)).atan()
 }
@@ -73,7 +64,6 @@ priv fn Camera.clip(c: Camera) -> Matrix {
     m
 }
 
-/// It moved, turned or zoomed too far to be the same shot.
 fn Camera.cuts(c: Camera, before: Camera) -> bool {
     let moved = 0.0
     let ahead = 0.0
@@ -99,7 +89,6 @@ priv fn Matrix.times(a: Matrix, b: Matrix) -> Matrix {
     m
 }
 
-/// None when it flattens space.
 priv fn Matrix.inverse(a: Matrix) -> Option<Matrix> {
     let left = a.of
     let right = Matrix { of: [0.0; 16] }
@@ -146,7 +135,6 @@ priv fn push_matrix(mut to: Vec<u32>, m: Matrix) {
     }
 }
 
-/// What the scene shader reads, or none when the camera cannot be undone.
 fn Camera.words(c: Camera, before: Camera, width: u32, height: u32) -> Option<Vec<u32>> {
     let now = c.clip()
     let then = before.clip()

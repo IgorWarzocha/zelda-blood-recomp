@@ -1,8 +1,5 @@
 namespace guest_lift
 
-// Single-lane vector helpers and ordered guest SIMD memory accesses (LD1-LD4 / ST1-ST4).
-// Mirrors `lifter/src/native/{vector_lane,vector_memory_emit}.rs`.
-
 pub fn read_vec_lane(mut e: FnEmit, s: LlvmShard, reg: u8, size: u8, index: u8) -> u64 needs { llvm_sys.LlvmRaw } {
     if e.is_packed(reg) {
         let bits = e.read_vec(s, reg, true)

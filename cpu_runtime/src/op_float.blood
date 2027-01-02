@@ -1,6 +1,5 @@
 namespace cpu_runtime
 
-// Scalar floating-point instruction decode and execution.
 // Ported from `lifter/src/runtime/float.rs` (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
 
 @derive(Copy, Eq)

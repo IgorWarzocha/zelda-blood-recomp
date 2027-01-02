@@ -1,60 +1,46 @@
 namespace gpu
 
-// How a draw rasterises, tests and blends. The game changes these far more
-// often than its shaders, so pipelines leave them to the draw and only what
-// differs from the draw before is recorded.
-
-/// One side of the stencil test.
 @derive(Copy, Eq)
 pub struct StencilSide {
-    /// `VK_STENCIL_OP_KEEP`
     pub fail: u8 = 0
-    /// `VK_STENCIL_OP_KEEP`
     pub pass: u8 = 0
-    /// `VK_STENCIL_OP_KEEP`
     pub depth_fail: u8 = 0
-    /// `VK_COMPARE_OP_ALWAYS`
+    /// ALWAYS
     pub compare: u8 = 7
     pub compare_mask: u32 = 255
     pub write_mask: u32 = 255
     pub reference: u32 = 0
 }
 
-/// How one colour attachment is written.
 @derive(Copy, Eq)
 pub struct Blend {
     pub on: bool = false
     pub write: u8 = 15
-    /// Source, destination and operation for colour, then for alpha.
+    /// `VkColorBlendEquationEXT` order.
     pub equation: [u8; 6] = [1, 0, 0, 1, 0, 0]
 }
 
-/// Fractions are kept as their bits, so that equal means the same to the card.
+/// Floats are stored as raw bits for exact comparison.
 @derive(Copy, Eq)
 pub struct RasterState {
-    /// `VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST`
+    /// TRIANGLE_LIST
     pub topology: u8 = 3
     pub restart: bool = false
     pub discard: bool = false
-    /// `VK_CULL_MODE_NONE`
     pub cull: u8 = 0
-    /// `VK_FRONT_FACE_COUNTER_CLOCKWISE`
     pub front: u8 = 0
-    /// `VK_POLYGON_MODE_FILL`
     pub polygon: u8 = 0
     pub depth_clamp: bool = false
     pub provoking_last: bool = false
     pub negative_one_to_one: bool = false
     pub depth_test: bool = false
     pub depth_write: bool = false
-    /// `VK_COMPARE_OP_ALWAYS`
+    /// ALWAYS
     pub depth_compare: u8 = 7
     pub stencil: bool = false
     pub samples: u8 = 1
     pub alpha_to_coverage: bool = false
     pub logic_op: Option<u8> = .None
-    /// How the rate image combines with the pipeline's own rate, for pipelines
-    /// that read one (`VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR`).
     pub rate_op: u8 = 0
     pub line_width: u32 = ONE
     pub sample_mask: u32 = std.u32.MAX
@@ -69,10 +55,8 @@ pub struct RasterState {
 
 priv const ONE: u32 = 0x3f800000
 
-/// Attachments a draw may change.
 @derive(Copy, Eq)
 pub struct Writes {
-    /// One bit for each colour attachment.
     pub colors: u32
     pub depth: bool
     pub stencil: bool
@@ -102,7 +86,6 @@ pub fn RasterState.writes(s: RasterState, colors: u32) -> Writes {
     made
 }
 
-/// Log what the device cannot do for this draw.
 fn RasterState.check(s: RasterState, c: Caps) needs { std.sys.Stdio } fails { Error } {
     let missing = if s.line_width != ONE && c.core.wide_lines == 0 {
         "wide lines"
@@ -163,7 +146,6 @@ priv fn blend_same(x: Blend, y: Blend) -> bool {
         && x.equation[4] == y.equation[4] && x.equation[5] == y.equation[5]
 }
 
-/// Set for both sides at once when they agree.
 priv fn set_sides(
     command: u64,
     s: RasterState,
@@ -187,8 +169,6 @@ priv fn StencilSide.set(s: StencilSide, command: u64, side: u32) needs { vulkan_
     vulkan_sys.VulkanRaw.cmd_set_stencil_op(command, side, s.fail.to_u32(), s.pass.to_u32(), s.depth_fail.to_u32(), s.compare.to_u32())
 }
 
-/// Compare two states over the first `colors` colour attachments, checking
-/// hot scalar fields first without derived slice comparison overhead.
 @inline(always)
 priv fn RasterState.same(a: RasterState, b: RasterState, colors: u32) -> bool {
     if a.depth_test != b.depth_test || a.depth_write != b.depth_write || a.depth_compare != b.depth_compare
@@ -211,9 +191,6 @@ priv fn RasterState.same(a: RasterState, b: RasterState, colors: u32) -> bool {
     true
 }
 
-/// Record what differs from `old`, the last state set in this command buffer,
-/// or everything if it is `fresh`. `old_colors` attachments were set by then.
-/// Returns whether the state differed from `old`.
 fn RasterState.set(
     s: RasterState,
     command: u64,
@@ -263,7 +240,6 @@ fn RasterState.set(
     true
 }
 
-/// What happens before fragments.
 priv fn RasterState.set_shape(
     s: RasterState,
     command: u64,
@@ -298,7 +274,6 @@ priv fn RasterState.set_shape(
     if d.polygon_mode && (fresh || old.polygon != s.polygon) {
         vulkan_sys.VulkanRaw.cmd_set_polygon_mode_ext(command, s.polygon.to_u32())
     }
-    // Clipping by depth is whatever clamping is not.
     if d.depth_clamp && (fresh || old.depth_clamp != s.depth_clamp) {
         vulkan_sys.VulkanRaw.cmd_set_depth_clamp_enable_ext(command, on(s.depth_clamp))
     }
@@ -367,7 +342,6 @@ priv fn RasterState.set_blend(
     vulkan_sys.VulkanRaw.cmd_set_color_write_mask_ext(command, 0, colors, a.put_u32s(masks[0..count]))
 }
 
-/// The rate of fragments, for a pipeline that takes it from an image.
 fn set_rate(
     command: u64,
     op: u32,

@@ -1,21 +1,16 @@
 namespace gpu
 
-// Opening the logical device with the chosen features.
-
 pub struct Device {
     pub raw: u64
     pub physical: u64
     pub family: u32
     pub queue: u64
-    /// A second queue of the same family for the window, or the same one again.
-    /// Queue calls take turns, so either is safe from another thread.
+    /// May equal `queue`; `vk_dispatch.c` serialises queue calls across threads.
     pub host_queue: u64
-    /// A compute-only family, which can copy textures while the game draws.
     pub compute_family: Option<u32>
     pub compute_queue: u64
     pub caps: Caps
     pub limits: vulkan_sys.VkPhysicalDeviceLimits
-    /// The driver's own identity for compiled pipelines.
     pub pipeline_key: Option<Vec<u8>>
 }
 
@@ -71,7 +66,6 @@ priv fn enabled_extensions(s: Support, c: Caps) -> Vec<str> {
     out
 }
 
-/// Chain the requested features and return the address of the first.
 priv fn enabled_features(
     mut a: vulkan_sys.CallArena,
     s: Support,
@@ -319,12 +313,11 @@ priv fn enabled_features(
     all.chain(mut a, mut head)
 }
 
-/// The driver's key for this device's compiled pipelines.
 priv fn driver_key(raw: u64) -> Option<Vec<u8>> needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
     let a = vulkan_sys.CallArena.new()
     defer a.clear()
     let at = vulkan_sys.VkPipelineBinaryKeyKHR.empty().put(mut a)
-    // No create info asks for the key of the whole device.
+    // Null create info asks for the global key.
     if vulkan_sys.VulkanRaw.get_pipeline_key_khr(raw, 0, at) != vulkan_sys.VK_SUCCESS {
         return .None
     }
@@ -414,7 +407,6 @@ priv fn device_queue(
     a.read_u64(out)
 }
 
-/// Every object made from the device must already be gone.
 pub fn Device.close(move d: Device) needs { vulkan_sys.VulkanRaw } {
     vulkan_sys.VulkanRaw.destroy_device(d.raw, 0)
 }

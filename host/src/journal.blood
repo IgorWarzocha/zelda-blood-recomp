@@ -1,13 +1,11 @@
 namespace host
 
-// When the game's pictures were shown, for `zelda bench`. Its tools know
-// these lines from their first words.
+// These line formats are parsed by `zelda_ctl` and `live.blood`.
 
 const WRITE_EVERY_NS: u64 = 1_000_000_000
 
 struct Journal {
     times: Vec<u64>
-    /// The pictures written about, and when the last one was shown.
     shown: u64
     last: u64
     written: u64

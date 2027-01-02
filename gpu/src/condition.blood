@@ -1,9 +1,5 @@
 namespace gpu
 
-// Drawing that depends on a value in the game's memory, and the words its
-// commands signal there.
-
-/// Whether later commands should run.
 @derive(Copy, Eq)
 pub struct Condition {
     buffer: u64
@@ -11,12 +7,10 @@ pub struct Condition {
     address: u64
 }
 
-/// Two 64-bit words of memory to compare.
 @derive(Copy)
 pub struct Pair {
     pub first: Span
     pub second: Span
-    /// Hold when they differ, not when they are equal.
     pub not_equal: bool
 }
 
@@ -30,11 +24,9 @@ pub struct Conditions {
 }
 
 priv const WORDS_BYTES: u64 = 64 << 10
-/// What the shader reads for each pair.
 priv const PAIR_WORDS: u64 = 8
-/// RADV runs task shaders on a second queue that reads the condition for itself,
-/// and holds it back only for the indirect or task stage. Should the two queues
-/// read different values, each waits for the other for ever.
+/// RADV's separate task-shader queue reads the condition itself and waits only for the indirect or task stage.
+/// If the queues read different values they deadlock.
 priv const CONDITION_READ: Use = Use {
     stages: vulkan_sys.VK_PIPELINE_STAGE_2_CONDITIONAL_RENDERING_BIT_EXT | vulkan_sys.VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT
     access: vulkan_sys.VK_ACCESS_2_CONDITIONAL_RENDERING_READ_BIT_EXT
@@ -72,8 +64,7 @@ pub fn Conditions.retire(
     g.retire(.Buffer { buffer: c.words })?
 }
 
-/// Compare pairs as they are at this point, one condition for each. They last
-/// until the commands are submitted. No render pass may be open.
+/// Conditions last until submission. No render pass may be open.
 pub fn Conditions.compare(
     mut c: Conditions,
     mut g: Gpu,
@@ -125,8 +116,7 @@ pub fn Conditions.compare(
     push_addresses(command, 0, [rows, pairs.len(), 0], mut c.arena)
     push_words(command, 24, [8], mut c.arena)
     vulkan_sys.VulkanRaw.cmd_dispatch(command, ((pairs.len() + 31) / 32).to_u32(), 1, 1)
-    // Show the freshly written condition words now via a scoped buffer barrier
-    // (c.words is append-only), so no pass has to end for one of them.
+    // Made visible now so no render pass has to end for it.
     let buf = vulkan_sys.VkBufferMemoryBarrier2.empty()
     buf.src_stage_mask = COMPUTE_WRITE.stages
     buf.src_access_mask = vulkan_sys.VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
@@ -145,13 +135,11 @@ pub fn Conditions.compare(
     made
 }
 
-/// What reading the condition has to wait for.
 pub fn Condition.wait(c: Condition, mut o: Ordering, mut b: Barrier) {
     o.read(c.address, 4, CONDITION_READ, mut b)
 }
 
-/// Commands up to `end` run only if the condition holds. Copies, fills and
-/// barriers take no notice of it. Begin and end on the same side of a pass.
+/// Copies, fills and barriers ignore it. Begin and end on the same side of a pass boundary.
 pub fn Condition.begin(c: Condition, command: u64, mut a: vulkan_sys.CallArena) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
     let info = vulkan_sys.VkConditionalRenderingBeginInfoEXT.empty()
     info.buffer = c.buffer
@@ -164,8 +152,7 @@ pub fn Condition.end(c: Condition, command: u64) needs { vulkan_sys.VulkanRaw } 
     vulkan_sys.VulkanRaw.cmd_end_conditional_rendering_ext(command)
 }
 
-/// Set a word of memory, or add to it, once everything recorded so
-/// far is done and visible. No render pass may be open.
+/// Written once all earlier work is done and visible. No render pass may be open.
 pub fn Conditions.signal(
     c: Conditions,
     mut g: Gpu,

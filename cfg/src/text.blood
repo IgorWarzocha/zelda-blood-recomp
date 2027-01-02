@@ -1,8 +1,5 @@
 namespace cfg
 
-// Decimal, float, whitespace, and ASCII string helpers matching C `strtol`/`strtod`
-// semantics in `cfg/src/text.rs`.
-
 pub const FLOAT_NONE: i32 = 0
 pub const FLOAT_FINITE: i32 = 1
 pub const FLOAT_POS_INF: i32 = 2
@@ -34,7 +31,6 @@ pub fn to_ascii_lower(b: u8) -> u8 {
     if b >= 'A' && b <= 'Z' { b + 32 } else { b }
 }
 
-/// Returns index of first non-C-whitespace byte in `s`.
 @overflow(wrap)
 pub fn skip_space_idx(s: [u8]) -> u64 {
     let n = s.len()
@@ -46,14 +42,12 @@ pub fn skip_space_idx(s: [u8]) -> u64 {
     }
 }
 
-/// Returns `s` with leading C whitespace stripped.
 pub fn skip_space(s: str) -> str {
     let start = skip_space_idx(s)
     s[start..s.len()].clone()
 }
 
-/// Parses a whole decimal `i32` (with `strtol` overflow clamp to `i64::MIN`/`i64::MAX` truncated to `i32`).
-/// Returns `1` on valid full parse (writing `out_val`), `0` otherwise.
+/// As with C `strtol`, clamps to i64 and truncates to i32.
 @overflow(wrap)
 pub fn parse_i32_full(s: [u8], mut out_val: i32) -> i64 {
     let n = s.len()
@@ -96,7 +90,6 @@ pub fn parse_i32_full(s: [u8], mut out_val: i32) -> i64 {
     1
 }
 
-/// Parses a whole decimal `i32` from `s`, returning `.None` if `strtol` would not consume all of `s`.
 pub fn parse_i32_str(s: str) -> Option<i32> {
     let v: i32 = 0
     if parse_i32_full(s, mut v) == 1 {
@@ -120,9 +113,6 @@ priv fn match_ascii_ci(s: [u8], start: u64, word: [u8]) -> bool {
     true
 }
 
-/// Scans a `strtod` decimal or special (`inf`/`infinity`/`nan`) prefix.
-/// Returns `FLOAT_NONE` (0) if nothing parses, `FLOAT_FINITE` (1) with token slice
-/// `[out_start..out_end]`, or `FLOAT_POS_INF`/`FLOAT_NEG_INF`/`FLOAT_NAN`.
 @overflow(wrap)
 pub fn scan_f64_prefix(
     s: [u8],
@@ -204,7 +194,6 @@ pub fn scan_f64_prefix(
     FLOAT_FINITE
 }
 
-/// `strtod` value and the unparsed suffix. `.None` when nothing was converted.
 pub fn strtod_parts(s: str) -> Option<(f64, str)> {
     let start: u64 = 0
     let end: u64 = 0
@@ -225,7 +214,6 @@ pub fn strtod_parts(s: str) -> Option<(f64, str)> {
     .Some((value, rest))
 }
 
-/// Full-string `strtod`. `nan` is rejected, matching `d != d` in `cfg_double`.
 pub fn parse_f64_full(s: str) -> Option<f64> {
     let .Some((value, rest)) = strtod_parts(s) else { return .None }
     if !rest.is_empty() || value != value {
@@ -234,13 +222,11 @@ pub fn parse_f64_full(s: str) -> Option<f64> {
     .Some(value)
 }
 
-/// Prefix `strtod`. An unparsed value is `0.0`, as in `cfg.c` `default_number`.
 pub fn strtod_prefix(s: str) -> f64 {
     let .Some((value, _)) = strtod_parts(s) else { return 0.0 }
     value
 }
 
-/// ASCII case-insensitive equality for strings.
 pub fn ascii_eq_ignore_case(a: str, b: str) -> bool {
     let n = a.len()
     if n != b.len() {
@@ -254,7 +240,6 @@ pub fn ascii_eq_ignore_case(a: str, b: str) -> bool {
     true
 }
 
-/// Returns an owned ASCII-uppercased copy of `s` (preserving non-ASCII UTF-8 bytes).
 pub fn ascii_to_upper(s: str) -> str {
     let n = s.len()
     let b = std.bytes.Bytes.with_capacity(n)
@@ -264,7 +249,6 @@ pub fn ascii_to_upper(s: str) -> str {
     b.into_str_lossy()
 }
 
-/// Returns an owned ASCII-lowercased copy of `s` (preserving non-ASCII UTF-8 bytes).
 pub fn ascii_to_lower(s: str) -> str {
     let n = s.len()
     let b = std.bytes.Bytes.with_capacity(n)
@@ -274,7 +258,6 @@ pub fn ascii_to_lower(s: str) -> str {
     b.into_str_lossy()
 }
 
-/// Strips `prefix` from `s` if present.
 pub fn strip_prefix_str(s: str, prefix: str) -> Option<str> {
     if !s.starts_with(prefix) {
         return .None
@@ -282,7 +265,6 @@ pub fn strip_prefix_str(s: str, prefix: str) -> Option<str> {
     .Some(s[prefix.len()..s.len()].clone())
 }
 
-/// Returns at most `max_chars` Unicode scalar values from the start of `s`.
 pub fn take_chars(s: str, max_chars: u64) -> str {
     let n = s.len()
     let pos: u64 = 0

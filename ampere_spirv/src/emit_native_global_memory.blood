@@ -80,9 +80,6 @@ fn Gen.native_global_vector(mut g: Gen, physical: u32, data: u8, words: u32, sto
     }
 }
 
-/// Global load that routes through `native_readonly_data` (`NonWritable`)
-/// when the shader never writes global memory and the access is unscoped,
-/// giving Mesa `ACCESS_NON_WRITEABLE | ACCESS_CAN_REORDER` (`SCOPE_CU`).
 fn Gen.native_global_read(mut g: Gen, ty: u32, pointer_ty: u32, address: u32, alignment: u32, cta_scope: Option<u32>) -> u32 {
     let has_writes = (g.native.global_writes)
     if !has_writes && cta_scope.is_none() {

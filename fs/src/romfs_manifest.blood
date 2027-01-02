@@ -1,12 +1,8 @@
 namespace fs
 
-// RomFS load errors, options, overlay manifests (`manifest.tsv`),
-// and prepared RomFS `index.json` parsing via `std.json.Pull`.
-
 pub const PREPARED_INDEX_LIMIT: u64 = 64 * 1024 * 1024
 pub const OVERLAY_MANIFEST_LIMIT: u64 = 16 * 1024 * 1024
 
-/// Why a RomFS image could not be loaded.
 @derive(Copy, Eq)
 pub enum LoadError {
     IndexSize,
@@ -21,9 +17,7 @@ pub enum LoadError {
     OverlayDigest,
     OverlayDuplicate,
     OverlayAdded,
-    /// `index.json` is missing or unreadable.
     PreparedMissing,
-    /// `index.json` is not a verified file list for the image.
     PreparedManifest,
 }
 
@@ -58,7 +52,7 @@ pub struct IndexExpectation {
     pub image_size: u64
 }
 
-/// Where patch overlays come from. `Unset` looks beside the index directory.
+/// Unset looks for romfs-patches directories inside index_dir.
 @derive(Eq)
 pub enum Patches {
     Unset,
@@ -90,7 +84,6 @@ pub fn LoadOptions.image_only(move index: Vec<u8>, image: str, expected: IndexEx
     }
 }
 
-/// Identity recorded for an overlay file at load. `pad` keeps the record 40 bytes.
 @repr(C) @derive(Copy, Eq)
 pub struct FileIdentity {
     pub volume: u32
@@ -101,7 +94,7 @@ pub struct FileIdentity {
     pub create_time: u64
 }
 
-/// A file served in place of an index row, or appended after the index.
+/// Added files get indices after the last index row.
 @derive(Eq)
 pub struct Overlay {
     pub index: u64
@@ -267,7 +260,6 @@ priv fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
-/// Overlay digests use lowercase `%[0-9a-f]` only.
 pub fn parse_hex_digest(text: str) -> Option<[u8; 32]> {
     if text.len() != 64 {
         return .None
@@ -508,7 +500,6 @@ priv fn parse_listed_json(raw: [u8]) -> ListedManifest fails { LoadError } {
     ListedManifest { image_size: sz, files: rows }
 }
 
-/// Read prepared RomFS `index.json`. Known keys keep their last value; other keys are skipped.
 pub fn read_prepared_manifest(path: str) -> ListedManifest needs { std.sys.Fs } fails { LoadError } {
     let os_path = std.path.OsPath.from_str(path)
     let st = try { std.sys.Fs.stat_follow_os(os_path)? } catch { std.sys.IoError { .. } => fail .PreparedMissing }

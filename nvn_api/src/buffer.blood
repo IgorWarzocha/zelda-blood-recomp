@@ -1,45 +1,32 @@
 namespace nvn_api
 
-// Command buffers: where the next command goes, and which memory it goes in.
-
 const IDLE: u64 = 0x4244_4d43
 const OPEN: u64 = 0x1_4244_4d43
-/// The least memory a callback is asked for.
 const COMMAND_LEAST: u64 = 512
 const CONTROL_LEAST: u64 = 256
-/// Control memory one finished list counts for.
 const CONTROL_LIST: u64 = 64
 
-/// A command buffer, as it sits in the game's object.
+/// Offsets below and in `host/src/graphics.blood` depend on this layout.
 @repr(C) @derive(Copy)
 struct Buffer {
-    /// "CMDB", then 1 while recording.
     state: u64
-    /// Where the next command goes.
     next: u64
-    /// Reserved for NVN inline fastpath flags: guest `nvnCommandBufferBeginRecording`
-    /// wrappers unconditionally store `1u8` at `+0x10` (`fastpathUsed`).
+    /// Guest wrappers unconditionally write a byte at +0x10.
     _fastpath: u64
     mode: u32
-    /// Set while the game doesn't want its callback for command memory, or control.
     quiet_command: u16
     quiet_control: u16
     _ones: u64
-    /// Where the current command memory starts.
     base: u64
     callback: u64
     callback_data: u64
     device: u64
-    /// Where the open list starts, 0 before it has any memory.
     start: u64
-    /// How much command memory the game said it gave.
     size: u64
     control_size: u64
     control_used: u64
-    /// Where the open list still has to jump from, if the memory it was last
-    /// given is too small to go on in.
+    /// Pending jump site when the last memory given was too small.
     stranded: u64
-    /// The end of the usable command memory (kept out of `+0x10`).
     end: u64
     _rest: [u64; 5]
 }
@@ -58,7 +45,6 @@ const CONTROL_USED: u64 = 96
 const STRANDED: u64 = 104
 const END: u64 = 112
 
-/// The buffer at `address`, recording or not.
 fn buffer(address: u64) -> Buffer needs { std.Unsafe } fails { Stop } {
     let b = guest.load<Buffer>(address)
     if b.state != IDLE && b.state != OPEN {
@@ -67,7 +53,6 @@ fn buffer(address: u64) -> Buffer needs { std.Unsafe } fails { Stop } {
     b
 }
 
-/// Makes sure the buffer at `address` is recording.
 @inline(always)
 fn recording(address: u64) needs { std.Unsafe } fails { Stop } {
     if guest.load<u64>(address) != OPEN {
@@ -75,8 +60,6 @@ fn recording(address: u64) needs { std.Unsafe } fails { Stop } {
     }
 }
 
-/// Reserves `bytes` of command memory and returns its address, or 0 if not
-/// recording or out of space. Avoids constructing `Result<u64, Stop>` on hot paths.
 @inline
 fn try_room(address: u64, bytes: u64) -> u64 needs { std.Unsafe } {
     if guest.load<u64>(address) != OPEN {
@@ -91,7 +74,6 @@ fn try_room(address: u64, bytes: u64) -> u64 needs { std.Unsafe } {
     next
 }
 
-/// Builds the exact `Stop` after `try_room` returned 0.
 fn room_stop(address: u64, bytes: u64) -> Stop needs { std.Unsafe } {
     if guest.load<u64>(address) != OPEN {
         .Fault { why: "command buffer is not recording", value: address }
@@ -100,8 +82,7 @@ fn room_stop(address: u64, bytes: u64) -> Stop needs { std.Unsafe } {
     }
 }
 
-/// Takes `bytes` of command memory and returns where they start. Nothing may
-/// fail between this and writing the commands.
+/// Nothing may fail between this and writing the commands.
 @inline
 fn room(address: u64, bytes: u64) -> u64 needs { std.Unsafe } fails { Stop } {
     let at = try_room(address, bytes)
@@ -111,8 +92,6 @@ fn room(address: u64, bytes: u64) -> u64 needs { std.Unsafe } fails { Stop } {
     at
 }
 
-/// Inline variant of `try_room` used only at the factored single/double-word
-/// emit tails so `command_fast` avoids out-of-line calls without bloating.
 @inline(always)
 fn try_room_fixed(address: u64, bytes: u64) -> u64 needs { std.Unsafe } {
     if guest.load<u64>(address) != OPEN {
@@ -127,7 +106,6 @@ fn try_room_fixed(address: u64, bytes: u64) -> u64 needs { std.Unsafe } {
     next
 }
 
-/// Records a command that is only its head without constructing `Result`/`Stop`.
 @inline(always)
 fn try_put(address: u64, op: Op, a: u64, b: u32) -> bool needs { std.Unsafe } {
     let at = try_room_fixed(address, 8)
@@ -138,7 +116,6 @@ fn try_put(address: u64, op: Op, a: u64, b: u32) -> bool needs { std.Unsafe } {
     true
 }
 
-/// Records a command with one word after its head without constructing `Result`/`Stop`.
 @inline(always)
 fn try_put_word(address: u64, op: Op, a: u64, b: u32, value: u64) -> bool needs { std.Unsafe } {
     let at = try_room_fixed(address, 16)
@@ -150,7 +127,6 @@ fn try_put_word(address: u64, op: Op, a: u64, b: u32, value: u64) -> bool needs 
     true
 }
 
-/// Records a command with `T`, whole words long, after its head without constructing `Result`/`Stop`.
 @inline
 fn try_put_value<T: std.Copy>(
     address: u64,
@@ -169,7 +145,6 @@ fn try_put_value<T: std.Copy>(
     true
 }
 
-/// Records a command that is only its head.
 @inline(always)
 fn put(address: u64, op: Op, a: u64, b: u32) needs { std.Unsafe } fails { Stop } {
     let at = try_room(address, 8)
@@ -179,7 +154,6 @@ fn put(address: u64, op: Op, a: u64, b: u32) needs { std.Unsafe } fails { Stop }
     guest.store<Head>(at, Head { op, words: 1, a: a.to_u16(), b })
 }
 
-/// Records a command with one word after its head.
 @inline(always)
 fn put_word(address: u64, op: Op, a: u64, b: u32, value: u64) needs { std.Unsafe } fails { Stop } {
     let at = try_room(address, 16)
@@ -190,7 +164,6 @@ fn put_word(address: u64, op: Op, a: u64, b: u32, value: u64) needs { std.Unsafe
     guest.store<u64>(at + 8, value)
 }
 
-/// Records a command with `T`, whole words long, after its head.
 @inline(always)
 fn put_value<T: std.Copy>(
     address: u64,
@@ -232,8 +205,6 @@ fn initialize(mut c: cpu.Cpu) needs { std.Unsafe } {
     c.x[0] = 1
 }
 
-/// Fast refill path that writes directly into `out` without copying `Buffer`
-/// or constructing/rehoming `Stop` and `After`.
 fn refill_fast(address: u64, bytes: u64, mut out: Pending) -> Status needs { std.Unsafe } {
     let state = guest.load<u64>(address)
     if state != IDLE && state != OPEN {
@@ -254,7 +225,6 @@ fn refill_fast(address: u64, bytes: u64, mut out: Pending) -> Status needs { std
     .Callback
 }
 
-/// Turns `stop` into the callback that supplies the memory, if that's all it was.
 fn refill(address: u64, move stop: Stop) -> After needs { std.Unsafe } fails { Stop } {
     match move stop {
         .Fault { why, value } => fail .Fault { why, value }
@@ -320,7 +290,6 @@ fn finish(mut c: cpu.Cpu) -> After needs { std.Unsafe } fails { Stop } {
     .Return
 }
 
-/// Gives the buffer more command memory. An open list carries on in it.
 fn add_command_memory(address: u64, pool: u64, offset: u64, size: u64) needs { std.Unsafe } fails { Stop } {
     let b = buffer(address)?
     if offset % 4 != 0 {
@@ -333,7 +302,7 @@ fn add_command_memory(address: u64, pool: u64, offset: u64, size: u64) needs { s
     if p.guest == 0 {
         fail .Fault { why: "command memory the processor can't reach", value: p.address }
     }
-    // The game may name the least it's allowed to and have less than that left.
+    // The game may pass the minimum size even when less remains in the pool.
     let base = p.guest + offset
     let end = base + std.num.min(size, p.size - offset)
     let next = std.num.min((base + 7) & ~7, end)
@@ -350,14 +319,12 @@ fn add_command_memory(address: u64, pool: u64, offset: u64, size: u64) needs { s
     guest.store<Buffer>(address, Buffer { next, end, base, size, start, stranded: from, ..b })
 }
 
-/// The command memory used so far. While a list is open this counts the room
-/// its jump will need, because the game places its next memory after this.
+/// Includes the pending jump, since the game places its next memory after this.
 fn command_used(b: Buffer) -> u64 {
     let jump = if b.start != 0 && b.stranded == 0 { JUMP_BYTES } else { 0 }
     b.next + jump - b.base
 }
 
-/// Appends the lists at `handles`: run where they are, or copied in.
 fn append(address: u64, raw: u64, handles: u64, copied: bool) needs { std.Unsafe } fails { Stop } {
     recording(address)?
     let lists = word(raw).to_u64()

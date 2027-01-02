@@ -1,45 +1,35 @@
 namespace gpu
 
-// Showing pictures in the window, from a thread of its own.
-//
-// The game hands over a finished image and carries on. Nothing here waits for
-// the game or makes it wait.
-
 pub struct Presenter {
     gpu: Gpu
     instance: u64
-    /// Zero after the window system took it away.
+    /// 0 once lost.
     surface: u64
     chain: Option<Swapchain>
-    /// Fences of old swapchains that the window still owned.
+    /// Release fences of destroyed swapchains still held by the window system.
     abandoned: Vec<u64>
     overlay: Option<Overlay>
     picture: Option<Picture>
-    /// Last submission on `p.gpu.timeline` that drew a picture.
     last_submit: u64
-    /// The present mode `VK_PRESENT` names.
     mode: Option<str>
-    /// Host-cached readback ring for on-demand screenshots and video recording.
     capture: CaptureRing
 }
 
-/// A finished image, already encoded for display and in the general layout.
+/// Display-encoded, in GENERAL layout.
 pub struct Picture {
     pub image: Image
     pub crop: vulkan_sys.VkRect2D
-    /// When the game's commands on it are done. Cleared once we have waited.
+    /// Cleared once waited on.
     pub after: Wait
 }
 
 @derive(Copy)
 pub enum Shown {
-    /// Handed to the window, with the nanoseconds spent getting an image from it
-    /// and giving it back.
     Displayed { acquire_ns: u64, present_ns: u64 }
     Skipped { why: Unavailable }
 }
 
-/// Takes over the surface.
+/// Takes ownership of `surface`.
 pub fn Presenter.new(
     g: Gpu,
     instance: u64,
@@ -59,22 +49,18 @@ pub fn Presenter.new(
     }
 }
 
-/// Whether the presenter currently holds a game picture that can be captured.
 pub fn Presenter.has_picture(p: Presenter) -> bool {
     p.picture.is_some()
 }
 
-/// Whether any capture readback buffers are still in flight on the GPU.
 pub fn Presenter.has_pending_captures(p: Presenter) -> bool {
     p.capture.has_pending()
 }
 
-/// Whether all readback slots are currently in flight on the GPU.
 pub fn Presenter.captures_busy(p: Presenter) -> bool {
     p.capture.all_busy()
 }
 
-/// Drain completed capture readback frames in submission order.
 pub fn Presenter.drain_captures(
     mut p: Presenter,
     wait_all: bool,
@@ -83,22 +69,19 @@ pub fn Presenter.drain_captures(
     p.capture.drain(mut p.gpu, wait_all, mut pool)?
 }
 
-/// Take and reset the count of video frames skipped due to readback backpressure.
 pub fn Presenter.take_capture_dropped(mut p: Presenter) -> u64 {
     p.capture.take_dropped()
 }
 
-/// Retire idle capture readback buffers once capture has stopped.
 pub fn Presenter.release_captures(mut p: Presenter) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
     p.capture.release_idle(mut p.gpu)?
 }
 
-/// Whether `replace_surface` is needed before anything can be shown again.
 pub fn Presenter.lost_surface(p: Presenter) -> bool {
     p.surface == 0
 }
 
-/// The card's memory this program uses, and what it may use.
+/// (used, budget)
 pub fn Presenter.memory(p: Presenter) -> (u64, u64) needs { vma_sys.Vma } {
     p.gpu.allocator.room()
 }
@@ -110,8 +93,7 @@ pub fn Presenter.replace_surface(mut p: Presenter, surface: u64) needs { vulkan_
     p.surface = surface
 }
 
-/// The picture to show from now on. Returns the previous picture's image and
-/// the wait guarding it, if there was one.
+/// Returns the previous image and when it may be reused.
 pub fn Presenter.take(
     mut p: Presenter,
     move picture: Picture
@@ -134,7 +116,7 @@ priv fn Presenter.drop_picture(
     mut p: Presenter,
     move old: Picture
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
-    // Never shown, so the game's commands on it may still be running.
+    // Never shown, so the producer may still be running.
     if old.after.semaphore != 0 {
         let producer = Timeline { semaphore: old.after.semaphore, signaled: old.after.value }
         producer.wait(mut p.gpu.arena, p.gpu.device, old.after.value)?
@@ -145,7 +127,7 @@ priv fn Presenter.drop_picture(
 priv fn Presenter.drop_chain(mut p: Presenter) needs { vulkan_sys.VulkanRaw } fails { Error } {
     let old = std.mem.replace(mut p.chain, .None)
     if old is .Some(chain) {
-        // The window's own waits on our semaphores have no other end to watch.
+        // Presentation's waits on our semaphores can't otherwise be observed.
         let result = vulkan_sys.VulkanRaw.queue_wait_idle(p.gpu.queue)
         if result != vulkan_sys.VK_SUCCESS {
             fail .Present { result }
@@ -188,7 +170,6 @@ priv fn Presenter.acquire(
     got?
 }
 
-/// Where the picture goes: as large as fits, centred, keeping its shape.
 priv fn fit(crop: vulkan_sys.VkExtent2D, width: u32, height: u32) -> (u32, u32, u32, u32) {
     let w = width.to_u64()
     let h = height.to_u64()
@@ -300,7 +281,6 @@ priv fn Presenter.present(
     vulkan_sys.VulkanRaw.queue_present_khr(p.gpu.queue, info.put(mut p.gpu.arena))
 }
 
-/// Finish what was shown and let go of everything, the surface included.
 pub fn Presenter.close(
     move p: Presenter
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
@@ -322,8 +302,7 @@ pub fn Presenter.close(
     }
 }
 
-/// Show the current picture, or black before the first, in a window of this size, trying for at most
-/// `patience` nanoseconds to get an image from the window.
+/// `patience` is the acquire timeout in nanoseconds.
 pub fn Presenter.show(
     mut p: Presenter,
     width: u32,
@@ -335,8 +314,7 @@ pub fn Presenter.show(
     shown
 }
 
-/// Show the current picture and optionally record an asynchronous readback copy
-/// of the clean game picture in the same command buffer. Returns `(shown, captured)`.
+/// Returns whether a capture was recorded.
 pub fn Presenter.show_with_capture(
     mut p: Presenter,
     width: u32,

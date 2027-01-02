@@ -1,10 +1,5 @@
 namespace memory
 
-// Shared RCU-style fast region table backed by `memory_regions`.
-// Mirrors `memory/src/host/fast_regions.rs`: sorted, coalesced intervals of
-// committed guest pages with 2-slot MRU hints and direct width-preserving
-// atomic read/write/update on live memory.
-
 priv struct FastRegionsInner {
     epoch: u64
     hint0: u64
@@ -66,8 +61,6 @@ priv fn inner_remove_region(mut st: FastRegionsInner, start: u64, end: u64) {
     st.epoch += 1
 }
 
-/// Shareable handle to the live committed-region table.
-/// Linear: release cloned handles with `FastRegions.release`.
 pub linear struct FastRegions {
     priv inner: std.sync.Shared<std.sync.Mutex<FastRegionsInner>>
 }

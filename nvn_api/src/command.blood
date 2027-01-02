@@ -1,21 +1,15 @@
 namespace nvn_api
 
-// How a recorded command looks in command memory: one 8-byte `Head`, then as
-// many 8-byte words as the operation needs. A list starts at the address the
-// game holds as its handle and runs to `Finish`, following each `Jump` to
-// the next piece of command memory.
+// A command is a `Head` followed by 8-byte words. A list handle is its first address.
 
-/// The handle of a list recorded without any command memory: nothing to do.
 pub const EMPTY_LIST: u64 = 1
 
-/// Room kept free after the last command, so that a list can always go on
-/// elsewhere (`Jump`) or end (`Finish`), both single 8-byte heads.
+/// Reserved for a closing `Jump` or `Finish`.
 const JUMP_BYTES: u64 = 8
 
-/// What a command does. The comments say what `a`, `b` and the words hold.
+/// Operand layout shared with the renderer; applies to following uncommented ops.
 @repr(u8) @derive(Copy, Eq, Show)
 pub enum Op {
-    /// The list ends.
     Finish
     /// It goes on at the 56-bit address packed into `b`/`a`/`words`.
     Jump
@@ -39,7 +33,7 @@ pub enum Op {
     Handle
     /// a: as `Handle`, first slot; b: count; word 1: where the handles will be.
     HandlesLater
-    /// a: bank, 8 for compute; b: first word, count << 16; then the words.
+    /// a: bank, plus 8 for compute; b: first word, count << 16; then the 32-bit words.
     Constants
     /// a: colours, 0x100 with depth; then one `Bound` each.
     Targets
@@ -96,8 +90,7 @@ pub enum Op {
     PatchSize
     /// a: primitive; b: vertices; word 1: first vertex, first instance; word 2: instances.
     Draw
-    /// a: primitive, index format << 8; b: indices; word 1: address of the
-    /// indices; word 2: base vertex, first instance; word 3: instances.
+    /// a: primitive, index format << 8; b: indices; word 1: address; word 2: base vertex, first instance; word 3: instances.
     DrawIndexed
     /// a: primitive; word 1: address of the arguments.
     DrawIndirect
@@ -153,7 +146,6 @@ pub struct Head {
     pub b: u32
 }
 
-/// Encodes a single-word `Op.Jump` to `target` (56-bit guest address; all guest pools lie below `CARD_BASE`).
 @inline
 pub fn Head.jump(target: u64) -> Head {
     Head {
@@ -164,7 +156,6 @@ pub fn Head.jump(target: u64) -> Head {
     }
 }
 
-/// Extracts the target address from an `Op.Jump` head.
 @inline
 pub fn Head.jump_target(h: Head) -> u64 {
     h.b.to_u64() | (h.a.to_u64() << 32) | (h.words.to_u64() << 48)
@@ -177,12 +168,10 @@ pub enum HandleKind {
     Image
 }
 
-/// Whether draws happen.
 @repr(u8) @derive(Copy, Eq, Show)
 pub enum Draws {
     Never
     Always
-    /// Only if the two values at the address are equal, or aren't.
     IfEqual
     IfDifferent
 }
@@ -194,15 +183,12 @@ pub enum Number {
     Unsigned
 }
 
-/// A texture a command uses, with the view the game gave for it.
 @repr(C) @derive(Copy)
 pub struct Bound {
-    /// The texture's serial, 0 for none.
     pub texture: u64
     pub view: [u8; 16]
 }
 
-/// The box of texels a copy or clear covers.
 @repr(C) @derive(Copy, Eq, Show)
 pub struct Region {
     pub x: i32
@@ -213,21 +199,17 @@ pub struct Region {
     pub depth: i32
 }
 
-/// Walks a recorded list, one command at a time.
 @derive(Copy)
 pub struct Reader {
     next: u64
-    /// Where the current command is.
     pub at: u64
 }
 
-/// The list the game holds as `handle`.
 @inline
 pub fn Reader.new(handle: u64) -> Reader {
     Reader { next: handle, at: 0 }
 }
 
-/// The next command, or none at the end. Jumps are followed on the way.
 @inline
 pub fn Reader.read(mut r: Reader) -> Option<Head> needs { std.Unsafe } {
     if r.next == EMPTY_LIST {
@@ -246,13 +228,11 @@ pub fn Reader.read(mut r: Reader) -> Option<Head> needs { std.Unsafe } {
     .Some(head)
 }
 
-/// Bytes the current command takes.
 @inline
 pub fn Reader.length(r: Reader) -> u64 {
     r.next - r.at
 }
 
-/// The value starting at word `index` of the current command.
 @inline
 pub fn Reader.get<T: std.Copy>(r: Reader, index: u64) -> T needs { std.Unsafe } {
     guest.load<T>(r.at + index * 8)
@@ -263,7 +243,6 @@ fn size(head: Head) -> u64 {
     if head.op == .Upload { 16 + padded(head.b) } else { head.words.to_u64() * 8 }
 }
 
-/// `bytes` rounded up to a whole word.
 @inline
 fn padded(bytes: u32) -> u64 {
     (bytes.to_u64() + 7) & ~7

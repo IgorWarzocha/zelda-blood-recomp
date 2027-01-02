@@ -1,34 +1,24 @@
 namespace nvn_api
 
-// How far the card has got. Everything that finishes in order is a line with a
-// count of what was asked for and what is done; a `Moment` is one point on
-// one line. Game threads wait for moments, and whoever learns that the card
-// has finished something reports it here.
+// Each line is an ordered completion timeline; a `Moment` is a point on one.
 
-/// The lines there can be: two a queue, and the two below.
 pub const LINES: u64 = 64
-/// Pictures handed over for display, and shown.
 pub const SHOWN: u32 = 0
-/// Requests the game waits on for their own sake.
 pub const REPLIES: u32 = 1
-/// The first queue's lines: fences the game sets between lists, then those
-/// inside lists.
 const FIRST_QUEUE: u32 = 2
 
-/// A point on a line. Zero is a moment that was never set.
+/// Zero means never set.
 @repr(transparent) @derive(Copy, Eq, Show)
 pub struct Moment {
     bits: u64
 }
 
 pub fn Moment.never() -> Moment { Moment { bits: 0 } }
-/// A moment that is over whenever it's asked about.
 pub fn Moment.already() -> Moment { Moment.on(REPLIES, 0) }
 pub fn Moment.is_set(m: Moment) -> bool { m.bits != 0 }
 pub fn Moment.line(m: Moment) -> u32 { (m.bits >> 48).to_u32() }
 pub fn Moment.count(m: Moment) -> u64 { m.bits & 0xffff_ffff_ffff }
 
-/// The point `count` along `line`.
 pub fn Moment.on(line: u32, count: u64) -> Moment {
     Moment { bits: (line.to_u64() << 48) | count }
 }
@@ -61,11 +51,8 @@ priv fn Line.reach(l: Line, n: u64) { l.done.store(n, .SeqCst) }
 pub struct Board {
     priv lines: Vec<Line>
     priv waiters: std.sync.Mutex<Vec<Waiter>>
-    /// Number of threads currently inside `Board.wait`'s slow path.
-    /// Allows `Board.finish` to skip `b.waiters` when no thread is waiting.
     priv waiting: std.sync.Atomic<u64>
     priv tickets: std.sync.Atomic<u64>
-    /// Nothing more will be reported.
     priv stopped: std.sync.Atomic<bool>
 }
 
@@ -77,12 +64,11 @@ pub fn Board.new() -> Board {
     Board { lines, waiters: std.sync.Mutex.new(Vec.new_linear<Waiter>()), waiting: std.sync.Atomic.new(0), tickets: std.sync.Atomic.new(0), stopped: std.sync.Atomic.new(false) }
 }
 
-/// The next point on `line`. Points must reach the render thread in order.
+/// Moments must reach the render thread in order.
 pub fn Board.ask(b: Board, line: u32) -> Moment {
     Moment.on(line, b.lines[line.to_u64()].ask())
 }
 
-/// The last point asked for on `line`, or never.
 pub fn Board.latest(b: Board, line: u32) -> Moment {
     let count = b.lines[line.to_u64()].latest()
     if count == 0 { Moment.never() } else { Moment.on(line, count) }
@@ -96,14 +82,13 @@ priv fn Board.is_done_seqcst(b: Board, m: Moment) -> bool {
     b.lines[m.line().to_u64()].reached_seqcst() >= m.count()
 }
 
-/// Everything on the line up to `m` is done. One thread reports each line.
+/// Only one thread may report each line.
 pub fn Board.finish(b: Board, m: Moment) {
     if b.is_done(m) {
         return
     }
     b.lines[m.line().to_u64()].reach(m.count())
-    // `reach` uses SeqCst and `wait` increments `waiting` with SeqCst before
-    // checking `is_done_seqcst`, so one of the two observes the other.
+    // SeqCst pairs with `wait` so either side sees the other.
     if b.waiting.load(.SeqCst) == 0 {
         return
     }
@@ -125,7 +110,7 @@ pub fn Board.finish(b: Board, m: Moment) {
     woke.drain_with { move w => w.let_go(true) }
 }
 
-/// Waits for `m`, at most `limit` nanoseconds, and says whether it came.
+/// `limit` is in nanoseconds.
 pub fn Board.wait(b: Board, m: Moment, limit: u64) -> bool {
     if b.is_done(m) {
         return true
@@ -137,8 +122,6 @@ pub fn Board.wait(b: Board, m: Moment, limit: u64) -> bool {
     let ticket = b.tickets.fetch_add(1, .Relaxed)
     let woken = std.sync.Shared.new(std.sync.WaitFlag.new())
     let late = b.waiters.with { mut all =>
-        // `finish` stores before checking `waiting` / taking this lock, so one of the two sees the other.
-        // So does `stop`.
         if b.is_done_seqcst(m) || b.is_stopped() { true } else {
             all.push_linear(Waiter { ticket, until: m, woken: woken.share() })
             false
@@ -146,8 +129,7 @@ pub fn Board.wait(b: Board, m: Moment, limit: u64) -> bool {
     }
     if !late {
         woken.with { flag => flag.wait_timeout(limit) }
-        // `finish` and `stop` always remove the waiter from `all` before setting `woken`.
-        // Only clean up under `b.waiters` if we timed out without being woken.
+        // A woken waiter has already been removed.
         let signalled = woken.with { flag => flag.is_set() }
         if !signalled {
             b.waiters.with { mut all =>
@@ -168,7 +150,6 @@ pub fn Board.wait(b: Board, m: Moment, limit: u64) -> bool {
     b.is_done(m)
 }
 
-/// Nothing more is coming, so nobody should wait for it.
 pub fn Board.stop(b: Board) {
     b.stopped.store(true, .SeqCst)
     let woke = b.waiters.with { mut all =>
@@ -188,7 +169,6 @@ pub fn Board.is_stopped(b: Board) -> bool {
     b.stopped.load(.SeqCst)
 }
 
-/// Nothing may be waiting any more.
 pub fn Board.close(move b: Board) {
     let Board { lines: _, waiters, waiting: _, tickets: _, stopped: _ } = b
     waiters.into_inner().drain_with { move w => w.let_go(true) }

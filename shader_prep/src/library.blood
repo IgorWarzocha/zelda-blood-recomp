@@ -1,14 +1,10 @@
 namespace shader_prep
 
-// The game's files that hold shaders.
-
-/// A file could not be read; says which and why.
 @derive(Eq, Show)
 pub struct Error {
     pub detail: str
 }
 
-/// What the other files are packed with.
 priv const DICTIONARIES: str = "Pack/ZsDic.pack.zs"
 priv const LARGEST: u64 = 1024 * 1024 * 1024
 
@@ -37,8 +33,7 @@ priv fn holds_shaders(path: str) -> bool {
         || path.ends_with(".vsetb.byml.zs") || path.ends_with(".esetb.zs") || path == "Movie/Ndve/Ndve-Nvn2-vid_seq5.dat.zs"
 }
 
-/// `romfs` is the directory with the prepared image and its index.
-pub fn Library.open(romfs: str) -> Library needs { std.sys.Fs } fails { Error } {
+pub fn Library.open(romfs: str) -> Library needs { std.os.Libc, std.sys.Fs } fails { Error } {
     let rom = fs.RomFs.open_prepared(romfs) catch {
         e => fail Error { detail: e.message() }
     }
@@ -57,7 +52,7 @@ pub fn Library.open(romfs: str) -> Library needs { std.sys.Fs } fails { Error } 
         }
     }
     rom.close_all()
-    // The largest take the longest, so they should not come last.
+    // Largest first, so long jobs don't start last.
     found.sort_by { a, b => b.0.bytes.cmp(a.0.bytes) }
     for (span, path) in found {
         l.spans.push(span)
@@ -89,7 +84,6 @@ pub fn Library.len(l: Library) -> u64 {
     l.spans.len()
 }
 
-/// Every shader in one of the files, some more than once.
 pub fn Library.shaders(l: Library, at: u64) -> Vec<shader.Found> needs { std.sys.Fs } fails { Error } {
     let file = l.read(l.spans[at], l.names[at])?
     let out: Vec<shader.Found> = []

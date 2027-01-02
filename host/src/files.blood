@@ -1,7 +1,6 @@
 namespace host
 
-// The game's files, saves and caches. The game's own files and what it writes
-// have a lock each, so that a save being committed holds up no loading.
+// Separate locks keep save commits from holding up loading.
 
 @derive(Copy)
 enum FileCall {
@@ -10,7 +9,6 @@ enum FileCall {
     CreateDirectory, DeleteDirectory, OpenDirectory, ReadDirectory, DirectoryCount, CloseDirectory
     MountRom, RomCacheSize, MountSave, MountSaveReadOnly, SaveExists, EnsureSave, MountTemporary, Unmount, Commit
     CreateCache, DeleteCache, MountCache, OpenCacheList, ReadCacheList, CloseCacheList
-    /// Ordering of file work, which this computer sees to by itself.
     Priority
 }
 
@@ -54,15 +52,12 @@ const FILE_CALLS: [(str, FileCall); 37] = [
     ("_ZN2nn2fs24InitializeForApplicationEv", .Priority)
 ]
 
-/// The SDK's directory entry and cache storage records.
 const ENTRY_BYTES: u64 = 0x310
 const ENTRY_KIND: u64 = 0x304
 const ENTRY_SIZE: u64 = 0x308
 const CACHE_BYTES: u64 = 0x20
 
-/// The most the game may write in one go.
 const MOST_WRITTEN: u64 = 256 << 20
-/// RomFS reads up to this size run inline without surrendering the virtual core.
 const ROMFS_INLINE_READ_CAP: u64 = 4 << 20
 
 struct Files {
@@ -70,7 +65,7 @@ struct Files {
     saves: std.sync.Mutex<fs.HostFs>
 }
 
-fn Files.open(settings: Settings, user: UserId, glyphs: [u8; 10], xbox_glyphs: bool) -> Files needs { std.sys.Fs, std.sys.Stdio } fails { Halt } {
+fn Files.open(settings: Settings, user: UserId, glyphs: [u8; 10], xbox_glyphs: bool) -> Files needs { std.os.Libc, std.sys.Fs, std.sys.Stdio } fails { Halt } {
     let rom = match try fs.RomFs.open_prepared(settings.romfs) {
         .Ok(rom) => rom
         .Err(e) => fail .Fault { detail: "game files in ${settings.romfs}: ${e.message()}" }
@@ -85,8 +80,7 @@ fn Files.open(settings: Settings, user: UserId, glyphs: [u8; 10], xbox_glyphs: b
     Files { rom: std.sync.Mutex.new(rom), saves: std.sync.Mutex.new(saves) }
 }
 
-/// Every guest thread must have ended.
-fn Files.close(move f: Files) needs { std.sys.Fs, std.sys.Stdio } {
+fn Files.close(move f: Files) needs { std.os.Libc, std.sys.Fs, std.sys.Stdio } {
     let Files { rom, saves } = move f
     let rom = rom.into_inner()
     rom.close_all()
@@ -97,7 +91,6 @@ fn Files.close(move f: Files) needs { std.sys.Fs, std.sys.Stdio } {
     saves.close_all()
 }
 
-/// Why file work stops: with a result for the game, or for good.
 enum Refusal {
     Game { result: u32 }
     Host { halt: Halt }
@@ -117,7 +110,6 @@ fn why(e: fs.CallError) -> str {
     }
 }
 
-/// Functions without a result cannot tell the game that they failed.
 fn FileCall.is_silent(call: FileCall) -> bool {
     match call {
         .CloseFile | .CloseDirectory | .Unmount | .CloseCacheList => true
@@ -143,9 +135,8 @@ fn invalid() -> Refusal {
     .Game { result: fs.FsResult.invalid_argument().code() }
 }
 
-/// Other threads get the core while the disk works.
 fn Host.file_call(h: Host, mut t: Thread, call: FileCall) -> u64 needs {
-    memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Fs
+    std.os.Libc, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Fs
 } fails { Halt } {
     let first = t.lane.state.cpu.x[0]
     if call is .Priority { return first }
@@ -153,8 +144,7 @@ fn Host.file_call(h: Host, mut t: Thread, call: FileCall) -> u64 needs {
     let third = t.lane.state.cpu.x[2]
     let fourth = t.lane.state.cpu.x[3]
     let fifth = t.lane.state.cpu.x[4]
-    // Purely in-memory RomFS path lookups (`OpenFile`, `EntryType`, `OpenDirectory`)
-    // never block on disk/save commits; handle them inline before surrendering the core.
+    // In-memory RomFS lookups never block, so keep the core.
     if call is .OpenFile || call is .EntryType || call is .OpenDirectory {
         let inline_res = try h.try_rom_path_call(call, first, second, third)
         match inline_res {
@@ -191,10 +181,8 @@ fn Host.file_call(h: Host, mut t: Thread, call: FileCall) -> u64 needs {
     }
 }
 
-/// Handles `OpenFile`, `EntryType`, and `OpenDirectory` inline without virtual-core
-/// surrender when the path belongs to RomFS. Returns `false` for non-RomFS paths.
 fn Host.try_rom_path_call(h: Host, call: FileCall, out_addr: u64, path_addr: u64, mode_raw: u64) -> bool needs {
-    memory.GuestIo, std.sys.Fs
+    std.os.Libc, memory.GuestIo, std.sys.Fs
 } fails { Refusal } {
     let path = h.path(path_addr)?
     match call {
@@ -239,7 +227,7 @@ fn Host.try_rom_path_call(h: Host, call: FileCall, out_addr: u64, path_addr: u64
 }
 
 fn Host.file_work(h: Host, call: FileCall, a: [u64]) -> u64 needs {
-    memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Fs
+    std.os.Libc, memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Fs
 } fails { Refusal } {
     match call {
         .OpenFile => {
@@ -371,7 +359,6 @@ fn Host.file_work(h: Host, call: FileCall, a: [u64]) -> u64 needs {
             done(h.files.saves.with { mut s => try s.mount_rom(name) })?
             done(h.files.rom.with { mut r => try r.mount(name) })?
         }
-        // The host keeps no cache in the game's memory.
         .RomCacheSize => held(try h.store_u64(a[0], 0))?
         .MountSave => {
             let name = h.path(a[0])?
@@ -442,7 +429,7 @@ fn low_i32(word: u64) -> i32 {
 }
 
 fn Host.open_file(h: Host, path: str, mode: u32) -> fs.Handle needs {
-    std.sys.Clock, std.sys.Fs
+    std.os.Libc, std.sys.Clock, std.sys.Fs
 } fails { Refusal } {
     let read_bits = fs.OpenMode.read().bits()
     let from_rom: Option<Result<fs.Handle, fs.CallError>> = h.files.rom.with { mut r =>
@@ -461,7 +448,6 @@ fn Host.open_file(h: Host, path: str, mode: u32) -> fs.Handle needs {
     done(h.files.saves.with { mut s => try s.open_file(path, mode) })?
 }
 
-/// Read from a file straight into guest memory; gives how much there was.
 fn Host.load_file(h: Host, file: u64, offset: u64, address: u64, size: u64) -> u64 needs {
     platform.OsMem
 } fails { Refusal } {

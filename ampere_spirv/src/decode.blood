@@ -1,7 +1,5 @@
 namespace ampere_spirv
 
-// Ampere SM86 native instruction decoder matching ampere-spirv/src/decode/*.rs.
-
 pub fn decode_instructions(words: [Word]) -> DecodedRow.SoA fails { Error } {
     let out = DecodedRow.SoA.with_capacity(words.len())
     for i in 0..words.len() {
@@ -24,8 +22,6 @@ pub fn decode_vec(words: [Word]) -> Vec<Inst> fails { Error } {
     }
     out
 }
-
-// --- Operand helpers ---
 
 pub fn decode_half_source(w: Word, which: u32) -> Option<HalfSource> {
     let .Some(value) = decode_source(w, which, false) else { return .None }
@@ -186,8 +182,6 @@ priv fn is_native_passthrough(op: u32) -> bool {
     }
 }
 
-// --- Control decoding ---
-
 @overflow(wrap)
 pub fn relative_branch_offset(w: Word, op: u32) -> i64 {
     let low = if op == 0x947 { w.word(1) & 0xffff_fffc } else { w.word(1) }
@@ -250,8 +244,6 @@ priv fn decode_zero_special(index: u64, w: Word, guard: Guard) -> Inst fails { E
     }
     .ZeroRegs { dest, count, guard }
 }
-
-// --- Float ALU ---
 
 priv fn decode_float_bin(index: u64, w: Word, base_op: Alu, scaled: bool, guard: Guard) -> Inst fails { Error } {
     let scale = w.bits(84, 3)
@@ -453,8 +445,6 @@ priv fn decode_pack_f16(index: u64, w: Word, guard: Guard) -> Inst fails { Error
     }
 }
 
-// --- Conversions ---
-
 priv fn decode_unary_conv_source(
     index: u64,
     w: Word,
@@ -581,8 +571,6 @@ priv fn decode_i2f(index: u64, w: Word, guard: Guard) -> Inst fails { Error } {
         guard: guard
     }
 }
-
-// --- Integer ALU & Moves ---
 
 priv fn decode_mov(index: u64, w: Word, guard: Guard) -> Inst fails { Error } {
     if w.bits(72, 4) != 15 {
@@ -745,8 +733,6 @@ priv fn decode_ucmp(w: Word, op: u32, guard: Guard) -> Inst {
     }
 }
 
-// --- Attributes & Graphics ---
-
 priv fn decode_ipa(index: u64, w: Word, guard: Guard) -> Inst fails { Error } {
     if w.bits(32, 8) != 255 || w.bits(76, 2) > 1 || w.bits(79, 1) != 0 {
         fail .Mode { index, opcode: w.opcode() }
@@ -786,8 +772,6 @@ priv fn decode_attr_store(index: u64, w: Word, guard: Guard) -> Inst fails { Err
     }
     .AttrStore { src: w.bits(32, 8).to_u8(), address, count, guard }
 }
-
-// --- Main single-instruction dispatcher ---
 
 pub fn decode_one(index: u64, w: Word, len: u64) -> Inst fails { Error } {
     let raw_op = w.opcode()

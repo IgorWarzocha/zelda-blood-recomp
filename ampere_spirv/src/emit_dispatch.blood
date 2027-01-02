@@ -1,11 +1,8 @@
 namespace ampere_spirv
 
-// Program-counter dispatch for control flow without a structured proof.
-// Mirrors Rust `emit/dispatch.rs`.
-
 const MAX_DISPATCH_SUFFIX: u64 = 12
 
-/// One dispatcher case: entries `index..entry_end` run through `body_end`.
+/// Entries index..entry_end all run through body_end.
 struct DispatchRegion {
     index: u64
     entry_end: u64
@@ -42,8 +39,6 @@ fn Gen.dispatch_flow(mut g: Gen, p: Prepared) -> () fails { Error } {
 fn Gen.dispatch_interval(mut g: Gen, p: Prepared, start: u64, end: u64) -> () fails { Error } {
     let pc = g.uconst(start.to_u32())
     g.store(g.pc, pc)
-    // Every original block entry and body stays; only this PC loop rejoins at
-    // its proved successor.
     let body: Vec<DispatchRegion> = []
     let steps = p.dispatch.steps
     for ordinal in 0..steps.len() {
@@ -145,7 +140,6 @@ fn callee_floor(p: Prepared, regions: [DispatchRegion]) -> Option<u64> {
     if found && min_target > max_caller { .Some(min_target) } else { .None }
 }
 
-/// Regions are sorted by their first entry.
 priv fn region_at(regions: [DispatchRegion], index: u64) -> Option<u64> {
     let low: u64 = 0
     let high = regions.len()
@@ -161,8 +155,7 @@ priv fn region_at(regions: [DispatchRegion], index: u64) -> Option<u64> {
 }
 
 fn Cases.new(regions: [DispatchRegion], insts: [Inst]) -> Cases {
-    // A branch, jump or indirect destination is a join point: it returns to the
-    // lowest-PC loop header so divergent lanes reconverge before entering it.
+    // Branch targets go back through the loop header so divergent lanes reconverge.
     let joins = Set.new<u64>()
     let has_indirect = false
     for item in regions {
@@ -245,8 +238,6 @@ fn Gen.dispatch_regions(g: Gen, p: Prepared) -> Vec<DispatchRegion> {
             })
             continue
         }
-        // Only operations that cannot be observed across entry arms may share
-        // one; barriers keep their convergence boundary on both sides.
         let falls = if term is .Fall { next } { next == body_end } else { false }
         let straight = p.dispatch.instruction_dispatch
             && body_end == index + 1
@@ -273,10 +264,7 @@ fn Gen.dispatch_regions(g: Gen, p: Prepared) -> Vec<DispatchRegion> {
     regions
 }
 
-/// Steps only the lanes at the lowest scheduling key, so divergent paths
-/// reconverge before collectives, barriers and derivatives. Callees placed
-/// above their callers sort first, so a lane finishes its call before peers
-/// advance past the call site.
+/// Only lanes at the lowest key advance, so paths reconverge. Callees above their callers go first.
 priv fn Gen.schedule_ready(mut g: Gen, p: Prepared, regions: [DispatchRegion], pc: u32) -> u32 {
     let key = pc
     if callee_floor(p, regions) is .Some(at) {
@@ -327,8 +315,7 @@ fn Gen.pc_dispatch(mut g: Gen, p: Prepared, regions: [DispatchRegion], finish: O
     g.module.selection_merge(after)
     g.module.branch_cond(ready, run, after)
     g.module.label_id(run)
-    // A case-to-case destination must immediately follow its predecessor in the
-    // switch's operand order. Every original selectable PC is preserved.
+    // SPIR-V requires a case-to-case target to immediately follow its source.
     let arms: Vec<u32> = []
     for ordinal in direct.order {
         for index in regions[ordinal].index..regions[ordinal].entry_end {

@@ -1,19 +1,10 @@
 namespace audio
 
-// Audio mixer: splitter routing, mix-table parsing (`0xCAFEBABE`), effect
-// ordering, voice mixing (calling `audio_dsp` directly with zero heap
-// allocations on the inner sample-mix loop), submix topological fold & cycle
-// detection, circular PCM16 sink, stereo/5.1 downmix, and `Mixer`.
-
 pub const SPLITTER_UNUSED: u32 = 0xffff_ffff
 const SPLITTER_HEAD_MAGIC: u32 = 0x4844_4e53
 const SPLITTER_INFO_MAGIC: u32 = 0x4944_4e53
 const SPLITTER_DEST_MAGIC: u32 = 0x4444_4e53
 const MIX_DIRTY_MAGIC: u32 = 0xcafe_babe
-
-// ============================================================================
-// Splitter routing & mix parsing
-// ============================================================================
 
 pub struct SplitInfo {
     pub ids: Vec<i32>
@@ -42,8 +33,7 @@ pub fn SplitDest.empty() -> SplitDest {
     }
 }
 
-/// Applies optional splitter destination biquads into `out` (`frames` samples).
-/// Returns true when `out` was populated (otherwise caller reads `input` directly).
+/// Returns false and leaves out untouched when no filter is enabled.
 pub fn split_dest_filter(
     mut dest: SplitDest,
     input: [f32],
@@ -241,8 +231,6 @@ pub fn update_splitters(
     update_splitters_tracked(revision, bytes, mut splits, mut dests, mut routing_changed)?
 }
 
-/// Reports whether mutating mix slot `idx` from `old` to `new` can affect
-/// submix topological ordering (final mix 0 never participates in submix order).
 priv fn mix_routing_changed(idx: u64, old: MixIn, new: MixIn) -> bool {
     if idx == 0 {
         return false
@@ -306,15 +294,10 @@ priv fn update_mixes_tracked(
     fail .Rejected { reason: "audio mix section size" }
 }
 
-/// Parses either a full mix table or a dirty `0xCAFEBABE` delta mix table.
 pub fn update_mixes(bytes: [u8], mut mixes: [MixIn], mix_count: i32) fails { Error } {
     let routing_changed = false
     update_mixes_tracked(bytes, mut mixes, mix_count, mut routing_changed)?
 }
-
-// ============================================================================
-// Effect order (sorted by mix_id, order, slot index)
-// ============================================================================
 
 @derive(Copy, Eq)
 priv struct EffectOrderEntry {
@@ -396,12 +379,6 @@ priv fn apply_mix_effects(
     }
 }
 
-// ============================================================================
-// Inner zero-alloc sample-mix kernels (directly calling `audio_dsp`)
-// ============================================================================
-
-/// Inner bus accumulation kernel — zero heap allocations, AVX2 `f32x8` SIMD
-/// via `audio_dsp.mix_accumulate_buses_f32`.
 pub fn mix_buses_inner(
     mut buf: [f32],
     src: [f32],
@@ -427,7 +404,6 @@ pub fn mix_buses_inner(
     )
 }
 
-/// Accumulates `src * volume` into one bus slice — zero heap allocations.
 pub fn mix_accumulate_bus(
     mut buf: [f32],
     frame: u64,
@@ -446,10 +422,6 @@ pub fn mix_accumulate_bus(
 pub fn route_ok(mixes: [MixIn], submix_count: i32, id: i32) -> bool {
     id >= 0 && id <= submix_count && id.to_u64() < mixes.len() && mixes[id.to_u64()].in_use != 0
 }
-
-// ============================================================================
-// Voice mixing pass
-// ============================================================================
 
 priv fn voice_biquad_coeffs(
     use_float: bool,
@@ -613,10 +585,6 @@ priv fn mix_voices(
         }
     }
 }
-
-// ============================================================================
-// Submix topological fold & cycle detection
-// ============================================================================
 
 @derive(Copy, Eq, Hash, Show)
 priv enum SubmixOrderState {
@@ -862,10 +830,6 @@ priv fn mix_fold(
     }
 }
 
-// ============================================================================
-// Sinks: circular PCM16 sink & stereo/5.1 downmix
-// ============================================================================
-
 @derive(Copy, Eq, Show)
 pub struct SinkCursor {
     pub address: u64 = 0
@@ -932,7 +896,6 @@ priv fn write_circular_sink(
     cursor.offset = at
 }
 
-/// Downmixes 1/2/6-channel device sink buses into interleaved stereo `f32`.
 pub fn sink_downmix(
     buf: [f32],
     frame: u64,
@@ -981,10 +944,6 @@ pub fn sink_downmix(
     }
     interleaved
 }
-
-// ============================================================================
-// Mixer owner
-// ============================================================================
 
 @derive(Copy, Eq, Hash, Show)
 pub enum MixerPhase {
@@ -1199,8 +1158,6 @@ pub fn Mixer.write_effect_statistics(m: Mixer, id: u64, mut output: [u8]) {
     }
 }
 
-/// Renders one complete audio frame: clear buses, mix voices, fold submixes,
-/// run final mix effects and give the sinks their sound.
 pub fn Mixer.render(
     mut m: Mixer,
     mut voices: [ServerVoice],

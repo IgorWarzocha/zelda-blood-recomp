@@ -1,12 +1,11 @@
 namespace guest_lift
 
-// Authoritative byte offsets into `cpu.Cpu` (`cpu/src/state.blood`, 1024 bytes, align 16).
-// Kept in sync with `cpu.Cpu` via tests in `guest_lift_tests.blood`.
+// Byte offsets into `cpu.Cpu` in `cpu/src/state.blood`.
 
 pub const CPU_SIZE: u64 = 1024u64
 pub const CPU_ALIGN: u64 = 16u64
 pub const CPU_FIELD_BYTES: u64 = 8u64
-pub const CPU_FIELD_WORDS: u64 = 2u64 // 1024 / (64 * 8) == 2
+pub const CPU_FIELD_WORDS: u64 = 2u64
 
 pub const OFF_X: u64 = 0u64
 pub const OFF_SP: u64 = 256u64

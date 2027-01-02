@@ -1,8 +1,5 @@
 namespace guest_lift
 
-// Declared non-fallthrough continuations, patch alternatives, and projections per entry.
-// Mirrors `lifter/src/native/control.rs` and `patch.rs`.
-
 @derive(Eq)
 pub enum IndirectTargets {
     None,

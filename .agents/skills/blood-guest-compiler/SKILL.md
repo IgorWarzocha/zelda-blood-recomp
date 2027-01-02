@@ -11,15 +11,15 @@ Keep decoding, analyses, and backend IR cleanly separated from LLVM codegen whil
 - **ABI & execution contracts:** read `compiled-guest/AGENTS.md` before changing continuation frames, fibre switches, FP environment transitions, checkpoints, or patch pages.
 
 ## LLVM-23 lowering traps
-- **NaN-preserving float comparisons (`llvm_integer.blood`, `llvm_fp.blood`):** emit `FCMP_UNE`, never `FCMP_ONE`, where unordered/NaN must branch consistently with ARM64 semantics (`FCMP_ONE` produced blank white 3D projection geometry in Forest).
-- **CPU target selection:** `--cpu native` defaults to `znver3` with host features; keep `--cpu x86-64-v3` working for portable builds.
+- **NaN-preserving float comparisons (`llvm_integer.blood`, `llvm_fp.blood`):** emit `FCMP_UNE`, never `FCMP_ONE`, where unordered/NaN must branch consistently with ARM64 semantics.
+- **CPU target selection:** `--cpu native` uses the host CPU LLVM reports and falls back to `x86-64-v3`. Keep `--cpu x86-64-v3` working for portable builds.
 
 ## Tiered parallel emission & hot layout
-- Avoid LLVM's single-core tail on oversized cold functions: isolate functions `>= 4 KiB` (`HUGE_FN_BYTES=4096`) and profiled hot functions into dedicated shards, schedule shards largest-first by quadratic instruction weight (`insns^2`), and lower cold functions `>= 16 KiB` (`TIER_FAST_BYTES=16384`) with `function(mem2reg)` at `CodeGenLevelNone`.
+- Avoid LLVM's single-core tail on oversized cold functions: isolate functions `>= 4 KiB` (`HUGE_FN_BYTES=4096`) and profiled hot functions outside the hot cluster into dedicated shards, schedule shards largest-first by quadratic instruction weight (`insns^2`), and lower cold functions `>= 16 KiB` (`TIER_FAST_BYTES=16384`) with `function(mem2reg)` at `CodeGenLevelNone`.
 - Hot-cluster `-O2` BFS bundling runs hot functions and closed leaf callees in one `-O2` module for cross-function inlining while preserving per-function `.text.cg_core_<hex>` sections so `--symbol-ordering-file` and `ZELDAHOT01` `.so.hot-rx` companions remain valid.
 - When passing `--layout-profile`, capture fresh profiles with `zelda bench --static --no-build --profile-cpu` so `maps-at-trigger-private.json` and `synchronization.json` match the sampled DSO.
 
 ## Patches, parity & qualification
-- `zelda build guest` auto-selects `private-game/oot-fsr-projection-v13.patches` (31 DynamicFPS patch words, 297,415 entries) when present, falling back to public `compiled-guest/patches/oot-native1080.patches` (297,414 entries). Never commit private patch files.
-- After decoder or analysis edits, verify exact parity with `guest-lift audit` (zero rejections) and run `~/.blood/bin/blood check --all-errors && ~/.blood/bin/blood test guest_lift`.
-- Keep the previous working guest `.so` as a rollback before repointing `build/compiled-guest/oot-rust-native.so`, and qualify candidates with `zelda ab` (plus `window-*.webp` inspection via `read_file`).
+- `zelda build guest` auto-selects `private-game/oot-fsr-projection-v13.patches` (DynamicFPS patches) when present, falling back to public `compiled-guest/patches/oot-native1080.patches`. Never commit private patch files.
+- After decoder or analysis edits, confirm zero rejections with `guest-lift audit` and run `~/.blood/bin/blood check --all-errors && ~/.blood/bin/blood test guest_lift`.
+- `zelda build guest` overwrites `build/compiled-guest/result-blood-znver3/` unless given `--out`. Keep the previous working guest `.so` as a rollback before repointing `build/compiled-guest/oot-rust-native.so`, and qualify candidates with `zelda ab` (plus `window-*.webp` inspection).

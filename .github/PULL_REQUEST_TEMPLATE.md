@@ -4,7 +4,7 @@
 
 ## Performance report
 
-Runtime, renderer, shader, and guest-compiler PRs must include an updated [PERF-REPORT.md](PERF-REPORT.md) committed on the branch:
+Runtime, renderer, shader, and guest-compiler PRs must include an updated `PERF-REPORT.md` committed on the branch:
 
 ```sh
 zelda bench --static && zelda report

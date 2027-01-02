@@ -1,7 +1,6 @@
 namespace ampere_spirv
 
-/// Task payload forbids NonPrivatePointer operands. Its U32 atomic accesses
-/// are explicitly permitted by EXT_mesh_shader and inherently non-private.
+/// Task payload forbids NonPrivatePointer, so use atomics there.
 fn Gen.coherent_load(mut g: Gen, ty: u32, pointer: u32, storage: u32) -> u32 {
     if g.vulkan_memory_model && storage == STORAGE_TASK_PAYLOAD_WORKGROUP_EXT {
         let scope = g.uconst(2)
@@ -15,8 +14,6 @@ fn Gen.coherent_load(mut g: Gen, ty: u32, pointer: u32, storage: u32) -> u32 {
     }
 }
 
-/// Match the load's storage-class boundary, retaining payload publication
-/// without attaching illegal pointer operands to TaskPayloadWorkgroupEXT.
 fn Gen.coherent_store(mut g: Gen, pointer: u32, value: u32, storage: u32) {
     if g.vulkan_memory_model && storage == STORAGE_TASK_PAYLOAD_WORKGROUP_EXT {
         let scope = g.uconst(2)
@@ -30,7 +27,6 @@ fn Gen.coherent_store(mut g: Gen, pointer: u32, value: u32, storage: u32) {
     }
 }
 
-/// Cooperative-matrix scratch load. The scratch variable is workgroup memory.
 fn Gen.cooperative_matrix_load(mut g: Gen, ty: u32, pointer: u32, layout: u32, stride: u32) -> u32 {
     let access = MemoryAccess.new()
     if g.vulkan_memory_model {
@@ -41,8 +37,6 @@ fn Gen.cooperative_matrix_load(mut g: Gen, ty: u32, pointer: u32, layout: u32, s
     g.module.result_with(OP_COOPERATIVE_MATRIX_LOAD_KHR, ty, [pointer, layout, stride], access.optional_words())
 }
 
-/// Cooperative-matrix scratch store. Available to the workgroup under the
-/// Vulkan memory model.
 fn Gen.cooperative_matrix_store(mut g: Gen, pointer: u32, value: u32, stride: u32) {
     let access = MemoryAccess.new()
     if g.vulkan_memory_model {
@@ -53,8 +47,7 @@ fn Gen.cooperative_matrix_store(mut g: Gen, pointer: u32, value: u32, stride: u3
     g.module.void_with(OP_COOPERATIVE_MATRIX_STORE_KHR, [pointer, value, g.zero, stride], access.optional_words())
 }
 
-/// Acquire and release semantics. Under the Vulkan memory model a barrier
-/// or atomic also makes the writes it orders available and visible.
+/// Adds MakeAvailable to release and MakeVisible to acquire.
 fn Gen.memory_semantics(mut g: Gen, base: u32) -> u32 {
     let mask = base
     if g.vulkan_memory_model {

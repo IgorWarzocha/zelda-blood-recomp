@@ -1,7 +1,5 @@
 namespace fs
 
-// Writable profile storage: save, temporary, and cache mounts, plus RomFS alias names.
-
 pub const MOUNT_CAP: u64 = 16
 pub const FILE_CAP: u64 = 1024
 pub const DIRECTORY_CAP: u64 = 256
@@ -14,7 +12,7 @@ pub enum ProfileError {
     Empty,
 }
 
-/// `M_SAVE` is the working copy. `M_SAVE_RO` is the committed save and refuses writes.
+/// Save mounts the working copy. SaveReadOnly mounts the committed save.
 @derive(Copy, Eq)
 pub enum MountKind {
     Save,
@@ -24,7 +22,6 @@ pub enum MountKind {
     Rom,
 }
 
-/// Mount name stored by the host table: non-empty, shorter than 32 bytes, no `:` or `/`.
 @derive(Eq)
 pub struct MountName {
     pub value: str
@@ -42,7 +39,7 @@ pub fn MountName.parse(name: str) -> Option<MountName> {
 pub struct Mount {
     pub kind: MountKind
     pub name: MountName
-    /// Host directory for this mount. Empty for `MountKind.Rom`.
+    /// Empty for MountKind.Rom.
     pub root: str
 }
 
@@ -58,7 +55,6 @@ priv fn is_reserved_host_byte(b: u8) -> bool {
         || b == '|'
 }
 
-/// A host component: not empty, `.`, or `..`, no trailing dot or space, no reserved byte.
 pub fn path_component_ok(name: str) -> bool {
     let n = name.len()
     if n == 0 || name == "." || name == ".." {
@@ -107,7 +103,6 @@ priv fn join_host_path(root: str, rest: str) -> str fails { FsResult } {
     out
 }
 
-/// `"name:/a/b"` against `mounts`. RomFS aliases are not host directories.
 pub fn resolve_host_path(mounts: [Mount], path: str) -> (MountKind, str) fails { FsResult } {
     let colon = try { path.find(":")? } catch { NotFound => fail FsResult.invalid_path() }
     if colon + 1 >= path.len() || path.byte(colon + 1) != '/' {
@@ -145,7 +140,7 @@ pub struct ListedEntry {
     pub size: u64
 }
 
-/// Directory listing taken whole at open. `next` is the read cursor.
+/// Snapshot of the listing taken at open.
 @derive(Eq)
 pub struct HostDirectory {
     pub handle: Handle
@@ -154,7 +149,6 @@ pub struct HostDirectory {
     pub mode: DirectoryMode
 }
 
-/// One open host file, without its descriptor.
 @derive(Copy, Eq)
 pub struct HostFile {
     pub handle: Handle
@@ -168,7 +162,7 @@ priv struct OpenHost {
     fd: i32
 }
 
-/// Guest `nn::fs::CacheStorageInfo`. `index` is the cache directory name.
+/// Guest nn::fs::CacheStorageInfo layout.
 @repr(C) @derive(Copy, Eq)
 pub struct CacheStorageInfo {
     pub index: i32
@@ -185,7 +179,6 @@ pub struct CacheList {
     pub next: u64
 }
 
-/// Host filesystem for one profile directory.
 pub struct HostFs {
     priv profile: Option<str>
     priv account: Option<AccountUid>
@@ -439,7 +432,7 @@ pub fn HostFs.unmount(mut fs: HostFs, name: str) needs { std.sys.Fs } fails { Ca
     }
 }
 
-priv fn raw_fd_sync(raw_fd: i32) needs { std.sys.Fs } fails { CallError } {
+priv fn raw_fd_sync(raw_fd: i32) needs { std.os.Libc, std.sys.Fs } fails { CallError } {
     let fd = std.os.from_raw(raw_fd)
     let ok = try {
         std.sys.Fs.sync(fd, .Stable)?
@@ -453,7 +446,7 @@ priv fn raw_fd_sync(raw_fd: i32) needs { std.sys.Fs } fails { CallError } {
     }
 }
 
-priv fn host_sync_open_writers(fs: HostFs) needs { std.sys.Fs } fails { CallError } {
+priv fn host_sync_open_writers(fs: HostFs) needs { std.os.Libc, std.sys.Fs } fails { CallError } {
     for i in 0..fs.files.len() {
         if fs.files[i] is .Some(open) && open.meta.mode.contains(OpenMode.write()) {
             raw_fd_sync(open.fd)?
@@ -461,15 +454,15 @@ priv fn host_sync_open_writers(fs: HostFs) needs { std.sys.Fs } fails { CallErro
     }
 }
 
-/// Exit wait point. This never publishes dirty work as an implicit commit.
-pub fn HostFs.flush_save(fs: HostFs) needs { std.sys.Fs } fails { CallError } {
+/// Does not commit dirty work.
+pub fn HostFs.flush_save(fs: HostFs) needs { std.os.Libc, std.sys.Fs } fails { CallError } {
     host_sync_open_writers(fs)?
     if fs.save is .Some(tx) {
         tx.flush()
     }
 }
 
-pub fn HostFs.commit(mut fs: HostFs, name: str) needs { std.sys.Fs, std.sys.Clock } fails { CallError } {
+pub fn HostFs.commit(mut fs: HostFs, name: str) needs { std.os.Libc, std.sys.Fs, std.sys.Clock } fails { CallError } {
     let found_kind: Option<MountKind> = .None
     for i in 0..fs.mounts.len() {
         if fs.mounts[i].name.value == name {
@@ -515,8 +508,6 @@ pub fn HostFs.save_data_exists(
     host_storage_init(mut fs)?
     true
 }
-
-// --- Directories ---
 
 pub fn HostFs.entry_type(fs: HostFs, path: str) -> EntryKind needs { std.sys.Fs } fails { CallError } {
     let (_, host_path) = try { resolve_host_path(fs.mounts.view_of(), path)? } catch { c => fail .Guest(c) }
@@ -678,8 +669,6 @@ pub fn HostFs.close_directory(mut fs: HostFs, handle: Handle) fails { CallError 
     }
 }
 
-// --- Files ---
-
 priv fn host_file_slot(handle: Handle) -> u64 fails { CallError } {
     match handle.classify() {
         .Some(.HostFile { slot }) => slot.to_u64(),
@@ -712,13 +701,13 @@ priv fn open_how_for_mode(mode: OpenMode) -> std.sys.OpenHow {
     }
 }
 
-pub fn HostFs.open_file(mut fs: HostFs, path: str, mode: OpenMode) -> Handle needs { std.sys.Fs, std.sys.Clock } fails { CallError } {
+pub fn HostFs.open_file(mut fs: HostFs, path: str, mode: OpenMode) -> Handle needs { std.os.Libc, std.sys.Fs, std.sys.Clock } fails { CallError } {
     let (kind, host_path) = try { resolve_host_path(fs.mounts.view_of(), path)? } catch { c => fail .Guest(c) }
     let st = try { std.sys.Fs.stat(host_path)? } catch {
         std.sys.IoError { kind: .NotFound, .. } => fail .Guest(FsResult.path_not_found()),
         e => fail map_io(e),
     }
-    // Directories and symlinks are not files. A read-only save refuses a write only after that.
+    // This check deliberately precedes the read-only refusal.
     if st.kind == .Symlink || st.kind == .Dir {
         fail .Guest(FsResult.path_not_found())
     }
@@ -754,7 +743,7 @@ pub fn HostFs.open_file(mut fs: HostFs, path: str, mode: OpenMode) -> Handle nee
     handle
 }
 
-pub fn HostFs.close_file(mut fs: HostFs, handle: Handle) needs { std.sys.Fs, std.sys.Clock } fails { CallError } {
+pub fn HostFs.close_file(mut fs: HostFs, handle: Handle) needs { std.os.Libc, std.sys.Fs, std.sys.Clock } fails { CallError } {
     let slot = host_file_slot(handle)?
     if slot >= fs.files.len() {
         fail .Guest(FsResult.invalid_argument())
@@ -768,7 +757,7 @@ pub fn HostFs.close_file(mut fs: HostFs, handle: Handle) needs { std.sys.Fs, std
 }
 
 pub fn HostFs.create_file(mut fs: HostFs, path: str, size: i64) needs { std.sys.Fs, std.sys.Clock } fails { CallError } {
-    // Path result and save dirty state are fixed before the size is checked.
+    // Deliberately resolves the path and dirties the save before checking size.
     let host_path = host_mutate_path(mut fs, path)?
     if size < 0 {
         fail .Guest(FsResult.invalid_argument())
@@ -805,7 +794,7 @@ pub fn HostFs.rename_file(mut fs: HostFs, from: str, to: str) needs { std.sys.Fs
     try { disk_rename_path(from_host, to_host)? } catch { e => fail map_io(e) }
 }
 
-priv fn raw_fd_size(raw_fd: i32) -> u64 needs { std.sys.Fs } fails { CallError } {
+priv fn raw_fd_size(raw_fd: i32) -> u64 needs { std.os.Libc, std.sys.Fs } fails { CallError } {
     let fd = std.os.from_raw(raw_fd)
     let res: Result<u64, CallError> = try { .Ok(std.sys.Fs.size(fd)?) } catch { std.sys.IoError { .. } => .Err(CallError.Host(.Storage)) }
     let _ = std.os.into_raw(move fd)
@@ -815,7 +804,7 @@ priv fn raw_fd_size(raw_fd: i32) -> u64 needs { std.sys.Fs } fails { CallError }
     }
 }
 
-priv fn raw_fd_write_all_at(raw_fd: i32, offset: u64, data: [u8]) needs { std.sys.Fs } fails { CallError } {
+priv fn raw_fd_write_all_at(raw_fd: i32, offset: u64, data: [u8]) needs { std.os.Libc, std.sys.Fs } fails { CallError } {
     let fd = std.os.from_raw(raw_fd)
     let ok = try {
         let _ = std.sys.Fs.write_at(fd, offset, data)?
@@ -829,7 +818,7 @@ priv fn raw_fd_write_all_at(raw_fd: i32, offset: u64, data: [u8]) needs { std.sy
     }
 }
 
-priv fn raw_fd_truncate(raw_fd: i32, len: u64) needs { std.sys.Fs } fails { CallError } {
+priv fn raw_fd_truncate(raw_fd: i32, len: u64) needs { std.os.Libc, std.sys.Fs } fails { CallError } {
     let fd = std.os.from_raw(raw_fd)
     let res: Result<(), CallError> = try {
         std.sys.Fs.truncate(fd, len)?
@@ -843,7 +832,7 @@ priv fn raw_fd_truncate(raw_fd: i32, len: u64) needs { std.sys.Fs } fails { Call
     }
 }
 
-/// Up to `size` bytes of a file from `offset` on; the file may end before.
+/// The returned range is not clamped to the end of the file.
 pub fn HostFs.place(fs: HostFs, handle: Handle, offset: i64, size: u64) -> Place fails { CallError } {
     if offset < 0 {
         fail .Guest(FsResult.invalid_argument())
@@ -865,7 +854,7 @@ pub fn HostFs.write(
     offset: i64,
     data: [u8],
     option: WriteOption,
-) needs { std.sys.Fs, std.sys.Clock } fails { CallError } {
+) needs { std.os.Libc, std.sys.Fs, std.sys.Clock } fails { CallError } {
     if offset < 0 {
         fail .Guest(FsResult.invalid_argument())
     }
@@ -897,7 +886,7 @@ pub fn HostFs.write(
     }
 }
 
-pub fn HostFs.file_size(fs: HostFs, handle: Handle) -> i64 needs { std.sys.Fs } fails { CallError } {
+pub fn HostFs.file_size(fs: HostFs, handle: Handle) -> i64 needs { std.os.Libc, std.sys.Fs } fails { CallError } {
     let slot = host_file_slot(handle)?
     if slot >= fs.files.len() {
         fail .Guest(FsResult.invalid_argument())
@@ -910,7 +899,7 @@ pub fn HostFs.file_size(fs: HostFs, handle: Handle) -> i64 needs { std.sys.Fs } 
     len.to_i64()
 }
 
-pub fn HostFs.set_file_size(mut fs: HostFs, handle: Handle, size: i64) needs { std.sys.Fs, std.sys.Clock } fails { CallError } {
+pub fn HostFs.set_file_size(mut fs: HostFs, handle: Handle, size: i64) needs { std.os.Libc, std.sys.Fs, std.sys.Clock } fails { CallError } {
     if size < 0 {
         fail .Guest(FsResult.invalid_argument())
     }
@@ -930,7 +919,7 @@ pub fn HostFs.set_file_size(mut fs: HostFs, handle: Handle, size: i64) needs { s
     raw_fd_truncate(raw_fd, size.to_u64())?
 }
 
-pub fn HostFs.flush_file(fs: HostFs, handle: Handle) needs { std.sys.Fs } fails { CallError } {
+pub fn HostFs.flush_file(fs: HostFs, handle: Handle) needs { std.os.Libc, std.sys.Fs } fails { CallError } {
     let slot = host_file_slot(handle)?
     if slot >= fs.files.len() {
         fail .Guest(FsResult.invalid_argument())
@@ -940,8 +929,6 @@ pub fn HostFs.flush_file(fs: HostFs, handle: Handle) needs { std.sys.Fs } fails 
         raw_fd_sync(open.fd)?
     }
 }
-
-// --- Cache storage ---
 
 priv fn host_cache_dir(fs: HostFs, index: i32) -> str fails { CallError } {
     let .Some(profile) = fs.profile else { fail .Host(.NoProfile) }
@@ -966,7 +953,6 @@ priv fn parse_cache_index(name: str) -> Option<i32> {
     }
 }
 
-/// The size and journal arguments are accepted and not enforced.
 pub fn HostFs.create_cache(mut fs: HostFs, index: i32, size: i64, journal: i64) needs { std.sys.Fs, std.sys.Clock } fails { CallError } {
     if index < 0 || size < 0 || journal < 0 {
         fail .Guest(FsResult.invalid_argument())
@@ -1069,8 +1055,7 @@ pub fn HostFs.close_cache_list(mut fs: HostFs, handle: u64) fails { CallError } 
     }
 }
 
-/// Close all open host file descriptors cleanly.
-pub fn HostFs.close_all(mut fs: HostFs) needs { std.sys.Fs } {
+pub fn HostFs.close_all(mut fs: HostFs) needs { std.os.Libc, std.sys.Fs } {
     for i in 0..fs.files.len() {
         let prev = try { fs.files.replace(i, .None)? } catch { NotFound => .None }
         if prev is .Some(open) {

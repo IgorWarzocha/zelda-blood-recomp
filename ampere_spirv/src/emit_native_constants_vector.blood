@@ -15,10 +15,7 @@ fn Gen.native_cbuf_coordinates(mut g: Gen, address: u32, bank: u32, flat: bool) 
     }
 }
 
-/// The caller publishes the fast vector, then emits the original scalar
-/// path only if a dynamic fallback is needed. Qualification never faults.
-/// A user-uniform boundary preserves each valid word and zeros only the
-/// out-of-range words; driver/source banks keep scalar executed faults.
+/// With a fallback, leaves the fast arm open; the caller closes it and emits the scalar path.
 fn Gen.native_cbuf_vector_begin(mut g: Gen, bank: u32, byte: u32, words: u32, flat: bool) -> VectorLoad {
     if g.native_cbuf_proved_offset(bank, byte, words * 4, 4) is .Some(offset) && (!flat || offset <= 65536 - words * 4) {
         let address = g.native_cbuf_address(bank, offset)

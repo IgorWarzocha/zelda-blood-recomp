@@ -1,5 +1,4 @@
-# Non-signal SysV continuations. No libc longjmp (which cannot resume a
-# saved continuation across workers). No Blood function returns twice.
+# libc longjmp cannot resume a continuation on another worker.
 .text
 .globl __wrap__setjmp
 .hidden __wrap__setjmp
@@ -39,12 +38,10 @@ __wrap_longjmp:
     jmpq *%rdx
 .size __wrap_longjmp, .-__wrap_longjmp
 
-# Entry owns the setjmp records for its complete lifetime. A tail jump
-# must return through this frame rather than discarding any live record.
-# RDI Cpu, R10D site count, R11 core. Core gets RSI=0 and RDX=resume PC (0
-# initially). Core EAX: 0 return, 1 tail dispatch, 2 setjmp (pc=target,
-# x30=resume PC). Guest longjmp resumes after the original BL.
-# Cpu offsets: guest_jumps=344, x[30]=240, pc=264; Site=96 bytes.
+# Owns the setjmp records, so tail jumps return through this frame.
+# In: RDI Cpu, R10D site count, R11 core. Core gets RSI=0 and RDX=resume PC, 0 at first.
+# Core returns in EAX: 0 return, 1 tail dispatch, 2 setjmp with pc=target and x30=resume PC.
+# Cpu offsets: x30=240, pc=264, guest_jumps=344. Site is 96 bytes.
 .globl cg_native_cont_entry
 .hidden cg_native_cont_entry
 .type cg_native_cont_entry,@function
@@ -101,8 +98,7 @@ cg_native_cont_entry:
     call __wrap__setjmp
     testl %eax, %eax
     jnz .Lrun_core
-    # This BL names a proven compiled target. Another ordinary dispatch
-    # here could redirect Cpu.pc before the real SDK setjmp saves registers.
+    # Call directly, since dispatch could redirect pc before setjmp saves registers.
     movq 264(%r12), %rdi
     call cg_lookup
     testq %rax, %rax

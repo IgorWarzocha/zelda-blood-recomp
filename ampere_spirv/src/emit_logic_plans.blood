@@ -1,9 +1,6 @@
 namespace ampere_spirv
 
-// Cheapest boolean expression for each three-input truth table. Entries pack
-// kind << 16 | left << 8 | right; kinds are constant, input, not, and, or, xor.
-// Children always cost less than their parent, so evaluation terminates.
-// The table is the fixed point Rust `emit/alu/logic.rs` computes at startup.
+// Acyclic cheapest expression per 3-input truth table: kind << 16, left << 8, right (5 is xor).
 
 const LOGIC_CONSTANT: u32 = 0
 const LOGIC_INPUT: u32 = 1

@@ -1,34 +1,26 @@
 namespace gpu
 
-// Device memory from AMD's allocator. Host maps are always coherent.
-
-/// What a buffer or image needs from memory.
 @derive(Copy)
 pub struct Request {
     pub required: u32
     pub preferred: u32 = 0
-    /// Memory types allowed, or zero for any.
+    /// 0 allows any.
     pub type_bits: u32 = 0
-    /// Give it an allocation of its own.
     pub dedicated: bool = false
     /// Buffers only.
     pub alignment: u64 = 1
     pub map: bool = false
 }
 
-/// The device's allocator. Destroy it after everything allocated from it and
-/// before the device.
 @derive(Copy)
 pub struct Allocator {
     priv raw: u64
     priv budget: bool
-    /// Coherent system memory types; zero when there is none.
+    /// Mask of coherent system memory types.
     pub system_types: u32
-    /// Types the processor also reads quickly.
     cached_types: u32
 }
 
-/// A piece of device memory, given back with `Allocator.free`.
 @derive(Copy)
 pub struct Allocation {
     priv handle: u64
@@ -40,7 +32,6 @@ pub struct Allocation {
     pub flags: u32
 }
 
-/// For images that belong to something else.
 fn Allocation.none() -> Allocation {
     Allocation { handle: 0, memory: 0, offset: 0, size: 0, mapped: 0, kind: 0, flags: 0 }
 }
@@ -70,7 +61,7 @@ priv fn system_types(m: vulkan_sys.VkPhysicalDeviceMemoryProperties) -> u32 {
     bits
 }
 
-/// The card's own memory this program uses, and what it may use.
+/// (used, budget)
 fn Allocator.room(a: Allocator) -> (u64, u64) needs { vma_sys.Vma } {
     let used: u64 = 0
     let there: u64 = 0
@@ -129,7 +120,6 @@ priv fn allocation(m: vma_sys.Memory) -> Allocation {
     }
 }
 
-/// Create a buffer from the `VkBufferCreateInfo` at `info`, bound to its memory.
 pub fn Allocator.create_buffer(
     a: Allocator,
     info: u64,
@@ -144,7 +134,6 @@ pub fn Allocator.create_buffer(
     (buffer, allocation(out))
 }
 
-/// Memory for an image, already bound to it.
 pub fn Allocator.back_image(
     a: Allocator,
     image: u64,
@@ -163,7 +152,6 @@ pub fn Allocator.back_image(
     allocation(out)
 }
 
-/// The GPU must be finished with it.
 pub fn Allocator.free(a: Allocator, move m: Allocation) needs { vma_sys.Vma } {
     let Allocation { handle, .. } = m
     vma_sys.Vma.free(a.raw, handle)

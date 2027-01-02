@@ -1,34 +1,26 @@
 namespace gpu
 
-// Ordered completion points on a queue.
-//
-// A submission being accepted says nothing about the GPU having run it. Only
-// the counter reaching a value does.
-
 priv const WAIT_NS: u64 = 5_000_000_000
 
 @derive(Copy)
 pub struct Timeline {
     pub semaphore: u64
-    /// The last value promised to a submission.
+    /// Last value assigned, not necessarily reached.
     pub signaled: u64
 }
 
-/// Command buffers that complete together at `value`.
 pub struct Batch {
     pub commands: Vec<u64>
     pub value: u64
 }
 
-/// Something to wait for before the first batch starts.
 @derive(Copy)
 pub struct Wait {
     pub semaphore: u64
-    /// Zero for a semaphore without a counter.
+    /// 0 for a binary semaphore.
     pub value: u64
 }
 
-/// Reusable submission scratch buffers so `Timeline.submit_commands` avoids per-submit allocations.
 pub struct SubmitScratch {
     pub wait_infos: Vec<vulkan_sys.VkSemaphoreSubmitInfo>
     pub infos: Vec<vulkan_sys.VkSubmitInfo2>
@@ -59,14 +51,11 @@ pub fn Timeline.new(
     Timeline { semaphore: a.read_u64(out), signaled: 0 }
 }
 
-/// The value for the next batch.
 pub fn Timeline.next(mut t: Timeline) -> u64 {
     t.signaled += 1
     t.signaled
 }
 
-/// Hand batches to the queue in one submission. Each signals its own value, so
-/// an early one completes without waiting for those after it.
 pub fn Timeline.submit(
     t: Timeline,
     mut a: vulkan_sys.CallArena,
@@ -107,7 +96,7 @@ pub fn Timeline.submit(
             }
         }
         let info = vulkan_sys.VkSubmitInfo2.empty()
-        // A wait covers every later batch of the same submission too.
+        // A wait on the first batch also covers later batches.
         if i == 0 {
             info.wait_semaphore_info_count = wait_infos.len().to_u32()
             info.p_wait_semaphore_infos = vulkan_sys.VkSemaphoreSubmitInfo.put_all(wait_infos, mut a)
@@ -130,8 +119,6 @@ pub fn Timeline.submit(
     fail .Submit
 }
 
-/// Hand single-command-buffer batches `(command, value)` to the queue in one submission,
-/// reusing `scratch` to avoid heap allocations per submit.
 pub fn Timeline.submit_commands(
     t: Timeline,
     mut a: vulkan_sys.CallArena,
@@ -175,7 +162,7 @@ pub fn Timeline.submit_commands(
             }
         }
         let info = vulkan_sys.VkSubmitInfo2.empty()
-        // A wait covers every later batch of the same submission too.
+        // A wait on the first batch also covers later batches.
         if i == 0 {
             info.wait_semaphore_info_count = wait_count
             info.p_wait_semaphore_infos = wait_ptr
@@ -198,7 +185,6 @@ pub fn Timeline.submit_commands(
     fail .Submit
 }
 
-/// How far the GPU has got.
 pub fn Timeline.completed(
     t: Timeline,
     mut a: vulkan_sys.CallArena,
@@ -219,7 +205,7 @@ priv fn waited(result: i32) fails { Error } {
     }
 }
 
-/// False when `ns` passed first.
+/// False on timeout.
 pub fn Timeline.wait_for(
     t: Timeline,
     mut a: vulkan_sys.CallArena,
@@ -240,7 +226,6 @@ pub fn Timeline.wait_for(
     true
 }
 
-/// Give up after five seconds, which only a hung GPU takes.
 pub fn Timeline.wait(
     t: Timeline,
     mut a: vulkan_sys.CallArena,

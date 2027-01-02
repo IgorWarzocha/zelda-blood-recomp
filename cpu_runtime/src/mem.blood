@@ -1,6 +1,5 @@
 namespace cpu_runtime
 
-// Guest unaligned loads/stores and AdvSIMD structure memory helpers.
 // Ported from `cpu/src/mem.rs` (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
 
 @inline(always)
@@ -41,7 +40,6 @@ pub fn simd_st(addr: u64, sz: i32, value: u64) needs { CpuHwRaw } {
     }
 }
 
-/// `sl_ldm`. Multiple structures. `selem` registers are interleaved, `rpt` times.
 @overflow(wrap)
 pub fn sl_ldm(mut c: cpu.Cpu, q: i32, sz: i32, selem: i32, rpt: i32, t: i32, addr_in: u64) needs { CpuHwRaw } {
     let regs: [cpu.VReg; 4] = [cpu.VReg.zero(); 4]
@@ -74,7 +72,6 @@ pub fn sl_ldm(mut c: cpu.Cpu, q: i32, sz: i32, selem: i32, rpt: i32, t: i32, add
     }
 }
 
-/// `sl_stm`.
 @overflow(wrap)
 pub fn sl_stm(c: cpu.Cpu, q: i32, sz: i32, selem: i32, rpt: i32, t: i32, addr_in: u64) needs { CpuHwRaw } {
     let regs: [cpu.VReg; 4] = [cpu.VReg.zero(); 4]
@@ -104,7 +101,6 @@ pub fn sl_stm(c: cpu.Cpu, q: i32, sz: i32, selem: i32, rpt: i32, t: i32, addr_in
     }
 }
 
-/// `sl_lds`. One lane of each of `selem` registers.
 @overflow(wrap)
 pub fn sl_lds(mut c: cpu.Cpu, sz: i32, selem: i32, index: i32, t: i32, addr: u64) needs { CpuHwRaw } {
     let element: i32 = 0i32
@@ -117,7 +113,6 @@ pub fn sl_lds(mut c: cpu.Cpu, sz: i32, selem: i32, index: i32, t: i32, addr: u64
     }
 }
 
-/// `sl_sts`.
 @overflow(wrap)
 pub fn sl_sts(c: cpu.Cpu, sz: i32, selem: i32, index: i32, t: i32, addr: u64) needs { CpuHwRaw } {
     let element: i32 = 0i32
@@ -128,7 +123,6 @@ pub fn sl_sts(c: cpu.Cpu, sz: i32, selem: i32, index: i32, t: i32, addr: u64) ne
     }
 }
 
-/// `sl_ldr`. Replicate one loaded element into every lane.
 @overflow(wrap)
 pub fn sl_ldr(mut c: cpu.Cpu, q: i32, sz: i32, selem: i32, t: i32, addr: u64) needs { CpuHwRaw } {
     let loaded: [u64; 4] = [0u64; 4]

@@ -1,11 +1,8 @@
 namespace guest_lift
 
-// Floating-point arithmetic, integer<->FP conversions, FP compares, and cold exact fallback.
-// Mirrors `lifter/src/native/{fp_emit,fp_convert,fp_status_emit}.rs`.
-
 const FP_ESTIMATE_BASE_U32: u32 = 16u32
 const FP_INT_CAST_U32: u32 = 0x80u32
-const FP_VALUE_OUTPUT_BYTES: u64 = 48u64 // FP_VALUE_OUTPUT (6) * 8
+const FP_VALUE_OUTPUT_BYTES: u64 = 48u64  // cpu_runtime.FP_VALUE_OUTPUT * 8
 
 pub fn fp_scalar_bits(s: LlvmShard, bits: u64, wide: bool) -> u64 needs { llvm_sys.LlvmRaw } {
     if wide {

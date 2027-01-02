@@ -1,7 +1,5 @@
 namespace render
 
-// Turning the game's packed state objects into what a draw tells the card.
-
 fn topology(primitive: u32) -> u32 fails { Fault } {
     match primitive {
         0 => vulkan_sys.VK_PRIMITIVE_TOPOLOGY_POINT_LIST
@@ -18,7 +16,7 @@ fn topology(primitive: u32) -> u32 fails { Fault } {
     }
 }
 
-/// The `VkIndexType` of the game's index format, and its bytes.
+/// Returns (`VkIndexType`, bytes).
 fn index_format(kind: u32) -> (u32, u64) fails { Fault } {
     match kind {
         0 => (vulkan_sys.VK_INDEX_TYPE_UINT8, 1)
@@ -28,8 +26,7 @@ fn index_format(kind: u32) -> (u32, u64) fails { Fault } {
     }
 }
 
-/// The game numbers comparisons and stencil operations from one, in the
-/// card's order.
+/// Guest compare and stencil ops follow Vulkan's order, starting at 1.
 priv fn from_one(value: u64) -> u32 fails { Fault } {
     if value < 1 || value > 8 {
         fail Fault { why: "comparison or stencil operation", value }
@@ -82,17 +79,14 @@ priv fn Raster.side(s: Raster, face: u64) -> gpu.StencilSide fails { Fault } {
     }
 }
 
-/// What the targets and shaders of a draw say about its raster state.
 @derive(Copy, Eq)
 struct Output {
-    /// Four bits for each target: channels the fragment shader writes and the
-    /// target has.
+    /// Four-bit mask per target of channels the fragment shader writes.
     channels: u32
     colors: u32
     depth: bool
     stencil: bool
     samples: u32
-    /// Kind of primitive reaching the rasteriser.
     raster_topology: u32
     provoking_last: bool
     negative_one_to_one: bool
@@ -157,7 +151,7 @@ fn Raster.state(s: Raster, o: Output) -> gpu.RasterState fails { Fault } {
     }
 }
 
-/// Bits of x, y, width, height, near and far, for a target `height` high.
+/// f32 bits of x, y, width, height, near, far.
 fn Registers.view(q: Registers, width: u32, height: u32, upper_left: bool) -> [u32; 6] fails { Fault } {
     let v = q.viewport ?? [0.0, 0.0, width.to_f32(), height.to_f32()]
     let (x, y, w, h) = (v[0], v[1], v[2], v[3])
@@ -174,7 +168,7 @@ fn Registers.view(q: Registers, width: u32, height: u32, upper_left: bool) -> [u
     [x.to_bits(), top.to_bits(), w.to_bits(), (-h).to_bits(), near.to_bits(), far.to_bits()]
 }
 
-/// The game's scissor from the top left, within the target.
+/// Clipped scissor as x, y, width, height from the top left.
 fn Registers.cut(q: Registers, width: u32, height: u32, upper_left: bool) -> [u32; 4] {
     let wide = width.to_i64()
     let high = height.to_i64()

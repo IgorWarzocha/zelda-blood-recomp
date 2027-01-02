@@ -1,8 +1,5 @@
 namespace shader_banks
 
-// Tests for `shader_banks`: ABI v5 root encoding, SSBO hints, read prefixes,
-// static/runtime storage directories, and zero-alloc guarantees.
-
 @budget(max_heap_allocs: 0)
 fn run_root_zero_alloc(inp: RootInputs, banks: [ConstantBank], mut out: [u32]) {
     encode_root_words(inp, banks, mut out)
@@ -42,11 +39,8 @@ test "pack_ssbo_hints packs matching slots and zeroes misses" {
     let out = [0xdeadbeefu32; 128]
     let count = run_hints_zero_alloc(slots, dense, mut out)
     assert(count == 3u32)
-    // Slot 2 at index 0
     assert(out[0u64] == 6u32 && out[1u64] == 3u32 && out[4u64] == 512u32 && out[6u64] == 1u32)
-    // Slot 5 missing -> zeroed
     assert(out[8u64] == 0u32 && out[12u64] == 0u32)
-    // Slot 1 at index 2
     assert(out[16u64] == 2u32 && out[17u64] == 1u32 && out[20u64] == 256u32 && out[22u64] == 3u32)
 }
 
@@ -98,11 +92,8 @@ test "pack_storage_dir_runtime sorts dedups and emits ROW header" {
     let words = pack_storage_dir_runtime(mut bindings, entries, 0x1234000000005678u64, mut out)
     assert(words == 16i64)
     assert(out[0u64] == IMAGE_MAP_MAGIC && out[2u64] == IMAGE_MAP_VERSION && out[3u64] == 3u32)
-    // binding 1 -> empty
     assert(out[4u64] == 0u32 && out[5u64] == 0u32)
-    // binding 2 -> tic 22
     assert(out[8u64] == 22u32 && out[9u64] == 1u32 && out[10u64] == 0x5678u32 && out[11u64] == 0x12340000u32)
-    // binding 5 -> tic 55
     assert(out[12u64] == 55u32 && out[13u64] == 1u32)
 }
 
@@ -167,11 +158,9 @@ test "write_bank_runs copies UBO, SSBO, handles, and SIMD roots with zero allocs
     assert(dst[16u64] == 0x11u8 && dst[23u64] == 0xaau8 && dst[24u64] == 0x80u8)
     assert(dst[32u64] == 0x08u8 && dst[39u64] == 0x01u8)
     assert(dst[40u64] == 0x99u8)
-    // SIMD lane 0..8 and scalar tail lane 8
     assert(dst[48u64] == 0x78u8 && dst[51u64] == 0x12u8)
     assert(dst[80u64] == 0x78u8 && dst[83u64] == 0x12u8)
 
-    // Overflow check
     let bad_ubo = [Range { address: 0u64, size: 0x100000000u64 }; 18]
     let rc_bad = run_bank_runs_zero_alloc(
         runs, mut dst, bad_ubo, ssbo,

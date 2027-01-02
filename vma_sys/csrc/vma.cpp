@@ -1,5 +1,3 @@
-// AMD's Vulkan Memory Allocator behind a flat C interface.
-// Handles cross as 64-bit integers, like every other Vulkan call from Blood.
 #include <cstdint>
 #include <vulkan/vulkan.h>
 #define VMA_STATIC_VULKAN_FUNCTIONS 1
@@ -93,7 +91,6 @@ void zvma_free(uint64_t allocator, uint64_t allocation) {
     vmaFreeMemory(allocator_of(allocator), reinterpret_cast<VmaAllocation>(allocation));
 }
 
-/// Usage and budget of the card's own memory for this process.
 void zvma_budget(uint64_t allocator, uint64_t *usage, uint64_t *budget) {
     VmaBudget heaps[VK_MAX_MEMORY_HEAPS] = {};
     vmaGetHeapBudgets(allocator_of(allocator), heaps);

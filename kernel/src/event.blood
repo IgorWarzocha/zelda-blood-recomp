@@ -1,9 +1,5 @@
 namespace kernel
 
-// Kernel events (manual-reset HOS events and optional auto-reset events).
-// Signalling wakes only waiters referencing that readable object.
-// Mirrors `kernel/src/event.rs`.
-
 @derive(Copy, Eq, Show)
 pub struct EventRec {
     pub signaled: bool
@@ -59,7 +55,6 @@ priv fn Kernel.create_event(mut k: Kernel, mut regs: Registers) -> Exec fails { 
     .Done { handled: .Kernel }
 }
 
-/// A readable manual-reset event.
 pub fn Kernel.readable_event(mut k: Kernel, signaled: bool) -> u32 fails { KernelError } {
     let id = k.alloc_event(1u32, false)
     if signaled {
@@ -69,7 +64,6 @@ pub fn Kernel.readable_event(mut k: Kernel, signaled: bool) -> u32 fails { Kerne
     handle.raw()
 }
 
-/// Gives the guest a distinct readable reference while the service retains its own handle.
 pub fn Kernel.copy_readable_event(mut k: Kernel, id: EventId) -> u32 fails { KernelError } {
     let .Some(rec) = k.events.lookup(id) else {
         fail KernelError.guest(.BadHandle)
@@ -88,7 +82,6 @@ pub fn Kernel.copy_readable_event(mut k: Kernel, id: EventId) -> u32 fails { Ker
     handle.raw()
 }
 
-/// Wakes guest waiters when a host producer completes work.
 pub fn Kernel.signal_event(mut k: Kernel, id: EventId) -> () fails { KernelError } {
     let .Some(rec) = k.events.lookup(id) else {
         fail KernelError.guest(.BadHandle)

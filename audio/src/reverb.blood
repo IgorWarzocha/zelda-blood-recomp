@@ -1,15 +1,5 @@
 namespace audio
 
-// 3D reverb (effect kind 5) and shared delay-line + one-pole primitives.
-//
-// Delay storage is a pure Blood ring buffer (replacing `dasp_ring_buffer`).
-// One-pole damping calls `audio_dsp.biquad_df1_step` and `biquad_df1_step_4`
-// directly with zero FFI overhead.
-
-// ============================================================================
-// Shared helpers
-// ============================================================================
-
 pub fn samples_for_ms(khz: u32, ms: f32) -> u64 {
     let v = (khz.to_f32() * ms).round_ties_even()
     if v <= 0.0f32 {
@@ -32,10 +22,6 @@ pub fn gain10(x: f32) -> f32 {
 pub fn degrees_to_radians(x: f32) -> f32 {
     x * std.f32.PI / 180.0f32
 }
-
-// ============================================================================
-// OnePole (Direct Form I biquad backed by `audio_dsp`)
-// ============================================================================
 
 @derive(Copy)
 pub struct OnePole {
@@ -71,7 +57,6 @@ pub fn OnePole.reset_state(mut f: OnePole) {
     }
 }
 
-/// Sets one-pole coefficients without changing the filter history.
 pub fn OnePole.retune(mut f: OnePole, b0: f32, b1: f32, feedback: f32) {
     f.coeffs = audio_dsp.BiquadCoeffs {
         b0,
@@ -88,7 +73,6 @@ pub fn OnePole.run(mut f: OnePole, input: f32) -> f32 {
     audio_dsp.biquad_df1_step(mut f.state, f.coeffs, input)
 }
 
-/// Steps 4 independent `OnePole` filters using `audio_dsp.biquad_df1_step_4`.
 pub fn one_pole_run4(mut filters: [OnePole; 4], inputs: [f32; 4]) -> [f32; 4] {
     let states = [
         filters[0].state,
@@ -109,10 +93,6 @@ pub fn one_pole_run4(mut filters: [OnePole; 4], inputs: [f32; 4]) -> [f32; 4] {
     }
     out
 }
-
-// ============================================================================
-// Pure Blood Fixed-Capacity DelayLine (replaces `dasp_ring_buffer::Fixed`)
-// ============================================================================
 
 pub struct DelayLine {
     priv delay_len: u64
@@ -141,12 +121,11 @@ pub fn DelayLine.delay(d: DelayLine) -> u64 {
     d.delay_len
 }
 
-/// Active length in samples. Samples already stored remain in the line.
 pub fn DelayLine.set(mut d: DelayLine, delay: u64) {
     d.delay_len = std.num.min(delay, d.data.len())
 }
 
-/// Sample written `samples_ago` pushes ago (`1` is the most recent sample).
+/// 1 is the most recent sample.
 @inline(always)
 pub fn DelayLine.at(d: DelayLine, samples_ago: u64) -> f32 {
     let cap = d.data.len()
@@ -184,7 +163,6 @@ pub fn DelayLine.update(mut d: DelayLine, value: f32) -> f32 {
     out
 }
 
-/// Tap at `sample + offset` samples ago.
 @inline(always)
 pub fn DelayLine.tap(d: DelayLine, sample: u64, offset: i32) -> f32 {
     let ago = sample.to_i64() + offset.to_i64()
@@ -195,7 +173,6 @@ pub fn DelayLine.tap(d: DelayLine, sample: u64, offset: i32) -> f32 {
     }
 }
 
-/// `y = d + gain * (x - gain * d)`, storing `x - gain * d`.
 @inline(always)
 pub fn DelayLine.allpass(mut d: DelayLine, x: f32, gain: f32) -> f32 {
     let delayed = d.read()
@@ -203,10 +180,6 @@ pub fn DelayLine.allpass(mut d: DelayLine, x: f32, gain: f32) -> f32 {
     d.write(v)
     delayed + gain * v
 }
-
-// ============================================================================
-// Reverb3d wire parameter (`status` at byte 72)
-// ============================================================================
 
 @derive(Copy)
 pub struct Reverb3dParam {
@@ -311,7 +284,6 @@ priv fn reverb3d_validate(p: Reverb3dParam) fails { Error } {
     }
 }
 
-/// Persistent 3D reverb network owning its delay storage.
 pub struct Reverb3d {
     pub param: Reverb3dParam
     priv fdn: Vec<DelayLine>
@@ -422,7 +394,7 @@ priv fn Reverb3d.apply_update(mut rev: Reverb3d, p: Reverb3dParam) fails { Error
     }
 }
 
-/// Processes one multi-channel sample frame. Preserves additive surround center channel.
+/// In 6-channel mode output[4] accumulates. Other channels are overwritten.
 pub fn Reverb3d.process(mut rev: Reverb3d, input: [f32; 6], mut output: [f32; 6]) {
     let p = rev.param
     let channels = p.channels.to_u64()

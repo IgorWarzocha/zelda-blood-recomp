@@ -1,77 +1,70 @@
 namespace nvn_api
 
-// What the game's threads share: the stream of work to the thread that owns
-// the card, and the numbers that name things in it.
-
-/// Where addresses only the card can reach begin and end.
 const CARD_BASE: u64 = 0x80_0000_0000
 const CARD_END: u64 = 0x90_0000_0000
 const PAGE: u64 = 0x1_0000
 
-/// Whether the game's processor cannot reach an address.
 pub fn is_card_only(address: u64) -> bool {
     address >= CARD_BASE
 }
 
-/// Where a pool's bytes are.
 @derive(Copy, Eq, Show)
 pub enum Backing {
-    /// In the game's memory, at the same address.
+    /// Guest memory at the same address.
     Game
-    /// Only on the card.
     Card
-    /// Nowhere until parts of other pools are placed in it.
+    /// Virtual, backed later by pieces of other pools.
     Nothing
 }
 
-/// Part of a virtual pool and what lies behind it.
 @derive(Copy, Eq, Show)
 pub struct Piece {
     pub address: u64
     pub bytes: u64
-    /// The pool behind it, 0 for nothing.
+    /// 0 unmaps.
     pub pool: u64
     pub offset: u64
 }
 
-/// One shader of a program, as the game's compiler left it.
 pub struct ShaderSource {
     pub control: Vec<u8>
     pub code: Vec<u8>
 }
 
-/// Something for the thread that owns the card, in the order it must see it.
+@derive(Copy)
+pub struct TextureMove {
+    pub previous: u64
+    pub table: u64
+    pub slot: u32
+    /// Graphics timeline completed while both allocations were held.
+    pub completed: u64
+}
+
 pub enum Work {
     PoolMade { pool: u64, address: u64, bytes: u64, backing: Backing }
     PoolGone { pool: u64 }
-    /// The game set an event itself.
+    /// The game signalled an event from the CPU.
     Signalled { address: u64 }
     Placed { pieces: Vec<Piece> }
-    TextureMade { texture: u64, desc: guest_layout.TexDesc, address: u64, swizzle: [u8; 4], stencil: bool }
+    TextureMade { texture: u64, relocation: Option<TextureMove>, desc: guest_layout.TexDesc, address: u64, swizzle: [u8; 4], stencil: bool }
     TextureGone { texture: u64 }
-    /// The game wrote memory itself.
     Wrote { address: u64, bytes: u64 }
-    /// Bytes for memory only the card can reach.
     Upload { address: u64, bytes: Vec<u8> }
-    /// The game wants to read memory the card's images may be ahead of.
+    /// Read back images that may be ahead of guest memory.
     Fetch { address: u64, bytes: u64, done: Moment }
-    /// Texels for a texture, packed without gaps.
+    /// Tightly packed.
     TexelsIn { to: Bound, texels: Region, bytes: Vec<u8> }
-    /// Texels for the game, `row` and `image` bytes apart, 0 for packed.
+    /// `row` and `image` are byte strides.
     TexelsOut { from: Bound, texels: Region, address: u64, row: u64, image: u64, done: Moment }
     TableMade { address: u64, slots: u32, samplers: bool }
-    /// A texture for slot `slot` of the table at `address`.
     TextureSlot { address: u64, slot: u32, texture: Bound, stored: bool }
     SamplerSlot { address: u64, slot: u32, words: [u32; 11] }
-    /// The game's texture manager is done with a slot.
     SlotFree { address: u64, slot: u32 }
     Program { program: u32, shaders: Vec<ShaderSource> }
     Modes { upper_left: bool, near_is_zero: bool }
     QueueMade { queue: u32 }
     Submit { queue: u32, lists: Vec<u64> }
-    /// Everything before this in the queue leads up to `done`.
     Mark { queue: u32, done: Moment }
-    /// Nothing after this in the queue starts before `until`.
     Hold { queue: u32, until: Moment }
     Flush
     Show { queue: u32, picture: Bound, crop: Option<[u32; 4]>, interval: u32, shown: Moment, done: Moment }
@@ -79,9 +72,7 @@ pub enum Work {
 
 @derive(Copy)
 pub struct Options {
-    /// Whether this is the version of the game whose texture manager is known.
     pub knows_manager: bool
-    /// Whether to show pictures as fast as they come.
     pub uncapped: bool
 }
 
@@ -95,7 +86,6 @@ priv fn Used.add(u: Used, commands: u64, control: u64) {
     let _ = u.control.fetch_add(control, .Relaxed)
 }
 
-/// Bytes of commands, then of control.
 fn Used.totals(u: Used) -> (u64, u64) {
     (u.commands.load(.Relaxed), u.control.load(.Relaxed))
 }
@@ -107,27 +97,24 @@ fn Used.clear(u: Used) {
 
 pub struct Front {
     pub board: Board
+    /// Must be published before waking guest waiters.
+    pub graphics_done: std.sync.Atomic<u64>
     priv work: std.sync.Sink<Work>
     priv names: std.sync.Atomic<u64>
     priv next_place: std.sync.Atomic<u64>
     queues: std.sync.Atomic<u32>
     windows: std.sync.Mutex<Vec<Window>>
-    /// Slots the game's texture manager filled, by its own entry for each.
+    /// Keyed by the texture manager's entry address.
     managed: std.sync.Mutex<Map<u64, Managed>>
-    /// Bytes of commands and control each queue has run.
     used: Vec<Used>
     options: Options
-    /// Keeps requests on the `REPLIES` line in order.
     priv asking: std.sync.Mutex<u64>
-    /// The game's own memory that lies under images the card has written.
     drawn: std.sync.Mutex<Vec<(u64, u64)>>
-    /// Monotonic lock-free bounding envelope of `drawn` (`[drawn_lo, drawn_hi)`).
-    /// `drawn_hi == 0` means `drawn` is empty.
+    /// Monotonic bounds of `drawn`; `drawn_hi == 0` means empty.
     drawn_lo: std.sync.Atomic<u64>
     drawn_hi: std.sync.Atomic<u64>
 }
 
-/// The game's side of the stream `work` drains.
 pub fn Front.new(move work: std.sync.Sink<Work>, options: Options) -> Front {
     let used: Vec<Used> = Vec.with_capacity(QUEUES.to_u64())
     for _ in 0..QUEUES {
@@ -135,6 +122,7 @@ pub fn Front.new(move work: std.sync.Sink<Work>, options: Options) -> Front {
     }
     Front {
         board: Board.new()
+        graphics_done: std.sync.Atomic.new(0)
         work
         names: std.sync.Atomic.new(1)
         next_place: std.sync.Atomic.new(CARD_BASE)
@@ -150,9 +138,8 @@ pub fn Front.new(move work: std.sync.Sink<Work>, options: Options) -> Front {
     }
 }
 
-/// Once the render thread has stopped.
 pub fn Front.close(move f: Front) {
-    let Front { board, work, names: _, next_place: _, queues: _, windows, managed, used: _, options: _, asking, drawn, drawn_lo: _, drawn_hi: _ } = f
+    let Front { board, work, graphics_done: _, names: _, next_place: _, queues: _, windows, managed, used: _, options: _, asking, drawn, drawn_lo: _, drawn_hi: _ } = f
     board.close()
     work.release()
     windows.into_inner()
@@ -161,8 +148,7 @@ pub fn Front.close(move f: Front) {
     let _ = drawn.into_inner()
 }
 
-/// The render thread says that an image over this memory may be ahead of it, now
-/// or later. It must do so before the card can be done writing the image.
+/// Must be called before the GPU can finish writing the image.
 pub fn Front.may_run_ahead(f: Front, address: u64, bytes: u64) {
     f.drawn.with { mut all =>
         for (at, size) in all {
@@ -181,8 +167,7 @@ pub fn Front.may_run_ahead(f: Front, address: u64, bytes: u64) {
     }
 }
 
-/// Whether memory may be behind what the card has drawn. The game must already
-/// have waited for the drawing, as it must on its own hardware.
+/// Assumes the game has already waited for the GPU.
 fn Front.is_behind(f: Front, address: u64, bytes: u64) -> bool {
     let hi = f.drawn_hi.load(.Acquire)
     if hi == 0 {
@@ -197,7 +182,6 @@ fn Front.is_behind(f: Front, address: u64, bytes: u64) -> bool {
     }
     f.drawn.with { all =>
         for (at, size) in all {
-            // Only the render thread knows what lies at the card's own addresses.
             if address >= CARD_BASE || (at < address + bytes && address < at + size) {
                 return true
             }
@@ -206,12 +190,10 @@ fn Front.is_behind(f: Front, address: u64, bytes: u64) -> bool {
     }
 }
 
-/// The render thread has run a list of `queue`.
 pub fn Front.count_list(f: Front, queue: u32, commands: u64, control: u64) {
     f.used[queue.to_u64()].add(commands, control)
 }
 
-/// Hands `work` to the render thread.
 fn Front.send(f: Front, move work: Work) fails { Stop } {
     match move f.work.send(move work) {
         .Ok(_) => ()
@@ -219,12 +201,10 @@ fn Front.send(f: Front, move work: Work) fails { Stop } {
     }
 }
 
-/// A number nothing else has had.
 fn Front.name(f: Front) -> u64 {
     f.names.fetch_add(1, .Relaxed)
 }
 
-/// Room for `bytes` where only the card can reach.
 fn Front.place(f: Front, bytes: u64) -> u64 fails { Stop } {
     let at = f.next_place.fetch_add(bytes, .Relaxed)
     if bytes > CARD_END - CARD_BASE || at > CARD_END - bytes {
@@ -233,7 +213,6 @@ fn Front.place(f: Front, bytes: u64) -> u64 fails { Stop } {
     at
 }
 
-/// Sends a request made with `make` and says when it will have been answered.
 fn Front.request(f: Front, make: (Moment) -> Work) -> Moment fails { Stop } {
     f.asking.with { mut _n =>
         let done = f.board.ask(REPLIES)

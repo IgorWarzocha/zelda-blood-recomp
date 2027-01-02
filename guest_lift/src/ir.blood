@@ -1,8 +1,6 @@
 namespace guest_lift
 
-// Backend-neutral AArch64 guest IR. ZERO backend (LLVM/Cranelift) types or handles here.
-// Expressions live inside each `Insn`'s flat `exprs: Vec<IrExpr>` indexed by `u32` IDs
-// (`NO_IR_EXPR` for unused slots).
+// No backend types or handles here.
 
 pub const NO_IR_EXPR: u32 = 0xffff_ffffu32
 

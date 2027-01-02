@@ -1,9 +1,6 @@
 namespace render
 
-// Remembers between runs which shaders were drawn with in ways nobody would
-// have guessed, so that next time those are ready too.
-
-/// A shader's digest, then the five numbers of a choice.
+/// Bytes per record: 32-byte digest and five u32 fields.
 priv const ROW: u64 = 52
 
 struct Habits {
@@ -17,7 +14,6 @@ priv fn field(row: [u8], at: u64) -> u32 {
 
 fn Habits.load(path: str) -> Habits needs { std.sys.Fs } {
     let h = Habits { path: path.clone(), known: Map.new() }
-    // There is none before the first run.
     let all = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => [] }
     for i in 0..all.len() / ROW {
         let row = all[i * ROW..(i + 1) * ROW]
@@ -43,7 +39,6 @@ fn Habits.of(h: Habits, source: shader.Source) -> Vec<Choice> {
     h.known.lookup(Digest.of(source.identity())) ?? []
 }
 
-/// Remember one more.
 fn Habits.add(mut h: Habits, source: shader.Source, c: Choice) needs { std.sys.Fs, std.sys.Stdio } {
     let row = std.bytes.Bytes.with_capacity(ROW)
     row.push_bytes(source.identity())

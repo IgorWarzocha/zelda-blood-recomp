@@ -8,10 +8,6 @@ fn Gen.native_uniform(mut g: Gen, register: u32) -> u32 {
     }
 }
 
-/// Scope-aware barrier memory classes: omit `WorkgroupMemory (0x100)`
-/// outside workgroup stages, omit `UniformMemory (0x40)` when the shader
-/// has no relevant global memory accesses, and omit `ImageMemory (0x800)`
-/// when the shader has no relevant storage image accesses.
 fn Gen.barrier_memory_mask(g: Gen, workgroup_only: bool) -> Option<u32> {
     let has_workgroup = (match g.stage {
         .Compute | .Task | .Mesh | .TessControl => true

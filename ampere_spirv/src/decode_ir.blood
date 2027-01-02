@@ -1,7 +1,5 @@
 namespace ampere_spirv
 
-// Typed native Ampere SM86 decode IR and SoA decoded-instruction storage.
-
 @derive(Copy, Eq, Show)
 pub struct Guard {
     pub slot: u8
@@ -21,7 +19,6 @@ pub fn Guard.same(a: Guard, b: Guard) -> bool {
     a.slot == b.slot && a.negate == b.negate && a.uniform == b.uniform
 }
 
-/// BRA carries an execution predicate and a separate branch condition.
 @derive(Copy, Eq, Show)
 pub struct BranchGuard {
     pub execution: Guard
@@ -272,7 +269,7 @@ pub enum Inst {
     Transpose { dest: u8, src: u8, guard: Guard }
 }
 
-/// The execution guard. Control flow carries its own condition instead.
+/// Control flow always reports an unconditional guard; it carries its own.
 pub fn Inst.guard(inst: Inst) -> Guard {
     match inst {
         .Native { guard, .. } => guard
@@ -308,7 +305,6 @@ pub fn Inst.guard(inst: Inst) -> Guard {
     }
 }
 
-/// Extract the execution guard and return an unguarded copy of `inst`.
 pub fn Inst.split_guard(inst: Inst) -> (Inst, Guard) {
     let always = Guard.always()
     match inst {
@@ -402,7 +398,6 @@ pub fn Inst.split_guard(inst: Inst) -> (Inst, Guard) {
     }
 }
 
-/// Compact SoA decoded instruction row for cache-friendly CFG/analysis passes.
 @derive(std.SoA)
 pub struct DecodedRow {
     pub pc_byte: u32

@@ -1,8 +1,5 @@
 namespace gpu
 
-// Ordering between commands.
-
-/// Work at these stages, touching memory this way.
 @derive(Copy, Eq)
 pub struct Use {
     pub stages: u64
@@ -22,7 +19,6 @@ pub const DRAW_COLOR: Use = Use {
     access: vulkan_sys.VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | vulkan_sys.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT
 }
 
-/// Make everything done before visible to what follows.
 pub fn order(
     command: u64,
     before: Use,
@@ -40,8 +36,6 @@ pub fn order(
     vulkan_sys.VulkanRaw.cmd_pipeline_barrier2(command, info.put(mut a))
 }
 
-/// Order uses of a whole image and change its layout. Coming from
-/// `VK_IMAGE_LAYOUT_UNDEFINED` throws its contents away.
 pub fn Image.order(
     i: Image,
     command: u64,
@@ -69,9 +63,7 @@ pub fn Image.order(
     vulkan_sys.VulkanRaw.cmd_pipeline_barrier2(command, info.put(mut a))
 }
 
-/// Make a new image usable, holding zeros or, when the caller is about to fill
-/// all of it, anything. Compressed ones cannot be cleared and hold anything
-/// too. No render pass may be open.
+/// Compressed images ignore `zeros`. No render pass may be open.
 pub fn Image.begin(
     i: Image,
     mut g: Gpu,

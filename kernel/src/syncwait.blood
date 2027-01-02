@@ -1,13 +1,5 @@
 namespace kernel
 
-// `WaitSynchronization` (0x18) and `CancelSynchronization` (0x19).
-//
-// Cancel is observed before the handle scan. A wake result other than timeout
-// scans again. Timeout zero does not release the core.
-// Admission records the readable object; a signal walks that bucket and rechecks
-// the live handle, so duplicates still match and recycled slots do not.
-// Mirrors `kernel/src/syncwait.rs`.
-
 @derive(Eq, Show)
 pub struct SyncWait {
     pub handles: Vec<u32>
@@ -55,7 +47,7 @@ pub fn SyncObject.from_handle(object: HandleObject) -> Option<SyncObject> {
     }
 }
 
-/// Waitable object registry indexing blocked `WaitSynchronization` threads by target object.
+/// Keyed by the object seen at admission. Waking rechecks the live handles.
 @derive(Eq, Show)
 pub struct SyncQueue {
     priv objects: Map<SyncObject, Vec<ThreadId>>
@@ -116,7 +108,6 @@ pub fn SyncQueue.ids(sq: SyncQueue, object: SyncObject) -> Vec<ThreadId> {
     out
 }
 
-/// Wakes every `WaitSynchronization` waiter watching `object`.
 pub fn Kernel.wake_sync_object(
     mut k: Kernel,
     object: HandleObject
@@ -125,7 +116,7 @@ pub fn Kernel.wake_sync_object(
         return
     }
     let ids = k.sync_waiters.ids(key)
-    // Preserve creation order across competing core grants.
+    // Creation order, so equal-priority waiters compete for cores deterministically.
     ids.sort_unstable_by { a, b =>
         if a.raw() < b.raw() {
             .Less

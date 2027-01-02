@@ -1,7 +1,5 @@
 namespace guest_lift
 
-// NSO0 metadata & module image built directly on `rt_module`'s pure-Blood LZ4/NSO/MOD0 loader.
-
 pub const R_AARCH64_RELATIVE: u32 = 1027u32
 
 @derive(Copy, Eq)
@@ -97,7 +95,6 @@ pub fn load_nso_bytes(raw: [u8], label: str) -> LoadedNso fails { Error } {
         fail err_msg("nso_place failed for $label (code $placed)")
     }
 
-    // Parse MOD0 eh_frame pointers (indices 3 and 4 relative to MOD0).
     let mod0 = (rt_module.read_u32_le(image, 4) ?? 0u32).to_u64()
     if mod0 > image.len() || image.len() - mod0 < 24 || !image[mod0..(mod0 + 4)].eq(b"MOD0") {
         fail err_msg("missing MOD0 header in $label")

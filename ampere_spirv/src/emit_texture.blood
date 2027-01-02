@@ -1,10 +1,5 @@
 namespace ampere_spirv
 
-// Texture and image operations. Mirrors Rust `emit/native/texture_sampling.rs`,
-// `emit/native/image_access.rs`, `emit/native/images/runtime.rs` and
-// `emit/native/sampling/{policy,wrap}.rs`.
-
-/// A sampler with its table element, validity and address policy.
 struct SelectedSampler {
     sampler: Sampler
     element: u32
@@ -12,7 +7,6 @@ struct SelectedSampler {
     policy: Policy
 }
 
-/// Work shared by every image and sampler pair of one instruction.
 struct TextureUse {
     word: Word
     operands: TexOperands
@@ -22,7 +16,7 @@ struct TextureUse {
     offset: bool
 }
 
-/// Images of one instruction, color before depth.
+/// Color before depth.
 priv fn Gen.image_candidates(g: Gen, usage: ImageUse, typed: bool) -> Vec<Declaration> {
     let out: Vec<Declaration> = []
     for depth in [false, true] {
@@ -38,8 +32,7 @@ priv fn Gen.image_candidates(g: Gen, usage: ImageUse, typed: bool) -> Vec<Declar
     out
 }
 
-/// Runtime image tags do not distinguish depth, so for ordinary sampling the
-/// same float slice wins or misses identically on both arms.
+/// Runtime image tags ignore depth, so the color candidate always decides.
 fn redundant_depth(images: [Declaration]) -> bool {
     if images.len() < 2 {
         return false
@@ -56,8 +49,6 @@ fn redundant_depth(images: [Declaration]) -> bool {
         && first.binding.arrayed == last.binding.arrayed
 }
 
-/// A fixed read of read-only bank bytes returns one handle to the whole
-/// derivative group, helpers included.
 priv fn Gen.immutable_handle(g: Gen, usage: ImageUse) -> bool {
     let .Constant { bank, byte } = usage.handle else {
         return false
@@ -157,11 +148,9 @@ fn Gen.native_texture(mut g: Gen, word: Word, c2_handle: Option<u32>) -> () fail
         && !images.is_empty()
         && declared.len() == 1
         && implicit_modes(declared[0])
-    // Derivatives belong to the guest quad, not to a descriptor's divergent
-    // dispatch branch. Compute them before any directory selection.
+    // Derivatives must be taken before divergent descriptor selection.
     let explicit = ordinary && g.stage == .Fragment && (lod_mode == 0 || lod_mode == 2 || lod_mode == 6) && !implicit
     let gradients: Option<(u32, u32)> = if explicit { Option.Some(g.native_sample_gradients(word, operands)) } else { .None }
-    // Sampler selection is independent of the image type group.
     let samplers: Vec<SelectedSampler> = []
     for sampler in declared {
         let element = g.lookup_image_element(sampler.lookup, sampler_handle, hoisted)
@@ -202,7 +191,6 @@ fn Gen.native_texture(mut g: Gen, word: Word, c2_handle: Option<u32>) -> () fail
     let total = images.len() * samplers.len()
     let pair: u64 = 0
     let merges: Vec<u32> = []
-    // A handle belongs to at most one class, so each miss tries the next one.
     for image in images {
         let element = g.lookup_image_element(image.lookup, texture, hoisted)
         let count = g.uconst(if image.lookup.runtime() { std.u32.MAX } else { image.binding.count })
@@ -239,7 +227,6 @@ priv fn Gen.close_merges(mut g: Gen, merges: [u32]) {
     }
 }
 
-/// Descriptor row of a sampler which also depends on the image's scalar class.
 priv fn Gen.sampler_row(mut g: Gen, selected: SelectedSampler, image: Declaration) -> u32 {
     let class: u32 = if image.binding.component != .Float { 1 } else { 0 }
     if selected.sampler.lookup.runtime() {
@@ -312,7 +299,6 @@ priv fn Gen.texture_pair_sample(
     }
 }
 
-/// The handle word and byte of a plain TEX whose handle sits in bank 2.
 priv fn Gen.paired_texture(g: Gen, insts: [Inst], at: u64) -> Option<(Word, u32)> {
     if at >= insts.len() {
         return .None
@@ -383,7 +369,6 @@ fn Gen.native_texture_pair(mut g: Gen, insts: [Inst], start: u64) -> bool fails 
     true
 }
 
-/// Signed four-bit texel offsets packed in one register.
 priv fn Gen.texel_offsets(mut g: Gen, packed: u32, count: u32) -> Vec<u32> {
     let out: Vec<u32> = []
     for component in 0..count {
@@ -437,8 +422,6 @@ priv fn Gen.native_sample(
         let value = g.reg(register)
         reference = g.bitcast(g.float_ty, value)
     }
-    // Physical depth images also support ordinary reads; only comparison
-    // operations need a comparison-capable image.
     if depth && !image.binding.depth {
         fail g.native_mode(word)
     }
@@ -449,7 +432,6 @@ priv fn Gen.native_sample(
     if gradients is .Some((dx, dy)) {
         extra.set_grad(dx, dy)
     } else if mode == 2 || mode == 6 {
-        // Bias uses implicit fragment derivatives, which other stages lack.
         if !fragment {
             fail g.native_mode(word)
         }
@@ -498,7 +480,7 @@ priv fn Gen.native_sample(
     g.native_texture_results_guarded(word, values, valid_guard)
 }
 
-/// Moves the array layer from the first guest operand to the last coordinate.
+/// The guest puts the array layer first; Vulkan puts it last.
 priv fn rotate_layer(values: [u32], layer: u32) -> Vec<u32> {
     let out: Vec<u32> = []
     for index in 1..values.len() {
@@ -546,8 +528,6 @@ fn Gen.native_texture_results_guarded(mut g: Gen, word: Word, values: [u32], val
         }
     }
 }
-
-// --- Untyped fetch, load, store and query ---
 
 fn Gen.native_image_operation(mut g: Gen, word: Word) -> () fails { Error } {
     let site = g.native.site
@@ -648,7 +628,6 @@ priv fn Gen.image_access(mut g: Gen, word: Word, image: Declaration, element: u3
     }
 }
 
-/// Registers holding a fetch coordinate, array layer first.
 priv fn fetch_registers(word: Word, level_or_offset: bool, multisampled: bool) -> Vec<u32> {
     let dim = word.bits(61, 3)
     let a = word.bits(24, 8)
@@ -748,14 +727,10 @@ fn Gen.native_runtime_image_lookup(mut g: Gen, binding: u32, header: Header, han
         let group = required(directory.groups.get_cloned(binding))
         g.native_direct_indexed_lookup(group, handle)
     }
-    // Record under the block the lookup ends in, so later lookups in the same
-    // straight-line block reuse it.
     g.native.image_lookup_block = g.module.current_block
     g.native.image_lookup_cache.push((binding, handle, result))
     result
 }
-
-// --- Sampler address policy ---
 
 fn Gen.native_sampler_policy(mut g: Gen, sampler: SamplerBinding, element: u32) -> Policy {
     let runs: Vec<(u32, u32)> = []
@@ -780,7 +755,7 @@ fn Gen.native_sampler_coordinates(
     policy: Policy,
     mut gradients: Option<(u32, u32)>
 ) {
-    // Cube addressing is face selection, not sampler wrapping.
+    // Cube addressing is face selection, not wrapping.
     let dimensions = shape_dimensions(image.binding.shape)
     for axis in 0..dimensions {
         if (policy.mirror_axes & (1u32 << axis)) == 0 {
@@ -790,8 +765,6 @@ fn Gen.native_sampler_coordinates(
         let mask = g.uconst(1u32 << (20 + axis))
         let selected = g.module.result(OP_BITWISE_AND, g.uint_ty, [policy.bits, mask])
         let mirror = g.module.result(OP_I_NOT_EQUAL, g.bool_ty, [selected, g.zero])
-        // Derivatives come from the original guest coordinates. Border
-        // filtering remains in the host sampler after this transform.
         if gradients is .Some((dx, dy)) {
             let zero = g.fconst(0)
             let negative = g.module.result(OP_F_ORD_LESS_THAN, g.bool_ty, [coordinate, zero])

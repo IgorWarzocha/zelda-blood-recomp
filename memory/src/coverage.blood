@@ -1,7 +1,7 @@
 namespace memory
 
-/// Snapshot for diagnostics only. Committed includes protected (ST_NONE)
-/// pages; it describes guest allocation, not residency or recent GPU use.
+/// Bytes of shared backing. committed includes inaccessible pages and measures guest allocation
+/// only.
 @derive(Copy)
 pub struct ExportCoverage {
     pub committed: u64 = 0
@@ -10,8 +10,6 @@ pub struct ExportCoverage {
     pub exported_empty: u64 = 0
 }
 
-/// Count each backing page once, regardless of CPU aliases, NVN views or
-/// overlapping sparse windows. Copy only the export bits under their lock.
 pub fn HostMap.export_coverage(hm: HostMap) -> ExportCoverage {
     let count = ExportCoverage {}
     for i in 0..hm.mapping_count() {

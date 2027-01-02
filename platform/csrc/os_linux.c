@@ -85,8 +85,7 @@ int32_t zplat_ftruncate(int32_t fd, int64_t len) {
     return 0;
 }
 
-/* Fixes the size of a memfd made with MFD_ALLOW_SEALING, which the graphics
-   driver asks for before it shares the pages. */
+// udmabuf requires a memfd sealed against shrinking.
 int32_t zplat_seal_size(int32_t fd) {
     if (fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW) != 0) {
         return zplat_neg_errno();
@@ -94,8 +93,6 @@ int32_t zplat_seal_size(int32_t fd) {
     return 0;
 }
 
-/* Reads from the file until `len` bytes are in place or it ends. Gives the
-   count, or a negative error number. */
 int64_t zplat_read_file(int32_t fd, uint64_t offset, uint64_t addr, uint64_t len) {
     uint64_t done = 0;
     while (done < len) {

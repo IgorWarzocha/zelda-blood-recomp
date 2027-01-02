@@ -1,8 +1,5 @@
 namespace player
 
-// The menu and the overlay over a running game.
-
-/// How often the overlay's figures change.
 const FIGURES_NS: u64 = 250_000_000
 
 const INK: Color = Color { red: 240, green: 236, blue: 220, alpha: 255 }
@@ -17,48 +14,31 @@ const CHOSEN: Color = Color { red: 64, green: 52, blue: 24, alpha: 255 }
 
 pub struct Session {
     pub store: Store
-    /// Where the log goes.
     log: str
     menu: Menu
     meter: Meter
     size: (u32, u32)
-    /// Settings changed that wait for the next start.
     later: Set<str>
-    /// Normalized FSR preset active when the session started.
     start_fsr: str
-    /// True when the game was launched with patched 1080p scene extents.
     can_live_fsr: bool
-    /// How the last thing the player asked for went, or a brief status toast.
     notice: str
-    /// Monotonic deadline when `notice` clears automatically (0 keeps it).
     notice_until: u64
-    /// Latest active video recording elapsed time, if recording.
     recording_ns: Option<u64>
-    /// Active `BIND_*` key waiting for a raw gamepad press, if any.
     listening: Option<str>
-    /// Whether the connected gamepad labels its east face button `A` (Switch).
     pad_east_is_a: bool
-    /// True once a newly built `zelda` binary has been swapped onto disk.
     update_ready: bool
-    /// The menu looks different from the last time it was drawn.
     stale: bool
     drawn: u64
     shows: bool
 }
 
-/// What a press leaves for the host to do.
 @derive(Copy, Eq)
 pub struct Asked {
-    /// Some setting changed.
     pub settings: bool = false
-    /// The menu opened or closed.
     pub menu: bool = false
     pub quit: bool = false
-    /// Cleanly exit and re-exec the updated `zelda` binary.
     pub restart: bool = false
-    /// Capture a clean game screenshot.
     pub screenshot: bool = false
-    /// Start or stop video recording.
     pub toggle_recording: bool = false
 }
 
@@ -100,7 +80,6 @@ pub fn Session.new(move store: Store, move log: str, can_live_fsr: bool) -> Sess
     }
 }
 
-/// Mark that a newer `zelda` binary is available on disk for one-click restart.
 pub fn Session.set_update_ready(mut s: Session, ready: bool) {
     if s.update_ready != ready {
         s.update_ready = ready
@@ -108,7 +87,7 @@ pub fn Session.set_update_ready(mut s: Session, ready: bool) {
     }
 }
 
-/// Show a status or error message in the HUD / menu; `until_ns == 0` persists.
+/// `until_ns == 0` persists.
 pub fn Session.notify(mut s: Session, text: str, until_ns: u64) {
     s.notice = text.clone()
     s.notice_until = until_ns
@@ -119,12 +98,10 @@ pub fn Session.is_open(s: Session) -> bool {
     s.menu.open
 }
 
-/// Whether the Bindings tab is currently waiting for a raw gamepad button press.
 pub fn Session.is_listening(s: Session) -> bool {
     s.listening.is_some()
 }
 
-/// Update the connected gamepad's physical face-button labelling for display.
 pub fn Session.set_pad_east_is_a(mut s: Session, east_is_a: bool) {
     if s.pad_east_is_a != east_is_a {
         s.pad_east_is_a = east_is_a
@@ -230,9 +207,7 @@ fn Session.open(mut s: Session, open: bool) {
     s.menu.open = open
     s.listening = .None
     s.menu.scroll = 0
-    // When a new build is ready, Restart sits at index 0 so F1 -> Accept restarts immediately.
-    // Otherwise, on the Capture tab during an active recording, land on "Stop recording"
-    // rather than "Take screenshot" so reopening to stop won't snap by mistake.
+    // Land on "Stop recording" while recording.
     if open && !s.update_ready && s.menu.tab == CAPTURE_TAB && s.recording_ns.is_some() {
         s.menu.cursor = 1
     } else {
@@ -251,7 +226,6 @@ fn Session.apply_rebind(mut s: Session, target_key: str, new_token: str, mut ask
     if s.store.forced(target_key) { return }
     let old_token = s.current_pad_token(target_key)
     if old_token == new_token { return }
-    // Auto-swap with any other action currently bound to `new_token`.
     let swap_key: Option<str> = .None
     for (k, _) in BIND_ROWS {
         if k != target_key && s.current_pad_token(k) == new_token {
@@ -321,14 +295,12 @@ fn Session.choose(mut s: Session, name: str, value: str) needs { std.sys.Fs } {
     s.notice_until = 0
 }
 
-/// Take in the pictures shown since the last time.
 pub fn Session.count(mut s: Session, times: [u64], facts: Facts) needs { std.sys.Env, std.sys.Fs } {
     s.meter.count(times, facts)
     if s.store.value("PERF_OVERLAY") == "full" { s.meter.look(facts.now) }
 }
 
-/// The interface for a window of this size when it has changed: `.Some(.None)`
-/// takes it away.
+/// `.None` if unchanged, `.Some(.None)` to hide.
 pub fn Session.draw(mut s: Session, size: (u32, u32), facts: Facts) -> Option<Option<Canvas>> needs { std.sys.Env, FontRaw } {
     let resized = size != s.size
     s.size = size
@@ -382,7 +354,6 @@ fn format_mmss(ns: u64) -> str {
     "$m:$sc"
 }
 
-/// A panel in the top right corner, no larger than it has to be.
 fn draw_figures(lines: [(str, str)], font: Font, size: (u32, u32)) -> Canvas {
     let names: u32 = 0
     let figures: u32 = 0
@@ -394,7 +365,7 @@ fn draw_figures(lines: [(str, str)], font: Font, size: (u32, u32)) -> Canvas {
             figures = std.num.max(figures, font.width(figure))
         }
     }
-    // As wide as the longest usual figure, so that it stays put.
+    // Minimum width keeps the panel from jittering.
     if has_figures { figures = std.num.max(figures, font.width("00.0 / 00.0 GiB")) }
     let gap = font.size * 3 / 4
     let width = std.num.min(names + figures + gap * (if has_figures { 3 } else { 2 }), size.0)
@@ -421,7 +392,6 @@ fn Place.holds(p: Place, x: u32, y: u32) -> bool {
     x >= p.x && x < p.x + p.width && y >= p.y && y < p.y + p.height
 }
 
-/// What the menu's measures are multiples of.
 fn unit_of(height: u32) -> u32 {
     if height < 900 { 25 } else if height < 1200 { 27 } else if height < 1800 { 33 } else { 39 }
 }
@@ -504,7 +474,6 @@ fn Session.words_of(s: Session, line: Line) -> (str, str, bool) needs { std.sys.
     }
 }
 
-/// The screen while shaders are prepared before the first start.
 pub fn draw_preparation(done: u64, total: u64, size: (u32, u32)) -> Option<Canvas> needs { FontRaw } {
     let width = std.num.min(size.0, 960)
     if width < 200 || size.1 < 200 { return .None }

@@ -1,7 +1,5 @@
 namespace os_asm
 
-// Reads and writes of guest memory that other guest threads may see halfway.
-
 pub shareable extern service OsAsmRaw {
     fn read_bytes(address: u64, mut into: [u8]) = "zasm_atomic_read_bytes"
     fn write_bytes(address: u64, bytes: [u8]) = "zasm_atomic_write_bytes"
@@ -9,23 +7,20 @@ pub shareable extern service OsAsmRaw {
     fn swap32(address: u64, mut expected: u32, value: u32) -> u32 = "zasm_swap32"
 }
 
-/// Adds to the aligned word at `address` and returns what was there.
+/// Returns the previous value.
 pub fn atomic_add32(address: u64, value: u32) -> u32 needs { OsAsmRaw } {
     OsAsmRaw.add32(address, value)
 }
 
-/// Puts `value` in the aligned word at `address` if it holds `expected`, and
-/// says whether it did. Afterwards `expected` is what it held.
+/// On failure `expected` receives the current value.
 pub fn swap32(address: u64, mut expected: u32, value: u32) -> bool needs { OsAsmRaw } {
     OsAsmRaw.swap32(address, mut expected, value) != 0
 }
 
-/// Copy from guest memory, each aligned word in one go.
 pub fn atomic_read_bytes(address: u64, mut into: [u8]) needs { OsAsmRaw } {
     OsAsmRaw.read_bytes(address, mut into)
 }
 
-/// Copy to guest memory, each aligned word in one go.
 pub fn atomic_write_bytes(address: u64, bytes: [u8]) needs { OsAsmRaw } {
     OsAsmRaw.write_bytes(address, bytes)
 }

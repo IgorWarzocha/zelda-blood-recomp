@@ -1,7 +1,5 @@
 namespace cpu_fp
 
-// Pure scalar AArch64 floating-point reciprocal/rsqrt/recpx estimates and
-// bit-exact IEEE-754 flush-to-zero / NaN propagation / rounding kernels.
 // Tables and bit formulas follow `runtime/simd.h` and `runtime/simd_fp.h`
 // (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
 
@@ -142,7 +140,6 @@ priv fn recpx_bits(fpcr: u64, raw_bits: u64, nb: u64, eb: u64, mb: u64) -> u64 {
     sign | ((bits ^ std.u64.MAX) & exp_mask)
 }
 
-/// Scalar AArch64 `FRECPE`/`FRSQRTE`/`FRECPX` (`kind`: 0=Recpe, 1=Rsqrte, 2=Recpx) for `f32`.
 @overflow(wrap)
 pub fn estimate_s(fpcr: u64, bits: u32, kind: u8) -> u32 {
     let b = bits.to_u64()
@@ -156,7 +153,6 @@ pub fn estimate_s(fpcr: u64, bits: u32, kind: u8) -> u32 {
     r.to_u32()
 }
 
-/// Scalar AArch64 `FRECPE`/`FRSQRTE`/`FRECPX` (`kind`: 0=Recpe, 1=Rsqrte, 2=Recpx) for `f64`.
 @overflow(wrap)
 pub fn estimate_d(fpcr: u64, bits: u64, kind: u8) -> u64 {
     if kind == 0 {
@@ -168,25 +164,24 @@ pub fn estimate_d(fpcr: u64, bits: u64, kind: u8) -> u64 {
     }
 }
 
-/// Bit-exact IEEE-754 `f64` rounding (`rm`: 0=ties_even, 1=ceil, 2=floor, 3=trunc, _=away).
+/// `rm`: 0 ties even, 1 ceil, 2 floor, 3 trunc, otherwise away.
 @overflow(wrap)
 pub fn round_d_bits(bits: u64, rm: i32) -> u64 {
     let sign = bits & (1u64 << 63)
     let exp_mask: u64 = 0x7ff0000000000000
     let mag = bits & 0x7fffffffffffffff
     if mag >= exp_mask {
-        return bits // Inf or NaN
+        return bits
     }
     let exp_raw = (mag >> 52).to_i64()
     if exp_raw >= 1075 {
-        return bits // Already integral (>= 2^52)
+        return bits
     }
     if exp_raw < 1023 {
         if mag == 0 {
             return bits
         }
         if rm == 0 {
-            // Ties to even: magnitude < 0.5 -> 0, == 0.5 -> 0 (even!), > 0.5 -> 1.0
             let half: u64 = 0x3fe0000000000000
             return if mag > half { sign | 0x3ff0000000000000 } else { sign }
         } else if rm == 1 {

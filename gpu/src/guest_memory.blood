@@ -1,15 +1,8 @@
 namespace gpu
 
-// The game's memory, read and written by the card where it lies.
-//
-// The game's memory is one sealed memfd. The card sees it through a few large
-// sparse buffers that overlap by half, because a driver's largest buffer is
-// smaller than the game's memory. Any range up to `REACH` lies whole in one of
-// them, so a place in the game's memory is a buffer and an offset worked out
-// with arithmetic. Imports live through the last pool and queued user,
-// then through unbinding every sparse window covering them.
+// Sparse windows overlap by half because guest memory exceeds the driver's largest buffer.
+// Any range up to `REACH` lies whole in one window.
 
-/// Memory is shared in pieces this large, at multiples of it.
 pub const SHARED_BYTES: u64 = memory.EXPORT_BYTES
 priv const STRIDE: u64 = 2 << 30
 /// The largest range that always lies in one buffer.
@@ -25,48 +18,24 @@ struct Window {
     bytes: u64
 }
 
-@derive(Copy)
-priv struct Unbinding {
-    index: u64
-    raw: u64
-    after: u64
-}
-
-@derive(Copy)
-pub struct ChunkRelease {
-    pub index: u64
-    pub raw: u64
-}
-
-pub struct FreeingState {
-    indices: Vec<u64>
-    waiters: Vec<(u64, std.sync.Sink<()>)>
-}
-
-pub fn release_freeing(move f: std.sync.Shared<std.sync.Mutex<FreeingState>>) {
-    std.sync.Shared.release_mutex_with(move f) { move st =>
-        let FreeingState { waiters, .. } = move st
-        waiters.drain_with { move item =>
-            let (_, w) = move item
-            w.release()
-        }
-    }
-}
-
 pub struct GuestMemory {
     priv file: memory.BackingFile
     pub bytes: u64
     priv windows: Vec<Window>
-    /// Imported memory for each chunk, or zero.
+    /// Import per bound chunk, or 0.
     priv chunks: Vec<u64>
+    priv imports: Imports
+    priv limit: u64
     priv imported_bytes: u64
-    priv unbinding: Vec<Unbinding>
+    priv retired: Vec<Retired>
     priv bound: Timeline
-    priv free_tx: Option<std.sync.Sink<ChunkRelease>>
-    priv freeing: std.sync.Shared<std.sync.Mutex<FreeingState>>
+    priv merge: Merge
+    priv quiet: u64
+    priv settled: bool
+    priv jobs: Option<std.sync.Sink<ImportJob>>
+    priv desk: std.sync.Shared<std.sync.Mutex<ImportDesk>>
 }
 
-/// What the game may do with any memory.
 pub const GUEST_USAGE: u32 = vulkan_sys.VK_BUFFER_USAGE_TRANSFER_SRC_BIT
     | vulkan_sys.VK_BUFFER_USAGE_TRANSFER_DST_BIT
     | vulkan_sys.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
@@ -94,13 +63,15 @@ pub fn GuestMemory.new(
         fail .Memory
     }
     let bound = Timeline.new(g.device)?
-    let no_tx: Option<std.sync.Sink<ChunkRelease>> = .None
+    let no_tx: Option<std.sync.Sink<ImportJob>> = .None
+    let count = (bytes + SHARED_BYTES - 1) / SHARED_BYTES
     let m = GuestMemory {
         file: file.share(), bytes, windows: [], bound
-        chunks: Vec.filled((bytes + SHARED_BYTES - 1) / SHARED_BYTES, 0)
-        imported_bytes: 0, unbinding: []
-        free_tx: move no_tx
-        freeing: std.sync.Shared.new_mutex(FreeingState { indices: [], waiters: [] })
+        chunks: Vec.filled(count, 0), imports: Imports.new(count), limit: IMPORT_CHUNKS
+        imported_bytes: 0, retired: []
+        merge: Merge { chunks: [], raw: 0, waited: 0, stale: false }, quiet: 0, settled: true
+        jobs: move no_tx
+        desk: std.sync.Shared.new_mutex(ImportDesk { indices: [], waiters: [], made: .None })
     }
     try {
         m.open_windows(g)?
@@ -113,15 +84,14 @@ pub fn GuestMemory.new(
     m
 }
 
-/// A transfer across a stride and a shader starting in the next window
-/// can reach the same imported pages through two buffer addresses.
+/// Overlapping windows alias the same pages at different addresses.
 priv fn window_info(graphics: u32, compute: Option<u32>, mut a: vulkan_sys.CallArena) -> vulkan_sys.VkBufferCreateInfo needs { vulkan_sys.VulkanMemory } {
     let info = vulkan_sys.VkBufferCreateInfo.empty()
     info.flags = vulkan_sys.VK_BUFFER_CREATE_SPARSE_BINDING_BIT
         | vulkan_sys.VK_BUFFER_CREATE_SPARSE_RESIDENCY_BIT
         | vulkan_sys.VK_BUFFER_CREATE_SPARSE_ALIASED_BIT
     info.usage = GUEST_USAGE
-    // Async ASTC reads the source directly, alongside graphics queue users.
+    // Async ASTC decoding reads alongside the graphics queue.
     if compute is .Some(other) && other != graphics {
         info.sharing_mode = vulkan_sys.VK_SHARING_MODE_CONCURRENT
         info.queue_family_index_count = 2
@@ -154,86 +124,39 @@ priv fn GuestMemory.open_windows(
     }
 }
 
-/// Imported memory must be coherent. Prefer types the processor reads quickly.
-priv fn import_kind(g: Gpu, allowed: u32) -> u32 fails { Error } {
-    let types = allowed & g.allocator.system_types
-    let cached = types & g.allocator.cached_types
-    if cached != 0 {
-        return cached.trailing_zeros()
-    }
-    if types == 0 {
-        fail .Unsupported
-    }
-    types.trailing_zeros()
-}
-
-/// Attach a background freer channel so `vkFreeMemory` on retired DMA-BUF
-/// chunks runs off the render thread without stalling submissions.
-pub fn GuestMemory.attach_freer(
+pub fn GuestMemory.attach_importer(
     mut m: GuestMemory,
-    move sink: std.sync.Sink<ChunkRelease>
-) -> std.sync.Shared<std.sync.Mutex<FreeingState>> {
-    let prev = std.mem.replace(mut m.free_tx, .Some(move sink))
+    move sink: std.sync.Sink<ImportJob>
+) -> std.sync.Shared<std.sync.Mutex<ImportDesk>> {
+    let prev = std.mem.replace(mut m.jobs, .Some(move sink))
     if move prev is .Some(old) { old.release() }
-    m.freeing.share()
+    m.desk.share()
 }
 
-/// Detach the background freer channel before joining the freer worker.
-pub fn GuestMemory.detach_freer(mut m: GuestMemory) {
-    let prev = std.mem.replace(mut m.free_tx, .None)
+/// Detach before joining the importer.
+pub fn GuestMemory.detach_importer(mut m: GuestMemory) {
+    let prev = std.mem.replace(mut m.jobs, .None)
     if move prev is .Some(old) { old.release() }
 }
 
-/// Background worker that frees retired DMA-BUF `VkDeviceMemory` handles off
-/// the render thread and marks each chunk unexported only after `vkFreeMemory` returns.
-pub fn run_chunk_freer(
-    device: Device,
-    move file: memory.BackingFile,
-    frees: std.sync.Channel<ChunkRelease>,
-    move freeing: std.sync.Shared<std.sync.Mutex<FreeingState>>
-) needs { vulkan_sys.VulkanRaw } {
-    defer file.release()
-    defer release_freeing(move freeing)
-    loop {
-        let item = frees.recv() catch { std.sync.ChannelClosed { .. } => break }
-        vulkan_sys.VulkanRaw.free_memory(device.raw, item.raw, 0)
-        file.unexport_chunk(item.index)
-        let wake: Vec<std.sync.Sink<()>> = Vec.new_linear()
-        std.sync.Shared.with_mutex(freeing) { mut st =>
-            st.indices.retain { idx => idx != item.index }
-            std.mem.replace(mut st.waiters, Vec.new_linear()).drain_with { move pair =>
-                let (idx, w) = move pair
-                if idx == item.index { Vec.push_linear(mut wake, move w) } else { Vec.push_linear(mut st.waiters, (idx, move w)) }
-            }
-        }
-        wake.drain_with { move w =>
-            let _ = w.send(())
-            w.release()
-        }
-    }
-}
-
-priv fn GuestMemory.import(
+/// A chunk can return before its previous import is gone.
+priv fn GuestMemory.await_release(
     mut m: GuestMemory,
     g: Gpu,
     index: u64
-) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vulkan_sys.Udmabuf, std.sys.Stdio } fails { Error } {
-    let a = vulkan_sys.CallArena.new()
-    defer a.clear()
-    let start = index * SHARED_BYTES
-    let size = std.num.min(SHARED_BYTES, m.bytes - start)
-    // A pool can return before its previous sparse unbind completed.
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } fails { Error } {
     let prior: u64 = 0
-    for old in m.unbinding {
-        if old.index == index { prior = old.after; break }
+    for old in m.retired {
+        if old.release.contains(index) { prior = old.after; break }
     }
     if prior != 0 {
+        let a = vulkan_sys.CallArena.new()
+        defer a.clear()
         m.bound.wait(mut a, g.device, prior)?
         m.release_through(g, prior)
     }
-    // Wait if the background freer is still releasing this exact chunk index.
     loop {
-        let wait_ch: Option<std.sync.Channel<()>> = std.sync.Shared.with_mutex(m.freeing) { mut st =>
+        let wait_ch: Option<std.sync.Channel<()>> = std.sync.Shared.with_mutex(m.desk) { mut st =>
             if st.indices.contains(index) {
                 let ch = std.sync.Channel.unbounded<()>()
                 st.waiters.push((index, ch.sink()))
@@ -246,42 +169,41 @@ priv fn GuestMemory.import(
         let _ = try ch.recv()
         ch.release()
     }
-    m.file.export_chunk(index)
-    let fd = vulkan_sys.Udmabuf.export_memfd(m.file.descriptor, start, size)
-    if fd < 0 {
-        std.sys.Stdio.eprintln("vk: /dev/udmabuf refused ${size >> 20} MiB of the game's memory at $start (errno ${0 - fd})")
-        fail .Memory
+}
+
+priv fn GuestMemory.import(
+    mut m: GuestMemory,
+    g: Gpu,
+    wanted: [u64]
+) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vulkan_sys.Udmabuf, std.sys.Stdio } fails { Error } {
+    for index in wanted {
+        m.await_release(g, index)?
+        m.file.export_chunk(index)
     }
-    try {
-        let props = vulkan_sys.VkMemoryFdPropertiesKHR.empty().put(mut a)
-        let handle = vulkan_sys.VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT
-        succeed(vulkan_sys.VulkanRaw.get_memory_fd_properties_khr(g.device.raw, handle, fd, props), "vkGetMemoryFdPropertiesKHR")?
-        let kind = import_kind(g, vulkan_sys.VkMemoryFdPropertiesKHR.read(a, props).memory_type_bits)?
-        let chain: u64 = 0
-        let flags = vulkan_sys.VkMemoryAllocateFlagsInfo.empty()
-        flags.flags = vulkan_sys.VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT
-        flags.chain(mut a, mut chain)
-        let import = vulkan_sys.VkImportMemoryFdInfoKHR.empty()
-        import.handle_type = handle
-        import.fd = fd
-        import.chain(mut a, mut chain)
-        let info = vulkan_sys.VkMemoryAllocateInfo.empty()
-        info.p_next = chain
-        info.allocation_size = size
-        info.memory_type_index = kind
-        let out = a.put_u64(0)
-        succeed(vulkan_sys.VulkanRaw.allocate_memory(g.device.raw, info.put(mut a), 0, out), "vkAllocateMemory for the game's memory")?
-        m.chunks[index] = a.read_u64(out)
-    } catch {
-        // Only a successful import takes the descriptor.
-        e => {
-            vulkan_sys.Udmabuf.close_fd(fd)
-            fail e
+    let at: u64 = 0
+    while at < wanted.len() {
+        let end = std.num.min(at + m.limit, wanted.len())
+        let raw = import_chunks(g.device.raw, g.allocator, m.file, wanted[at..end]) catch {
+            e => {
+                if end - at == 1 || e != .Memory { fail e }
+                0
+            }
         }
+        if raw == 0 {
+            m.limit = fewer_chunks(end - at)
+            continue
+        }
+        let group: Vec<u64> = []
+        for i in at..end {
+            group.push(wanted[i])
+            m.chunks[wanted[i]] = raw
+        }
+        m.imports.add(raw, move group)
+        at = end
     }
 }
 
-/// The timeline wait for the latest sparse binding submission, if any.
+/// Other queues reading guest memory must wait on this.
 pub fn GuestMemory.bound_wait(m: GuestMemory) -> Option<Wait> {
     if m.bound.signaled > 0 {
         .Some(Wait { semaphore: m.bound.semaphore, value: m.bound.signaled })
@@ -290,8 +212,8 @@ pub fn GuestMemory.bound_wait(m: GuestMemory) -> Option<Wait> {
     }
 }
 
-/// Binding and unbinding must cover exactly the same bytes in every alias.
-priv fn window_binding(base: u64, end: u64, start: u64, raw: u64) -> Option<vulkan_sys.VkSparseMemoryBind> {
+/// Binding and unbinding must cover exactly the same bytes.
+priv fn window_binding(base: u64, end: u64, start: u64, raw: u64, within: u64) -> Option<vulkan_sys.VkSparseMemoryBind> {
     let low = std.num.max(start, base)
     let high = std.num.min(start + SHARED_BYTES, end)
     if low >= high { return .None }
@@ -299,31 +221,27 @@ priv fn window_binding(base: u64, end: u64, start: u64, raw: u64) -> Option<vulk
     bind.resource_offset = low - base
     bind.size = high - low
     bind.memory = raw
-    if raw != 0 { bind.memory_offset = low - start }
+    if raw != 0 { bind.memory_offset = within + (low - start) }
     .Some(bind)
 }
 
 test "sparse unbind covers the clipped tail and its full alias" {
     let start = 2 * STRIDE - SHARED_BYTES
-    let .Some(first) = window_binding(0, WINDOW_BYTES, start, 1) else { assert(false); return }
-    let .Some(drop) = window_binding(0, WINDOW_BYTES, start, 0) else { assert(false); return }
-    let .Some(next) = window_binding(STRIDE, STRIDE + WINDOW_BYTES, start, 0) else { assert(false); return }
-    assert(first.memory == 1 && drop.memory == 0 && drop.memory_offset == 0)
+    let .Some(first) = window_binding(0, WINDOW_BYTES, start, 1, SHARED_BYTES) else { assert(false); return }
+    let .Some(drop) = window_binding(0, WINDOW_BYTES, start, 0, SHARED_BYTES) else { assert(false); return }
+    let .Some(next) = window_binding(STRIDE, STRIDE + WINDOW_BYTES, start, 1, SHARED_BYTES) else { assert(false); return }
+    assert(first.memory == 1 && first.memory_offset == SHARED_BYTES && drop.memory == 0 && drop.memory_offset == 0)
     assert(drop.resource_offset == first.resource_offset && drop.size == first.size)
     assert(drop.size == SHARED_BYTES - PAGE && next.size == SHARED_BYTES)
-    assert(next.resource_offset == start - STRIDE && next.memory == 0)
-    assert(window_binding(2 * STRIDE, 2 * STRIDE + WINDOW_BYTES, start, 0).is_none())
+    assert(next.resource_offset == start - STRIDE && next.memory_offset == SHARED_BYTES)
+    assert(window_binding(2 * STRIDE, 2 * STRIDE + WINDOW_BYTES, start, 0, 0).is_none())
 }
 
-/// Bind chunks into every window that covers them without blocking the CPU.
-/// The graphics queue waits on `m.bound` before its next submission; any other
-/// queue reading guest memory waits on `GuestMemory.bound_wait`.
 priv fn GuestMemory.bind(
     mut m: GuestMemory,
     mut g: Gpu,
-    chunks: [u64],
-    remove: bool
-) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
+    chunks: [u64]
+) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
     let a = vulkan_sys.CallArena.new()
     defer a.clear()
     let buffers: Vec<vulkan_sys.VkSparseBufferMemoryBindInfo> = []
@@ -332,8 +250,7 @@ priv fn GuestMemory.bind(
         let end = base + m.windows[w].bytes
         let binds: Vec<vulkan_sys.VkSparseMemoryBind> = []
         for c in chunks {
-            let raw = if remove { 0 } else { m.chunks[c] }
-            if window_binding(base, end, c * SHARED_BYTES, raw) is .Some(bind) {
+            if window_binding(base, end, c * SHARED_BYTES, m.chunks[c], m.imports.within[c]) is .Some(bind) {
                 binds.push(bind)
             }
         }
@@ -364,20 +281,6 @@ priv fn GuestMemory.bind(
     info.p_signal_semaphores = a.put_u64(m.bound.semaphore)
     succeed(vulkan_sys.VulkanRaw.queue_bind_sparse(g.device.queue, 1, info.put(mut a), 0), "vkQueueBindSparse")?
     m.bound.signaled = value
-    if remove {
-        for index in chunks {
-            m.unbinding.push(Unbinding { index, raw: m.chunks[index], after: value })
-            m.chunks[index] = 0
-        }
-        return
-    }
-    if g.stats_enabled {
-        // The two overlapping windows share one physical import.
-        for index in chunks {
-            m.imported_bytes += std.num.min(SHARED_BYTES, m.bytes - index * SHARED_BYTES)
-        }
-        std.sys.Stdio.eprintln("guest_memory new_chunks=${chunks.len()} imported_bytes=${m.imported_bytes}")
-    }
     let found = false
     for w in mut g.first {
         if w.semaphore == m.bound.semaphore {
@@ -391,84 +294,181 @@ priv fn GuestMemory.bind(
     if !found {
         g.start_after(Wait { semaphore: m.bound.semaphore, value })
     }
+    value
 }
 
-/// Make the given chunk indices usable by the card in one sparse-bind batch.
-/// The backing stays pinned until the sparse unbind completes.
+priv fn GuestMemory.disturbed(mut m: GuestMemory) {
+    m.quiet = 0
+    m.settled = false
+}
+
 pub fn GuestMemory.share_chunks(
     mut m: GuestMemory,
     mut g: Gpu,
     indices: [u64]
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vulkan_sys.Udmabuf, std.sys.Stdio } fails { Error } {
     let fresh: Vec<u64> = []
+    let wanted: Vec<u64> = []
+    for index in indices {
+        if index >= m.chunks.len() {
+            fail .Memory
+        }
+        if m.chunks[index] == 0 && !fresh.contains(index) {
+            fresh.push(index)
+            if m.is_merging(index) { m.merge.stale = true }
+            m.chunks[index] = m.imports.revive(index)
+            if m.chunks[index] == 0 { wanted.push(index) }
+        }
+    }
+    if fresh.is_empty() { return }
+    wanted.sort()
+    fresh.sort()
     try {
-        for index in indices {
-            if index >= m.chunks.len() {
-                fail .Memory
-            }
-            if m.chunks[index] == 0 {
-                m.import(g, index)?
-                fresh.push(index)
-            }
-        }
-        if !fresh.is_empty() {
-            m.bind(mut g, fresh, false)?
-        }
+        m.import(g, wanted)?
+        let _ = m.bind(mut g, fresh)?
     } catch {
         e => {
             for index in fresh {
-                vulkan_sys.VulkanRaw.free_memory(g.device.raw, m.chunks[index], 0)
-                m.chunks[index] = 0
+                if m.chunks[index] != 0 {
+                    m.chunks[index] = 0
+                    if m.imports.drop(index, 0) is .Some(old) { m.free_now(g, move old) }
+                }
             }
             fail e
         }
     }
+    m.disturbed()
+    if g.stats_enabled {
+        for index in fresh {
+            m.imported_bytes += chunk_bytes(m.bytes, index)
+        }
+        std.sys.Stdio.eprintln("guest_memory new_chunks=${fresh.len()} imported_bytes=${m.imported_bytes} imports=${m.imports.count()}")
+    }
+}
+
+/// True for any chunk of an import being merged; such chunks must not be unbound.
+pub fn GuestMemory.is_merging(m: GuestMemory, index: u64) -> bool {
+    if m.merge.chunks.is_empty() || m.imports.owner[index] == 0 { return false }
+    for c in m.merge.chunks {
+        if m.imports.owner[c] == m.imports.owner[index] { return true }
+    }
+    false
 }
 
 /// Only chunks with no live pools and no outstanding graphics/ASTC users.
 pub fn GuestMemory.unbind(mut m: GuestMemory, mut g: Gpu, indices: [u64])
     needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
-    m.bind(mut g, indices, true)?
+    for index in indices { m.chunks[index] = 0 }
+    let value = m.bind(mut g, indices)?
+    for index in indices {
+        if m.imports.drop(index, value) is .Some(old) { m.retired.push(move old) }
+        if g.stats_enabled { m.imported_bytes -= chunk_bytes(m.bytes, index) }
+    }
+    if g.stats_enabled {
+        std.sys.Stdio.eprintln("guest_memory unbound=${indices.len()} imported_bytes=${m.imported_bytes}")
+    }
+    m.disturbed()
 }
 
 pub fn GuestMemory.collect(mut m: GuestMemory, mut g: Gpu)
-    needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
-    if m.unbinding.is_empty() { return }
+    needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } fails { Error } {
+    if m.retired.is_empty() { return }
     let done = m.bound.completed(mut g.arena, g.device)?
     m.release_through(g, done)
 }
 
+priv fn GuestMemory.free_now(m: GuestMemory, g: Gpu, move old: Retired) needs { vulkan_sys.VulkanRaw } {
+    vulkan_sys.VulkanRaw.free_memory(g.device.raw, old.raw, 0)
+    for c in old.release { m.file.unexport_chunk(c) }
+}
+
 priv fn GuestMemory.release_through(mut m: GuestMemory, g: Gpu, done: u64)
-    needs { vulkan_sys.VulkanRaw, std.sys.Stdio } {
-    if m.unbinding.is_empty() || m.unbinding[0].after > done { return }
-    let released: u64 = 0
-    for old in m.unbinding {
-        if old.after > done { break }
-        let offloaded = if m.free_tx is .Some(tx) {
-            std.sync.Shared.with_mutex(m.freeing) { mut st => st.indices.push(old.index) }
-            if tx.send(ChunkRelease { index: old.index, raw: old.raw }) is .Ok(_) {
-                true
-            } else {
-                std.sync.Shared.with_mutex(m.freeing) { mut st => st.indices.retain { idx => idx != old.index } }
-                false
+    needs { vulkan_sys.VulkanRaw } {
+    if m.retired.is_empty() || m.retired[0].after > done { return }
+    let kept: Vec<Retired> = []
+    std.mem.replace(mut m.retired, []).drain_with { move old =>
+        if old.after > done {
+            kept.push(move old)
+        } else if m.jobs is .Some(tx) {
+            let Retired { raw, release, .. } = move old
+            if !release.is_empty() {
+                std.sync.Shared.with_mutex(m.desk) { mut st =>
+                    for c in release { st.indices.push(c) }
+                }
+            }
+            let again = release.clone()
+            if tx.send(ImportJob { raw, chunks: release }).is_err() {
+                std.sync.Shared.with_mutex(m.desk) { mut st => st.indices.retain { idx => !again.contains(idx) } }
+                vulkan_sys.VulkanRaw.free_memory(g.device.raw, raw, 0)
+                for c in again { m.file.unexport_chunk(c) }
             }
         } else {
-            false
-        }
-        if !offloaded {
             vulkan_sys.VulkanRaw.free_memory(g.device.raw, old.raw, 0)
-            m.file.unexport_chunk(old.index)
+            for c in old.release { m.file.unexport_chunk(c) }
         }
-        released += std.num.min(SHARED_BYTES, m.bytes - old.index * SHARED_BYTES)
     }
-    m.unbinding.retain { old => old.after > done }
+    m.retired = kept
+}
+
+/// Call before submitting. Other queues reading guest memory need the new `bound_wait` afterwards.
+pub fn GuestMemory.tidy(mut m: GuestMemory, mut g: Gpu, busy_until: u64)
+    needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
+    if m.merge.chunks.is_empty() {
+        if m.settled || m.limit == 1 { return }
+        m.start_merge()
+        return
+    }
+    if m.merge.raw == 0 {
+        let .Some(made) = std.sync.Shared.with_mutex(m.desk) { mut st => st.made.take() } else { return }
+        if made == 0 {
+            m.limit = fewer_chunks(m.merge.chunks.len())
+            m.merge.chunks.clear()
+            if m.limit == 1 { std.sys.Stdio.eprintln("vk: the game's memory stays in single chunks") }
+            m.disturbed()
+            return
+        }
+        m.merge.raw = made
+    }
+    if m.merge.stale {
+        m.retired.push(Retired { raw: m.merge.raw, release: [], after: m.bound.signaled })
+        m.merge = Merge { chunks: [], raw: 0, waited: 0, stale: false }
+        m.disturbed()
+        return
+    }
+    // RADV unmaps a replaced binding before waiting on any semaphore, so the GPU must be idle.
+    m.merge.waited += 1
+    g.collect()?
+    if !g.is_quiet(g.completed >= busy_until || m.merge.waited > MERGE_PATIENCE)? { return }
+    let Merge { chunks, raw, waited, .. } = std.mem.replace(mut m.merge, Merge { chunks: [], raw: 0, waited: 0, stale: false })
+    for c in chunks { m.chunks[c] = raw }
+    let moved = chunks.clone()
+    let old = m.imports.merge(raw, move chunks, m.bound.signaled + 1)
+    old.drain_with { move o => m.retired.push(move o) }
+    let _ = m.bind(mut g, moved)?
+    m.quiet = std.num.min(m.quiet, MERGE_QUIET - 1)
     if g.stats_enabled {
-        m.imported_bytes -= released
-        std.sys.Stdio.eprintln("guest_memory released_bytes=$released imported_bytes=${m.imported_bytes}")
+        std.sys.Stdio.eprintln("guest_memory waited=$waited merged=${moved.len()} imports=${m.imports.count()}")
     }
 }
 
-/// Whether the card can already use all of a range.
+priv fn GuestMemory.start_merge(mut m: GuestMemory) {
+    m.quiet += 1
+    let least = if m.quiet >= MERGE_QUIET { MERGE_FEW } else { MERGE_MANY }
+    if m.quiet % 16 != 1 && m.quiet < MERGE_QUIET { return }
+    let picked = m.imports.loose(m.chunks, m.limit, least)
+    if picked.is_empty() {
+        m.settled = m.quiet >= MERGE_QUIET
+        return
+    }
+    if m.jobs is .Some(tx) {
+        if tx.send(ImportJob { raw: 0, chunks: picked.clone() }).is_ok() {
+            m.merge.chunks = picked
+            return
+        }
+    }
+    m.settled = true
+}
+
 @inline
 pub fn GuestMemory.shared(m: GuestMemory, at: u64, bytes: u64) -> bool {
     if bytes == 0 || at >= m.bytes || bytes > m.bytes - at {
@@ -487,7 +487,6 @@ pub fn GuestMemory.shared(m: GuestMemory, at: u64, bytes: u64) -> bool {
     true
 }
 
-/// A contiguous guest-offset run inside one imported chunk and one sparse window.
 @derive(Copy)
 pub struct SharedRun {
     pub lo: u64
@@ -497,7 +496,6 @@ pub struct SharedRun {
     pub address: u64
 }
 
-/// The already-shared chunk/window run covering `at`, if any.
 @inline(always)
 pub fn GuestMemory.shared_run(m: GuestMemory, at: u64) -> Option<SharedRun> {
     if at >= m.bytes {
@@ -519,7 +517,6 @@ pub fn GuestMemory.shared_run(m: GuestMemory, at: u64) -> Option<SharedRun> {
     .Some(SharedRun { lo, hi, buffer: window.raw, offset, address: window.address + offset })
 }
 
-/// Where a shared range is for the card, without re-checking after sharing.
 @inline(always)
 pub fn GuestMemory.span_if_shared(m: GuestMemory, at: u64, bytes: u64) -> Option<Span> {
     if bytes == 0 || bytes > REACH || at >= m.bytes || bytes > m.bytes - at {
@@ -544,18 +541,15 @@ pub fn GuestMemory.span_if_shared(m: GuestMemory, at: u64, bytes: u64) -> Option
     .Some(Span { place: GUEST_PLACE | at, bytes, buffer: window.raw, offset, address: window.address + offset })
 }
 
-/// The next offset at which the game has touched its memory, if any.
 pub fn GuestMemory.next_touched(m: GuestMemory, at: u64) -> Option<u64> needs { vulkan_sys.Udmabuf } {
     let found = vulkan_sys.Udmabuf.next_data(m.file.descriptor, at)
     if found < m.bytes { .Some(found) } else { .None }
 }
 
-/// Where a shared range is for the card.
 pub fn GuestMemory.span(m: GuestMemory, at: u64, bytes: u64) -> Span fails { Error } {
     m.span_if_shared(at, bytes) ?? fail .Memory
 }
 
-/// The card must be finished with all of it.
 pub fn GuestMemory.close(move m: GuestMemory, g: Gpu) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
     if m.bound.signaled > 0 {
         let a = vulkan_sys.CallArena.new()
@@ -565,18 +559,18 @@ pub fn GuestMemory.close(move m: GuestMemory, g: Gpu) needs { vulkan_sys.VulkanR
     for w in m.windows {
         vulkan_sys.VulkanRaw.destroy_buffer(g.device.raw, w.raw, 0)
     }
-    for old in m.unbinding {
+    for old in m.retired {
         vulkan_sys.VulkanRaw.free_memory(g.device.raw, old.raw, 0)
     }
-    for memory in m.chunks {
-        if memory != 0 {
-            vulkan_sys.VulkanRaw.free_memory(g.device.raw, memory, 0)
-        }
+    for e in m.imports.all {
+        if e.raw != 0 { vulkan_sys.VulkanRaw.free_memory(g.device.raw, e.raw, 0) }
     }
+    let left = if m.merge.raw != 0 { m.merge.raw } else { std.sync.Shared.with_mutex(m.desk) { mut st => st.made.take() ?? 0 } }
+    if left != 0 { vulkan_sys.VulkanRaw.free_memory(g.device.raw, left, 0) }
     vulkan_sys.VulkanRaw.destroy_semaphore(g.device.raw, m.bound.semaphore, 0)
-    let GuestMemory { file, free_tx, freeing, .. } = move m
-    if move free_tx is .Some(tx) { tx.release() }
-    release_freeing(move freeing)
+    let GuestMemory { file, jobs, desk, .. } = move m
+    if move jobs is .Some(tx) { tx.release() }
+    release_desk(move desk)
     file.release()
 }
 

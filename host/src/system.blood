@@ -1,13 +1,8 @@
 namespace host
 
-// The console around the game: the user, focus, language, fonts, and the parts
-// a PC does not have.
-
 @derive(Copy)
 enum SystemCall {
-    /// Nothing to do here, and no result to give.
     Nothing
-    /// Nothing to do here; reports success, none or false.
     Zero
     OpenUser, CloseUser, UserOfHandle, LastUser, UserExists, Nickname
     Language, DisplayVersion, Docked, Focus, GraphicsScale, PreviousProgram, AppletUser, LaunchParameter
@@ -98,7 +93,6 @@ const MOST_OPEN_USERS: u64 = 64
 const MOST_NOTIFICATIONS: u64 = 32
 const FOCUS_CHANGED: u32 = 15
 
-/// The one local user.
 @derive(Copy, Eq)
 struct UserId {
     low: u64
@@ -107,7 +101,6 @@ struct UserId {
 
 struct System {
     user: UserId
-    /// Tokens of the user handles the game holds.
     open: Vec<u64>
     next_token: u64
     focused: bool
@@ -117,7 +110,6 @@ struct System {
     nfp_events: Set<u64>
     fonts: [Option<Font>; 6]
     clock_ready: bool
-    /// Names this run's steady clock.
     clock_source: (u64, u64)
 }
 
@@ -153,7 +145,6 @@ fn System.open(profile: str) -> System needs { std.sys.Fs, std.sys.Random } fail
     }
 }
 
-/// The user the profile belongs to; a new profile gets a new one.
 fn local_user(profile: str) -> UserId needs { std.sys.Fs, std.sys.Random } fails { Halt } {
     let path = std.path.join(profile, "account.uid")
     let made = std.bytes.Bytes.new()
@@ -182,7 +173,6 @@ fn random() -> u64 needs { std.sys.Random } fails { Halt } {
     rt_module.read_u64_le(bytes, 0) ?? 0
 }
 
-/// The game window gained or lost focus.
 pub fn Host.set_focus(h: Host, focused: bool) {
     h.system.with { mut s =>
         s.focused = focused || h.background.load(.Relaxed)
@@ -192,7 +182,7 @@ pub fn Host.set_focus(h: Host, focused: bool) {
 }
 
 fn Host.system_call(h: Host, mut t: Thread, call: SystemCall) -> u64 needs {
-    lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
+    std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
 } fails { Halt } {
     let first = t.lane.state.cpu.x[0]
     let second = t.lane.state.cpu.x[1]
@@ -256,7 +246,7 @@ fn Host.system_call(h: Host, mut t: Thread, call: SystemCall) -> u64 needs {
             h.store_text(first, "unknown", 16)?
             0
         }
-        // Docked, at full performance.
+        // Docked and boost performance mode.
         .Docked => 1
         .Focus => if h.system.with({ mut s => s.focused }) { 1 } else { 2 }
         .GraphicsScale => 2
@@ -327,17 +317,16 @@ fn Host.next_notification(h: Host) -> Option<u32> {
     h.system.with { mut s => s.notifications.pop_front() }
 }
 
-/// Make the game's event object at `address`, unset and shared with services.
 fn Host.create_event(h: Host, mut t: Thread, address: u64, clears_itself: bool) needs {
-    lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
+    std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
 } fails { Halt } {
     let result = h.call(mut t, h.sdk.create_event, [address, if clears_itself { 1 } else { 0 }, 1])?
     if (result & 0xffff_ffff) != 0 { fail .Fault { detail: "the game could not create an event: ${hex(result)}" } }
 }
 
-/// The host's end of the event object at `address`, kept alive for the host.
+/// Holds a reference that keeps the event alive for the host.
 fn Host.host_end(h: Host, mut t: Thread, address: u64) -> kernel.EventId needs {
-    lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs,
+    std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs,
     std.sys.Stdio, std.Unsafe
 } fails { Halt } {
     let handle = kernel.Handle.from_raw(low_word(h.call(mut t, h.sdk.writable_handle, [address])?))
@@ -361,7 +350,6 @@ fn font_index(kind: u64) -> u64 fails { Halt } {
     index
 }
 
-/// A system font in guest memory, read on first use.
 fn Host.font(h: Host, kind: u64) -> Font needs {
     memory.GuestIo, platform.OsMem, std.sys.Fs
 } fails { Halt } {
@@ -381,7 +369,6 @@ fn Host.font(h: Host, kind: u64) -> Font needs {
     }
     match placed {
         .Ok(address) => {
-            // Two threads may both have read it; the first one's copy counts.
             h.system.with { mut s =>
                 if s.fonts[index] is .Some(font) { font } else {
                     let font = Font { address: address + 8, size }
@@ -394,7 +381,7 @@ fn Host.font(h: Host, kind: u64) -> Font needs {
     }
 }
 
-/// The size of the font inside a BFTTF file: two scrambled words, then the font.
+/// BFTTF: two XOR-scrambled header words, then the font.
 fn font_bytes(bytes: [u8]) -> Option<u64> {
     if bytes.len() < 12 { return .None }
     let key = big_u32(bytes, 0) ^ 0x7f9a_0218

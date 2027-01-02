@@ -1,8 +1,5 @@
 namespace kernel
 
-// Handle table. Slots start at 1. A handle is `0x1000 + slot`, matching `h_new`.
-
-/// A table entry or Horizon's current-thread / current-process pseudo-handle.
 @derive(Copy, Eq, Ord, Hash, Show)
 pub struct Handle {
     pub value: u32
@@ -41,7 +38,6 @@ pub enum HandleObject {
     TransferMemory { id: TransferMemoryId }
 }
 
-/// Fixed handle table. Slot 0 is never issued.
 @derive(Eq, Show)
 pub struct HandleTable {
     priv slots: Vec<Option<HandleObject>>
@@ -93,7 +89,6 @@ pub fn HandleTable.take(mut ht: HandleTable, handle: Handle) -> Option<HandleObj
     existing
 }
 
-/// CloseHandle effects follow the retained object, not the reused slot.
 @derive(Copy, Eq, Hash, Show)
 pub enum IpcClosed {
     Session { id: SessionId }
