@@ -1,6 +1,6 @@
 - Launch long builds and benchmarks via Herdr (`hc run --bg`, no `--rm`), and verify `pgrep -af "build/blood/zelda|gamescope"` is clean after any interrupted run.
-- Plain `zelda` plays on Igor's desktop with zero logging overhead; `zelda bench` runs headless Gamescope into `build/diagnostics/<ts>-performance/` and prunes old unpinned completed runs while preserving `.keep` (`zelda pin`).
+- Plain `zelda` plays on Igor's desktop with lightweight live telemetry (`events.jsonl`) and no opt-in probes. `zelda bench` runs headless Gamescope into `build/diagnostics/<ts>-performance/` and prunes old unpinned completed runs while preserving `.keep` (`zelda pin`).
 - Automatic benchmark input is three timed A presses after the title movie (Continue, save, Load); do not OCR the menu. Keep FSR on with matching presets and display paths for comparisons.
-- Keep `--gpu-stats`, `--gpu-shaders`, and `--profile-cpu` off clean throughput captures feeding `zelda report` (`PERF-REPORT.md`). Use `--ordinary-rx` (`ZELDA_GUEST_ORDINARY_RX=1`) when running GDB or symbolized `perf` over `.so.hot-rx`.
+- Keep `--gpu-stats`, `--gpu-shaders`, and `--profile-cpu` off clean throughput captures feeding `zelda report` (`PERF-REPORT.md`).
 - Do not copy whole `build/profile-blood/shaders/` caches for isolated runs. Never commit `build/`, `perf.data`, `maps-at-trigger-private.json`, or raw shader hashes.
 - Build `zelda-ctl` before `host.main` when CLI commands change (`~/.blood/bin/blood build zelda_ctl --release -o build/blood/zelda-ctl`), and keep `host/src/main.blood` dispatch in sync with `zelda_ctl/src/main.blood`.
