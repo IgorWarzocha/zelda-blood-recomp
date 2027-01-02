@@ -1,9 +1,5 @@
 namespace kernel
 
-// Deterministic timer min-heap and `KernelClock` service (`Live` / `Sim`).
-// Mirrors `kernel/src/timers.rs` with one retained timer per live guest thread.
-
-/// Distinguishes blocked-wait timeouts from `SleepThread` deadlines.
 @derive(Copy, Eq, Hash, Show)
 pub enum TimerKind {
     Wait
@@ -20,7 +16,6 @@ priv fn node_less(a: TimerNode, b: TimerNode) -> bool {
     a.deadline < b.deadline || (a.deadline == b.deadline && a.thread_raw < b.thread_raw)
 }
 
-/// Binary min-heap of `(deadline, thread_raw)` pairs.
 @derive(Eq, Show)
 priv struct TimerHeap {
     items: Vec<TimerNode>
@@ -120,7 +115,7 @@ priv fn TimerHeap.remove_exact(mut h: TimerHeap, target: TimerNode) -> bool {
     true
 }
 
-/// Exact pending deadlines, with at most one retained timer per live guest thread.
+/// At most one timer per thread. next_ns is u64.MAX when none is armed.
 @derive(Eq, Show)
 pub struct Timers {
     priv waits: TimerHeap
@@ -224,7 +219,7 @@ pub fn Timers.take_due(mut t: Timers, kind: TimerKind, now: u64) -> Vec<(ThreadI
     if due.len() <= 1u64 {
         return due
     }
-    // Preserve creation-order processing for due entries regardless of deadline order.
+    // Creation order regardless of deadline.
     due.sort_unstable_by { a, b =>
         if a.0.raw() < b.0.raw() {
             .Less

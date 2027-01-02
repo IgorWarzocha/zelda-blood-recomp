@@ -1,8 +1,5 @@
 namespace guest_lift
 
-// Typed FP arithmetic and integer-to-FP conversion decoder.
-// Reuses `cpu_runtime.decode_float`, `decode_vector_fp`, `decode_vector_fp_misc`, and `cpu_fp` constants.
-
 fn mk_fp_lane(reg: u8, index: u8, negate: bool) -> FpLane {
     FpLane { valid: true, reg, index, negate }
 }

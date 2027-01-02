@@ -1,16 +1,12 @@
 namespace render
 
-// Conditions on the game's memory, compared before they are needed.
-//
-// Comparing takes a compute shader, which ends the render pass. The game sets a
-// condition for nearly every object, so the first one it needs brings along
-// those further down its lists.
+// Evaluating a render condition ends the render pass, so later conditions are evaluated in the same batch.
 
-/// Compared together at most.
+/// Maximum conditions per batch.
 priv const TOGETHER: u64 = 1024
-/// Commands looked through for them.
+/// Lookahead limit in commands.
 priv const FARTHEST: u64 = 24576
-/// From the first word compared to the end of the second.
+/// Two u64 operands 16 bytes apart.
 priv const PAIR_BYTES: u64 = 24
 priv const SECOND: u64 = 16
 
@@ -20,25 +16,19 @@ priv struct Verdict {
     first: u64
     second: u64
     holds: gpu.Condition
-    /// Nothing has written either word since.
     valid: bool
 }
 
-/// What has been compared in the commands being recorded.
 struct Verdicts {
     priv made: Vec<Verdict>
-    /// Compact `(first, second)` pairs parallel to `made`; `first == u64.MAX` marks invalid.
+    /// Parallel to `made`. `u64.MAX` marks an invalidated entry.
     priv spans: Vec<(u64, u64)>
-    /// Where the last one asked for was. The game goes through them in order.
     priv last: u64
-    /// The submission they belong to.
+    /// Submission these results belong to.
     priv within: u64
-    /// Byte envelope covering all valid entries in `made`.
     priv lo: u64
     priv hi: u64
-    /// 8192-bit 16-byte-line bloom over `(word_addr >> 4) & 8191` for fast rejection.
     priv bloom: [u64; 128]
-    /// Reusable scratch for `judge` and `foresee`.
     priv pairs: Vec<gpu.Pair>
     priv wanted: Vec<Condition>
     priv known: Set<(u64, bool)>
@@ -53,7 +43,6 @@ fn Verdicts.new() -> Verdicts {
     }
 }
 
-/// Any memory may have changed.
 fn Verdicts.clear(mut v: Verdicts) {
     v.made.clear()
     v.spans.clear()
@@ -75,7 +64,6 @@ priv fn Verdicts.has_line(v: Verdicts, line: u64) -> bool {
     (v.bloom[idx >> 6] & (1u64 << (idx & 63))) != 0
 }
 
-/// This memory has changed.
 fn Verdicts.wrote(mut v: Verdicts, place: u64, bytes: u64) {
     if v.spans.is_empty() || bytes == 0 || place >= v.hi {
         return
@@ -126,7 +114,6 @@ priv fn Verdicts.find(mut v: Verdicts, c: Condition, within: u64) -> Option<gpu.
     .None
 }
 
-/// Compare for all of these at this point.
 priv fn Card.judge(
     mut c: Card,
     wanted: [Condition]
@@ -177,7 +164,6 @@ priv fn Card.judge(
     }
 }
 
-/// Make what follows depend on the condition the game has set, if any.
 fn Lane.settle_condition(
     q: Lane,
     mut w: World
@@ -195,7 +181,6 @@ fn Lane.settle_condition(
     w.card.recorder.condition = known
 }
 
-/// Whether this command runs under a condition nobody has compared yet.
 fn Lane.lacks_verdict(
     q: Lane,
     mut w: World,
@@ -216,9 +201,7 @@ fn Lane.lacks_verdict(
     w.card.verdicts.find(c, w.card.gpu.upcoming()).is_none()
 }
 
-/// Compare for the condition that is set and for those to come, up to the first
-/// command that may write memory in places unknown. `calls` is what is left to
-/// read, last first.
+/// Stops at the first command with unknown writes. `calls` is read from the end.
 fn Lane.foresee(
     q: Lane,
     mut w: World,
@@ -292,7 +275,6 @@ fn Lane.foresee(
     res?
 }
 
-/// Add a condition, unless it is there already or cannot be compared.
 priv fn Card.want(c: Card, of: Condition, mut wanted: Vec<Condition>, mut known: Set<(u64, bool)>) {
     if of.address % 8 == 0 && c.space.reach(of.address) >= PAIR_BYTES && known.insert((of.address, of.not_equal)) {
         wanted.push(of)

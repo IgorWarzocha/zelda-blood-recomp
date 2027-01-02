@@ -1,8 +1,5 @@
 namespace shader
 
-// How a shader is compiled for this card, as far as the shader alone decides.
-
-/// What the card means for every shader.
 @derive(Copy, Eq, Show)
 pub struct Target {
     pub sampled_limit: u32
@@ -15,8 +12,7 @@ pub struct Target {
     pub dynamic_texture_offsets: bool
 }
 
-/// Constant banks nothing writes while a shader runs, and those it may read
-/// without checking, as long as the buffers behind them are large enough.
+/// (readonly, qualified) bank masks. Qualified user banks assume their buffers are large enough.
 pub fn trusted_banks(a: ampere_spirv.Analysis) -> (u32, u32) {
     let info = a.program
     let present: u32 = 0
@@ -59,8 +55,6 @@ pub fn trusted_banks(a: ampere_spirv.Analysis) -> (u32, u32) {
     ((1u32 << ampere_spirv.CBUF_COUNT.to_u32()) - 1, trusted)
 }
 
-/// The two handles a vertex shader takes all its textures from, when that is
-/// all it does. They can then have a table each.
 priv fn two_handles(a: ampere_spirv.Analysis) -> Option<[ampere_spirv.ImageHandle; 2]> {
     let d = a.program.driver
     if a.program.stage != .Vertex || a.images.is_empty() || !(d.kind is .Graphics { .. }) {
@@ -89,7 +83,6 @@ priv fn two_handles(a: ampere_spirv.Analysis) -> Option<[ampere_spirv.ImageHandl
     .Some([first, s])
 }
 
-/// Give each of the two handles its own binding.
 priv fn split(mut spec: ampere_spirv.Specialization, a: ampere_spirv.Analysis, handles: [ampere_spirv.ImageHandle; 2]) {
     let whole = spec.images[0].clone()
     spec.images.clear()
@@ -104,7 +97,6 @@ priv fn split(mut spec: ampere_spirv.Specialization, a: ampere_spirv.Analysis, h
     }
 }
 
-/// Which tables the shader finds its images through.
 priv fn tables(a: ampere_spirv.Analysis, limit: u32) -> Option<ampere_spirv.Specialization> fails { Error } {
     let spec = ampere_spirv.Specialization.empty()
     if !a.has_typed_images() {
@@ -137,7 +129,6 @@ priv fn tables(a: ampere_spirv.Analysis, limit: u32) -> Option<ampere_spirv.Spec
     .Some(spec)
 }
 
-/// Address modes the card's own samplers do.
 priv fn in_hardware(s: ampere_spirv.SamplerBinding) -> bool {
     if s.address_modes.len() != s.count.to_u64() {
         return false
@@ -152,7 +143,7 @@ priv fn in_hardware(s: ampere_spirv.SamplerBinding) -> bool {
     true
 }
 
-/// How to compile a shader, but for what each draw adds.
+/// Draw-independent part of the specialization.
 pub fn plan(s: Source, a: ampere_spirv.Analysis, t: Target) -> ampere_spirv.Specialization fails { Error } {
     let info = a.program
     let .Some(spec) = tables(a, t.sampled_limit)? else {

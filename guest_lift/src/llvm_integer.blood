@@ -1,7 +1,5 @@
 namespace guest_lift
 
-// Integer expression, bitfield, flag, comparison, and atomic lowering to LLVM IR.
-
 pub fn r32(s: LlvmShard, v: u64) -> u64 needs { llvm_sys.LlvmRaw } {
     llvm_sys.LlvmRaw.trunc(s.b, v, s.ty_i32)
 }
@@ -383,7 +381,6 @@ fn eval_divide(s: LlvmShard, a: u64, b: u64, narrow: bool, signed: bool) -> u64 
 @overflow(wrap)
 fn eval_op(mut e: FnEmit, s: LlvmShard, exprs: [IrExpr], op: IrOp, args: OpArgs, temps: [u64; 256]) -> u64 needs { llvm_sys.LlvmRaw } {
     let slots = [args.a0, args.a1, args.a2, args.a3, args.a4]
-    // Fast paths for constant bitfield / cond operands.
     match op {
         .Cond => {
             if exprs[slots[1].to_u64()] is .Const { val: cc } {

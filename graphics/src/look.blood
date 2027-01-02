@@ -1,15 +1,11 @@
 namespace graphics
 
-// How the game looks at one of its textures: which levels and layers, as what
-// shape, in what format.
-
-/// A texture view with everything the game left open filled in from the
-/// texture. No levels or layers means all there are.
+/// Zero `levels` or `layers` means unspecified.
 @derive(Copy, Eq)
 pub struct Look {
     target: u32
     format: u32
-    /// Zero, one, then the four channels.
+    /// 0 is zero, 1 is one, 2..5 are RGBA.
     swizzle: [u8; 4]
     stencil: bool
     level: u32
@@ -18,7 +14,6 @@ pub struct Look {
     layers: u32
 }
 
-/// What a view is for.
 @derive(Copy, Eq)
 pub enum Purpose {
     Sampled
@@ -30,8 +25,7 @@ priv fn half_word(v: [u8; 16], at: u64) -> u32 {
     v[at].to_u32() | (v[at + 1].to_u32() << 8)
 }
 
-/// Read a view object, all zeros when the game gave none, for a texture with
-/// this description, swizzle and depth-stencil mode.
+/// `v` is all zeros when the game gave no view.
 pub fn Look.read(v: [u8; 16], d: guest_layout.TexDesc, swizzle: [u8; 4], stencil: bool) -> Look {
     let set = v[0].to_u32()
     let some_levels = set & 1 != 0
@@ -48,7 +42,6 @@ pub fn Look.read(v: [u8; 16], d: guest_layout.TexDesc, swizzle: [u8; 4], stencil
     }
 }
 
-/// How many of `available` a view has from `first` on.
 priv fn counted(first: u32, count: u32, available: u32) -> u32 fails { gpu.Error } {
     if first >= available || count > available - first {
         fail .Unsupported
@@ -86,14 +79,11 @@ priv fn channels(info: guest_layout.FormatInfo, selectors: [u8; 4]) -> [u32; 4] 
     out
 }
 
-/// The view of the texture's image that shows what the game asks for.
 fn Texture.view(t: Texture, device: gpu.Device, l: Look, use_: Purpose) -> gpu.ViewSpec fails { gpu.Error } {
     let info = try { guest_layout.format_info(l.format)? } catch { _ => fail gpu.Error.Unsupported }
     let deep = t.desc.target == 2
-    // Only samplers see more than one level when the game does not say.
     let levels = if l.levels == 0 && use_ != .Sampled { 1 } else { l.levels }
     levels = counted(l.level, levels, t.desc.level_count())?
-    // Drawing to layers of a volume means its slices at that level.
     let slices = deep && use_ == .Drawn
     let layers = counted(l.layer, l.layers, if slices { halved(t.desc.depth, l.level) } else { t.layout.layers })?
     let kind = if slices {
@@ -109,7 +99,7 @@ fn Texture.view(t: Texture, device: gpu.Device, l: Look, use_: Purpose) -> gpu.V
     if gpu.is_astc(format) {
         format = gpu.astc_target(device, format, vulkan_sys.VK_IMAGE_USAGE_SAMPLED_BIT)
     } else if t.parts[0].block.width > 1 && info.block.width == 1 && (levels != 1 || layers != 1) {
-        // Whole blocks as texels only work one level and layer at a time.
+        // Vulkan requires one level and one layer for an uncompressed view of a compressed image.
         fail .Unsupported
     }
     let identity: [u32; 4] = [0; 4]
@@ -119,9 +109,7 @@ fn Texture.view(t: Texture, device: gpu.Device, l: Look, use_: Purpose) -> gpu.V
     }
 }
 
-/// What shaders are told about a sampled view, since a descriptor cannot be
-/// asked: that it exists, its shape, the kind of its numbers, its swizzle, how
-/// many levels it has, and its size.
+/// Sideband layout decoded by generated shaders.
 fn facts_of(v: gpu.ViewSpec, width: u32, height: u32, depth: u32) -> [u32; 4] {
     let shape: u32 = match v.kind {
         vulkan_sys.VK_IMAGE_VIEW_TYPE_1D | vulkan_sys.VK_IMAGE_VIEW_TYPE_1D_ARRAY => 0
@@ -136,7 +124,7 @@ fn facts_of(v: gpu.ViewSpec, width: u32, height: u32, depth: u32) -> [u32; 4] {
     }
     let order: u32 = 0
     for i in 0..4u32 {
-        // Vulkan counts zero and one from one, and means "as it is" by zero.
+        // Vulkan swizzle 0 is identity and the rest are one above the guest encoding.
         let c = v.swizzle[i.to_u64()]
         order |= (if c == 0 { 2 + i } else { c - 1 }) << (i * 3)
     }
@@ -164,13 +152,10 @@ fn Textures.facts(t: Textures, id: u64, v: gpu.ViewSpec) -> [u32; 4] {
     facts_of(v, width, height, halved(image.depth, v.level))
 }
 
-/// The view of a texture that shows what the game asks for.
 pub fn Textures.view(t: Textures, device: gpu.Device, id: u64, l: Look, use_: Purpose) -> gpu.ViewSpec fails { gpu.Error } {
     t.all[id].view(device, l, use_)?
 }
 
-/// The parts a view reaches. Without a count it is all the rest, or when
-/// shaders store to it, one level.
 pub fn Textures.parts_of(t: Textures, id: u64, l: Look, stored: bool) -> Parts {
     let levels = t.all[id].desc.level_count()
     let layers = t.all[id].layout.layers

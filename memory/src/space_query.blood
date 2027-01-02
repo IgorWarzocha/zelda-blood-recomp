@@ -1,8 +1,5 @@
 namespace memory
 
-// Horizon QueryMemory (0x06) and GetInfo memory queries (`space/query.rs`
-// plus `clip_stack_maps` from `space/map.rs`).
-
 priv fn make_memory_info(
     base: u64,
     size: u64,
@@ -21,13 +18,11 @@ priv fn make_memory_info(
     }
 }
 
-/// QueryMemory (0x06).
 pub fn AddressSpace.query(sp: AddressSpace, addr: GuestAddr) -> MemoryInfo fails { Error } {
     sp.ready()?
     sp.query_addr(addr.raw)
 }
 
-/// GetInfo for a memory id. `.None` means the id is not a memory id.
 pub fn AddressSpace.info(sp: AddressSpace, id: u32) -> Option<u64> fails { Error } {
     sp.ready()?
     let alias_page_book = sp.layout.alias.size / PAGE_SIZE
@@ -220,8 +215,6 @@ priv fn AddressSpace.taken_gap(sp: AddressSpace, addr: u64) -> (u64, u64) {
     (lo, hi - lo)
 }
 
-/// Moved stacks: the destination is `Stack`, the source is `Normal` without
-/// access (`STACK_SOURCE`), and adjacent `Free` or `Normal` regions are clipped.
 @overflow(wrap)
 priv fn AddressSpace.clip_stack_maps(sp: AddressSpace, addr: u64, info: MemoryInfo) -> MemoryInfo {
     let cur = info

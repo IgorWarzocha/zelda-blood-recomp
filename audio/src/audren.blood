@@ -1,12 +1,8 @@
 namespace audio
 
-// HOS AudioRenderer (`audren:u`) server-side `Renderer` and `RequestUpdate`
-// wire protocol parser & response serializer.
-
 const BEHAVIOR_IN_BYTES: u64 = 0x10
 const PERFORMANCE_OUT_BYTES: u64 = 0x10
 
-/// One HOS audren renderer owning its voice, pool, mix, sink, effect, and channel tables.
 pub struct Renderer {
     pub parameter: Parameter
     pub phase: RendererPhase
@@ -92,7 +88,6 @@ priv fn Renderer.ensure_tables(mut r: Renderer) {
     }
 }
 
-/// Validates parameters and opens mixer tables.
 pub fn Renderer.start_service(mut r: Renderer) fails { Error } {
     let rate = r.parameter.sample_rate
     if rate != 48000 && rate != 32000 {
@@ -126,7 +121,6 @@ pub fn Renderer.stop(mut r: Renderer) fails { Error } {
     r.mixer.set_running(false)
 }
 
-/// One render tick: prepare voices, render mixer frame, advance voice clock.
 pub fn Renderer.mix(mut r: Renderer) needs { std.Unsafe } fails { Error } {
     if r.phase != .Started {
         return
@@ -147,10 +141,6 @@ pub fn Renderer.mix(mut r: Renderer) needs { std.Unsafe } fails { Error } {
     r.elapsed_frames += 1
 }
 
-// ============================================================================
-// RequestUpdate wire protocol parser and output serializer
-// ============================================================================
-
 priv fn take_section(
     body: [u8],
     mut at: u64,
@@ -168,8 +158,6 @@ priv fn take_section(
     (start, end)
 }
 
-/// Parses one HOS `RequestUpdate` input buffer, updates renderer/mixer state,
-/// and serializes the status response into `output`.
 pub fn Renderer.request_update(
     mut r: Renderer,
     input: [u8],
@@ -234,7 +222,6 @@ pub fn Renderer.request_update(
     r.revision = header.revision
     r.behavior_flags = u64_at(body[beh_s..beh_e], 8)?
 
-    // Apply channels
     let ch_count = (ch_e - ch_s) / CHANNEL_IN_BYTES
     for idx in 0..ch_count {
         if idx >= r.channels.len() {
@@ -249,12 +236,11 @@ pub fn Renderer.request_update(
         }
     }
 
-    // Apply voices
     let v_count = (v_e - v_s) / voice_stride
     for idx in 0..v_count {
         let s = v_s + idx * voice_stride
         let chunk = body[s..(s + voice_stride)]
-        // Offset 0x09 is `in_use` in both VoiceIn and VoiceInRev15.
+        // in_use sits at 0x09 in both VoiceIn layouts.
         if (chunk[0x09] & 1u8) == 0 {
             if idx >= r.voices.len() {
                 fail .Rejected { reason: "voice index out of range" }
@@ -274,7 +260,6 @@ pub fn Renderer.request_update(
         }
     }
 
-    // Apply effects
     let eff_count = (eff_e - eff_s) / EFFECT_IN_BYTES
     for idx in 0..eff_count {
         if idx < r.effects.len() {
@@ -286,7 +271,6 @@ pub fn Renderer.request_update(
     r.mixer.load_splitters(r.revision, body[sp_s..sp_e])?
     r.mixer.load_mixes(body[mix_s..mix_e], mut r.mixes, mixes)?
 
-    // Apply sinks
     let sink_count = (sink_e - sink_s) / SINK_IN_BYTES
     for idx in 0..sink_count {
         if idx < r.sinks.len() {
@@ -346,7 +330,6 @@ priv fn write_update_output(
     UpdateHeader.to_wire(out_header, mut output)?
     let at: u64 = UPDATE_HEADER_BYTES
 
-    // Pools
     let pool_count = pool_bytes.len() / POOL_IN_BYTES
     for idx in 0..pool_count {
         let ps = idx * POOL_IN_BYTES
@@ -363,7 +346,6 @@ priv fn write_update_output(
         at += POOL_OUT_BYTES
     }
 
-    // Voices
     for idx in 0..voices {
         let v = r.voices[idx]
         VoiceOut.to_wire(
@@ -377,7 +359,6 @@ priv fn write_update_output(
         at += VOICE_OUT_BYTES
     }
 
-    // Effects
     for idx in 0..effects {
         output[at] = if r.effects[idx].enabled != 0 { 3u8 } else { 4u8 }
         if effect_out > 16 {
@@ -386,7 +367,6 @@ priv fn write_update_output(
         at += effect_out
     }
 
-    // Sinks
     for idx in 0..sinks {
         let is_circ = r.sinks[idx].kind == SinkKind.Circular.to_wire()
         let last_written = if is_circ { r.mixer.sink_written(idx.to_i32()) } else { 0u32 }

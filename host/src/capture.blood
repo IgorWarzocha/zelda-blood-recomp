@@ -1,8 +1,5 @@
 namespace host
 
-// In-menu screenshots and hardware-accelerated video recording, paired with
-// timestamped runtime logs so visual flaws line up with what the runtime logged.
-
 const LOG_RING_CAP: u64 = 2048
 const SHOT_CONTEXT_LINES: u64 = 250
 const VIDEO_PREROLL_LINES: u64 = 150
@@ -20,14 +17,12 @@ const AUDIO_FRAME_BYTES: u64 = 4
 const AUDIO_GAP_PAD_NS: u64 = 60_000_000
 const MAX_SILENCE_PAD_SECS: u64 = 5
 
-/// One stereo s16le PCM block tapped from the audio thread during active recording.
 struct AudioChunk {
     at_ns: u64
     rate: u64
     pcm: Vec<u8>
 }
 
-/// Convert interleaved stereo float32 samples (`[-1, 1]`) to packed s16le bytes.
 fn pack_pcm_s16le(samples: [f32]) -> Vec<u8> {
     let out = Vec.with_capacity(samples.len() * 2)
     for s in samples {
@@ -46,8 +41,6 @@ struct LogEntry {
     text: str
 }
 
-/// Bounded in-memory ring of every `stderr` line stamped with monotonic time,
-/// optionally mirrored to `<profile>/latest.log` for unlogged play sessions.
 struct LogRing {
     anchor_mono_ns: u64
     anchor_wall_ns: i64
@@ -150,8 +143,6 @@ fn LogRing.wall_at(r: LogRing, mono_ns: u64) -> std.time.Timestamp {
     std.time.Timestamp { ns: r.anchor_wall_ns + delta }
 }
 
-/// Transparent `std.sys.Stdio` wrapper that keeps stderr output identical while
-/// mirroring every `eprintln` line into `LogRing` with its monotonic timestamp.
 layer LogTap(ring: std.sync.Shared<std.sync.Mutex<LogRing>>): std.sys.Stdio needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
     fn read_in(mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
         std.sys.Stdio.read_in(mut into)?
@@ -165,7 +156,6 @@ layer LogTap(ring: std.sync.Shared<std.sync.Mutex<LogRing>>): std.sys.Stdio need
     fn eprintln(s: str) {
         let now = std.sys.Clock.now()
         std.sync.Shared.with_mutex(ring) { mut r => r.push(now, s) }
-        // Per-frame capture telemetry belongs in `*_rec.log` / `latest.log`, not terminal spam.
         if s.starts_with("cap.frame ") || s.starts_with("cap.sec ") || s.starts_with("cap.mem ") || s.starts_with("cap.present ") {
             return
         }
@@ -184,13 +174,10 @@ struct CaptureNotice {
     duration_ns: u64
 }
 
-/// Shared UI-visible state and audio tap for capture actions.
 struct CaptureState {
-    /// Monotonic start time of the active video recording, or 0 when idle.
+    /// 0 when idle.
     recording_started_ns: std.sync.Atomic<u64>
-    /// Latest toast message to display in the HUD / menu.
     notice: std.sync.Mutex<Option<CaptureNotice>>
-    /// Real-time audio blocks tapped while recording is active.
     audio: std.sync.Channel<AudioChunk>
 }
 
@@ -243,12 +230,9 @@ fn CaptureState.recording_elapsed(c: CaptureState, now: u64) -> Option<u64> {
     if started == 0 { .None } else { .Some(now.saturating_sub(started)) }
 }
 
-/// Pacing decision for one captured game frame against a 60 FPS video clock.
 @derive(Copy, Eq, Show)
 enum FramePlan {
-    /// Frame arrived faster than the 60 FPS video grid (e.g. uncapped present).
     Skip
-    /// Emit `dup_prev` copies of the previous frame, then the new frame.
     Emit { dup_prev: u64, clamped: bool }
 }
 
@@ -269,7 +253,6 @@ fn video_frame_plan(rec_start_ns: u64, frame_ns: u64, written: u64) -> FramePlan
     }
 }
 
-/// Format a signed nanosecond delta as `+MM:SS.mmm` or `-MM:SS.mmm`.
 fn fmt_signed_offset(delta_ns: i64) -> str {
     let neg = delta_ns < 0
     let abs_ms = (if neg { 0 - delta_ns } else { delta_ns }).to_u64() / 1_000_000
@@ -336,7 +319,6 @@ fn fsr_summary(h: Host) -> str {
     if on { "on sharpness=${sharp}%" } else { "off" }
 }
 
-/// Remove orphaned temporary capture files from any interrupted previous run.
 priv fn cleanup_temp_captures(dir: str) needs { std.sys.Fs } {
     let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return }
     for entry in entries {
@@ -346,7 +328,6 @@ priv fn cleanup_temp_captures(dir: str) needs { std.sys.Fs } {
     }
 }
 
-/// Active hardware-encoded (AMD VA-API, software fallback) video + audio recording.
 linear struct VideoSession {
     child: std.sys.PipeChild
     log_fd: Option<std.os.Fd>
@@ -413,7 +394,6 @@ priv fn spawn_video_encoder(
     (move child, "libx264")
 }
 
-/// Write `frames` stereo s16le silence frames to `fd`.
 priv fn write_silence_frames(fd: std.os.Fd, frames: u64) needs { std.sys.Fs } {
     if frames == 0 { return }
     let remaining = frames * AUDIO_FRAME_BYTES
@@ -425,9 +405,7 @@ priv fn write_silence_frames(fd: std.os.Fd, frames: u64) needs { std.sys.Fs } {
     }
 }
 
-/// Compute leading silence frames or leading trim frames when aligning an audio
-/// chunk ending at `chunk_end_ns` (with `chunk_frames` stereo frames at `rate`)
-/// to `origin_ns`. Returns `(pad_frames, trim_frames)`.
+/// Returns (pad_frames, trim_frames).
 fn audio_align_first(origin_ns: u64, chunk_end_ns: u64, chunk_frames: u64, rate: u64) -> (u64, u64) {
     if rate == 0 || chunk_frames == 0 { return (0, 0) }
     let block_ns = chunk_frames * 1_000_000_000 / rate
@@ -637,8 +615,6 @@ priv fn VideoSession.push_frame(
                     "[${fmt_signed_offset(delta)} | vframe=${v.video_frames} | gframe=$frame_index | s=${fmt_session_secs(present_ns, h.epoch)} | mono=$present_ns] sync\n"
                 )
             }
-            // Zero-copy swap: retain the just-written frame for potential gap
-            // duplication and recycle the previous frame's buffer to the pool.
             recycle = std.mem.replace(mut v.last_pixels, move recycle)
         }
     }
@@ -784,9 +760,7 @@ priv fn VideoSession.finish(
     }
 }
 
-/// Normalize captured `Rgb0`/`Bgr0` bytes to opaque RGBA8 in place so
-/// `image.png_encode` emits an opaque RGB8 PNG even when the swapchain leaves
-/// zero alpha in byte 3.
+/// The swapchain may leave zero in the alpha byte.
 priv fn normalize_capture_rgba_in_place(format: gpu.PixelFormat, mut pixels: [u8]) {
     let n = pixels.len() / 4
     match format {
@@ -807,8 +781,6 @@ priv fn normalize_capture_rgba_in_place(format: gpu.PixelFormat, mut pixels: [u8
     }
 }
 
-/// Encode captured `Rgb0`/`Bgr0` pixels as a PNG without copying the frame
-/// buffer, returning `(encoded_png, recycled_pixels)`.
 fn encode_screenshot_png(
     width: u32,
     height: u32,
@@ -889,14 +861,12 @@ priv fn save_screenshot(
     move recycle
 }
 
-/// Start or stop video recording from the UI thread (hotkey, Share hold, or menu).
 fn Host.toggle_recording(h: Host) needs { std.sys.Clock } {
     if h.window.is_recording() {
         h.window.set_recording(false)
         h.capture.recording_started_ns.store(0, .Release)
         h.capture.notify("Stopping video...", CAPTURE_NOTICE_NS)
     } else {
-        // Discard any leftover audio chunks from before recording started.
         let _ = h.capture.drain_audio()
         let now = std.sys.Clock.now()
         h.capture.recording_started_ns.store(now, .Release)
@@ -905,13 +875,10 @@ fn Host.toggle_recording(h: Host) needs { std.sys.Clock } {
     }
 }
 
-/// Request a clean game screenshot from the UI thread.
 fn Host.take_screenshot(h: Host) {
     h.window.request_screenshot()
 }
 
-/// Background worker that encodes PNG screenshots natively and streams video
-/// frames to `ffmpeg` off the present and render threads.
 fn Host.run_capture(h: Host) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let dir = std.path.join(h.settings.profile, "captures")
     cleanup_temp_captures(dir)

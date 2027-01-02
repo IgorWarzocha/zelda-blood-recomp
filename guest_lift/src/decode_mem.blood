@@ -1,6 +1,5 @@
 namespace guest_lift
 
-// Scalar and ordered load/store decoder.
 // Adapted from Kirikae 304a1093114f9ddbe268897e2ddb5576676d9b11 (MIT).
 
 @inline(always)
@@ -50,7 +49,7 @@ fn decode_ordered(pc: u64, word: u32) -> Option<Insn> {
     .Some(insn)
 }
 
-// Access kind tags: 0 = Store, 1 = Load, 2 = LoadSigned64, 3 = LoadSigned32, 4 = Prefetch
+// 0 store, 1 load, 2 sign-extending load to 64 bits, 3 sign-extending load to 32 bits, 4 prefetch.
 fn ldst_access_kind(size: u32, opc: u32) -> Option<u8> {
     match opc {
         0u32 => .Some(0u8)

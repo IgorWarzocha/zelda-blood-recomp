@@ -1,9 +1,7 @@
 namespace cpu
 
-// NZCV flags in the register file and function-local `Flags` record.
 // Ported from `cpu/src/flags.rs` (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
 
-/// Operands of one flag definition, plus packed NZCV for forms that are only known packed.
 @repr(C)
 @derive(Copy, Eq)
 pub struct Flags {
@@ -12,7 +10,6 @@ pub struct Flags {
     pub nz: u64
 }
 
-/// Condition code matching `CC_EQ`..`CC_LE`.
 @derive(Copy, Eq)
 pub enum Cond {
     Eq
@@ -31,7 +28,6 @@ pub enum Cond {
     Le
 }
 
-/// `MKFLAGS`. Packed flags occupy bits 31..28 of a `u64`.
 @inline(always)
 priv fn mkflags(n: bool, z: bool, c: bool, v: bool) -> u64 {
     let bn = if n { 1u64 << 31u64 } else { 0u64 }
@@ -71,7 +67,6 @@ pub fn Cond.eval_packed(cc: Cond, nzcv: u64) -> bool {
     )
 }
 
-/// Evaluate AArch64 4-bit condition code `cc` against packed `nzcv` (14 and 15 are AL/always).
 @inline(always)
 pub fn cond_eval_packed(cc: u32, nzcv: u64) -> bool {
     let n = ((nzcv >> 31u64) & 1u64) != 0u64

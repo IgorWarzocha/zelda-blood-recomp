@@ -1,6 +1,5 @@
 namespace cpu_runtime
 
-// Exclusive monitor, 128-bit compare-and-swap, LSE min/max, and exclusive instruction dispatch.
 // Ported from `cpu/src/exclusive.rs` and `lifter/src/runtime/exclusive.rs`
 // (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
 
@@ -93,8 +92,6 @@ priv fn pair32(a: u64, b: u64) -> u64 {
     (a & 0xffff_ffffu64) | (b << 32u64)
 }
 
-/// Decode and execute an AArch64 exclusive / load-acquire / store-release / CAS / CASP word.
-/// Traps via `CpuHwRaw.trap()` if the word does not decode (corrupt compiler product).
 @overflow(wrap)
 pub fn exec_exclusive(mut c: cpu.Cpu, w: u32) needs { CpuHwRaw } {
     if (w & 0x3f00_0000u32) != 0x0800_0000u32 {
@@ -116,7 +113,6 @@ pub fn exec_exclusive(mut c: cpu.Cpu, w: u32) needs { CpuHwRaw } {
 
     if pair {
         if ordered && rt2 == 31u64 {
-            // CAS
             let observed: u64 = if size == 0u32 {
                 let exp = expected.to_u8()
                 let _ = CpuHwRaw.cas8(addr, mut exp, a.to_u8())
@@ -143,7 +139,6 @@ pub fn exec_exclusive(mut c: cpu.Cpu, w: u32) needs { CpuHwRaw } {
         if size >= 2u32 {
             let wide = size == 3u32
             if load && rs == 31u64 {
-                // LDXP / LDAXP
                 if wide {
                     let (lo, hi) = ldxp128(mut c, addr)
                     c.put_gpr(rt, true, lo)
@@ -156,7 +151,6 @@ pub fn exec_exclusive(mut c: cpu.Cpu, w: u32) needs { CpuHwRaw } {
                 return
             }
             if !load {
-                // STXP / STLXP
                 let status = if wide {
                     stxp128(mut c, addr, a, b)
                 } else {
@@ -168,7 +162,6 @@ pub fn exec_exclusive(mut c: cpu.Cpu, w: u32) needs { CpuHwRaw } {
             CpuHwRaw.trap()
         }
         if rt2 == 31u64 && ((rs | rt) & 1u64) == 0u64 {
-            // CASP
             let wide = size == 1u32
             let expect_hi = c.gpr(rs + 1u64)
             let next_hi = c.gpr(rt + 1u64)

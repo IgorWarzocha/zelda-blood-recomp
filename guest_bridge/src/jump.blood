@@ -1,7 +1,5 @@
 namespace guest_bridge
 
-// Host-side setjmp/longjmp continuation records, matching `compiled-guest/bridge/src/jump.rs`.
-
 @c_fn("bridge_guest_jump_link", signal_safe: true)
 pub fn bridge_guest_jump_link(cpu_addr: u64, jump_addr: u64, host_addr: u64, pc: u64) needs { BridgeSys } {
     guest_jump_link(cpu_addr, jump_addr, host_addr, pc)

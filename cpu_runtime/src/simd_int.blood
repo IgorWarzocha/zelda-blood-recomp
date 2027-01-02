@@ -1,10 +1,9 @@
 namespace cpu_runtime
 
-// Integer AdvSIMD lane operations, vector walks, table lookups, and reductions.
 // Ported from `cpu/src/simd_int.rs` and `cpu/src/simd.rs::sv_tbl`
 // (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
 
-/// Unsigned-variant flag OR'd into a `LOP_*` value.
+/// OR into a `LOP_*` value for the unsigned variant.
 pub const LOP_U: i32 = 256
 
 pub const LOP_SQADD: i32 = 0
@@ -200,7 +199,6 @@ priv fn right_shift(unsigned: bool, a: u64, sa: i64, shift: i32, round: bool) ->
     if unsigned { lshr_u(a, shift, round).lo } else { lshr_s(sa, shift, round).lo }
 }
 
-/// Evaluate one integer AdvSIMD lane operation (`op` = `LOP_*` optionally OR'd with `LOP_U`).
 @overflow(wrap)
 pub fn lop(op: i32, sz_in: u32, a: u64, b: u64, d: u64) -> u64 {
     let sz = if sz_in > 3u32 { 3u32 } else { sz_in }
@@ -366,7 +364,6 @@ pub fn lop(op: i32, sz_in: u32, a: u64, b: u64, d: u64) -> u64 {
     }
 }
 
-/// Multi-lane integer walk (`sl_gen`).
 @overflow(wrap)
 pub fn sl_gen(
     mut c: cpu.Cpu,
@@ -411,7 +408,6 @@ pub fn sl_gen(
     c.set_vreg(d, result)
 }
 
-/// `sl_dot`. Four byte products accumulate into each 32-bit lane (SSE2 fast path).
 pub fn sl_dot(mut c: cpu.Cpu, unsigned: bool, q: i32, d: i32, n: i32, m: i32) needs { CpuHwRaw } {
     let a = c.vreg(n)
     let b = c.vreg(m)
@@ -433,7 +429,6 @@ pub fn sl_dot(mut c: cpu.Cpu, unsigned: bool, q: i32, d: i32, n: i32, m: i32) ne
     c.set_vreg(d, cpu.VReg.from_parts(out_lo, out_hi))
 }
 
-/// `sl_addlp`. Pairwise long add.
 @overflow(wrap)
 priv fn sl_addlp(mut c: cpu.Cpu, unsigned: bool, accumulate: bool, q: i32, sz: i32, d: i32, n: i32) {
     let a = c.vreg(n)
@@ -460,7 +455,7 @@ priv fn sl_addlp(mut c: cpu.Cpu, unsigned: bool, accumulate: bool, q: i32, sz: i
     c.set_vreg(d, result)
 }
 
-/// `sl_across`. `op` 0 ADDV, 1 ADDLV, 2 MAXV, 3 MINV.
+/// `op`: 0 ADDV, 1 ADDLV, 2 MAXV, 3 MINV.
 @overflow(wrap)
 pub fn sl_across(mut c: cpu.Cpu, op: i32, unsigned: bool, q: i32, sz: i32, d: i32, n: i32) {
     let a = c.vreg(n)
@@ -490,7 +485,6 @@ pub fn sl_across(mut c: cpu.Cpu, op: i32, unsigned: bool, q: i32, sz: i32, d: i3
     c.set_vreg(d, cpu.VReg.from_u64(acc.to_u64() & lmask(mask_sz)))
 }
 
-/// `sl_pmull64`. 64x64 carry-less product into a 128-bit register.
 pub fn sl_pmull64(mut c: cpu.Cpu, part: i32, d: i32, n: i32, m: i32) {
     let a = cpu.lane_get(c.vreg(n), 3u32, part.to_u32())
     let b = cpu.lane_get(c.vreg(m), 3u32, part.to_u32())
@@ -498,7 +492,6 @@ pub fn sl_pmull64(mut c: cpu.Cpu, part: i32, d: i32, n: i32, m: i32) {
     c.set_vreg(d, cpu.VReg.from_parts(lo, hi))
 }
 
-/// `sv_tbl`. `len` is 0..3 (1..4 table registers). Out-of-range indexes write 0, or old dest if `tbx`.
 @overflow(wrap)
 priv fn sv_tbl(mut c: cpu.Cpu, q: bool, len: i32, tbx: bool, d: i32, n: i32, m: i32) {
     let regs = if len + 1i32 < 1i32 { 1i32 } else if len + 1i32 > 4i32 { 4i32 } else { len + 1i32 }

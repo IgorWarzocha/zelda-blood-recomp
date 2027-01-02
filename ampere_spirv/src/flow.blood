@@ -1,10 +1,5 @@
 namespace ampere_spirv
 
-// Structured guest regions and single-entry natural loops without a PC switch:
-// the plan types, forward acyclic blocks and tail merging. Mirrors Rust
-// `emit/flow.rs`, `flow/acyclic.rs` (proofs) and `flow/tail_merge.rs`.
-
-/// One original block of a forward acyclic scope.
 @derive(Eq, Show)
 struct AcyclicBlock {
     start: u64
@@ -21,7 +16,6 @@ enum IslandBody {
     BreakJoin { blocks: Vec<AcyclicBlock> }
 }
 
-/// A proved interval keyed by its opening token.
 @derive(Eq, Show)
 struct Island {
     start: u64
@@ -29,7 +23,7 @@ struct Island {
     body: IslandBody
 }
 
-/// Islands sorted by start.
+/// Sorted by start.
 @derive(Eq, Show)
 struct Islands {
     items: Vec<Island>
@@ -109,7 +103,6 @@ enum Node {
     }
     Break { index: u64, guard: BranchGuard, alternate: bool, tail: Option<(u64, u64)> }
     Continue { index: u64, guard: BranchGuard }
-    /// `procedure` indexes `FlowPlan.procedures`; callers share one body.
     Call { index: u64, returned: u64, procedure: u64 }
 }
 
@@ -132,11 +125,9 @@ struct FlowPlan {
     procedures: Vec<Procedure>
 }
 
-/// Decoded source shared by every proof.
 struct FlowSource {
     words: Vec<Word>
     insts: Vec<Inst>
-    /// Proved calls sorted by site.
     calls: Vec<CallSite>
     has_calls: bool
     targets: Option<ConstantTargets>
@@ -198,7 +189,6 @@ fn Islands.starts_in(xs: Islands, start: u64, end: u64) -> bool {
     false
 }
 
-/// Inserts in order, replacing an island with the same start.
 fn Islands.insert(mut xs: Islands, move island: Island) {
     let start = island.start
     xs.items.retain { held => held.start != start }
@@ -238,16 +228,12 @@ fn sorted_unique(move values: Vec<u64>) -> Vec<u64> {
     values
 }
 
-// --- Forward acyclic blocks ---
-
 @derive(Copy, Eq)
 enum InnerBreaks {
     Allowed
     Rejected
 }
 
-/// Closed token ownership supplies the final join; private effects permit
-/// internal path merges without changing another lane's observations.
 fn prove_acyclic(
     src: FlowSource,
     qualified: bool,
@@ -257,8 +243,7 @@ fn prove_acyclic(
 ) -> Option<Vec<AcyclicBlock>> {
     for at in start..end {
         let word = src.words[at]
-        // The caller already owns every properly nested BSSY/BSYNC token.
-        // Their intermediate rendezvous cannot be observed by private work.
+        // The caller owns nested BSSY/BSYNC tokens; private work cannot observe their rendezvous.
         let admitted = match src.insts[at] {
             .Nop => {
                 let op = word.opcode()
@@ -328,7 +313,7 @@ fn acyclic_blocks(src: FlowSource, qualified: bool, start: u64, end: u64) -> Opt
     .Some(blocks)
 }
 
-/// Blocks of a bounded forward router and its two to sixteen sorted exits.
+/// Returns (blocks, sorted exits).
 fn prove_router(src: FlowSource, start: u64, router_end: u64, end: u64) -> Option<(Vec<AcyclicBlock>, Vec<u64>)> {
     if start >= router_end || router_end > end {
         return .None
@@ -384,10 +369,6 @@ fn prove_router(src: FlowSource, start: u64, router_end: u64, end: u64) -> Optio
     .Some((blocks, exits))
 }
 
-// --- Tail merging ---
-
-/// Turns tail exits from a proved forward token into fallthrough, when every
-/// exit is one. A tail exit can merge in its native selection.
 fn compact_tails(mut nodes: Vec<Node>) -> bool {
     if !tail_exits(nodes, true) {
         return false
@@ -409,16 +390,13 @@ fn tail_exits(nodes: Vec<Node>, tail: bool) -> bool {
     for i in 0..nodes.len() {
         let at_tail = tail && i + 1 == nodes.len()
         let exits = match nodes[i] {
-            // No guest operand is skipped: this branch's taken and untaken
-            // edges now both meet at the original token exit.
             .Break { alternate, tail: copied, .. } => at_tail && !alternate && copied.is_none()
             .Switch { cases, .. } => at_tail && case_tails_exit(cases)
             .Skip { body, .. } => tail_exits(body, at_tail)
-            // A left exit must not start executing the trailing jump's
-            // branch-barrier edge, which is owed only on left fallthrough.
+            // A left exit must not run the trailing jump's barrier.
             .Diamond { left, right, jump, .. } => tail_exits(left, at_tail && jump.is_none()) && tail_exits(right, at_tail)
             .Router { cases, local_merge, .. } => local_merge || (at_tail && case_tails_exit(cases))
-            // Nested scopes own their own exits. Do not cross them.
+            // Nested scopes own their own exits.
             .Scope { .. } | .SinglePass { .. } | .Instruction { .. } | .Acyclic { .. } => true
             _ => false
         }

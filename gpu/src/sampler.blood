@@ -1,20 +1,16 @@
 namespace gpu
 
-// Samplers, kept only as descriptors.
-
 @derive(Copy)
 pub struct SamplerOptions {
-    /// `VK_SAMPLER_REDUCTION_MODE_*`.
     pub reduction: u32 = vulkan_sys.VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE
-    /// Raw words, floats or integers as the border colour says.
+    /// Raw words, float or integer per the border colour type.
     pub border: Option<[u32; 4]> = .None
-    /// Sharpen ordinary filtering at least this much; zero leaves the game's choice.
     pub least_anisotropy: f32 = 0.0
 }
 
 pub struct Sampler {
     pub descriptor: Descriptor
-    /// Its entry in the driver's table of border colours.
+    /// Index in the driver's custom border colour table.
     border: Option<u32>
 }
 
@@ -30,8 +26,6 @@ priv fn repeating(mode: u32) -> bool {
     mode == vulkan_sys.VK_SAMPLER_ADDRESS_MODE_REPEAT || mode == vulkan_sys.VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT
 }
 
-/// The sampler as the driver should get it: settings it cannot honour refused,
-/// and values that make no difference made equal.
 pub fn plain_sampler(
     device: Device,
     s: vulkan_sys.VkSamplerCreateInfo,
@@ -90,7 +84,7 @@ pub fn plain_sampler(
     made
 }
 
-/// Make a descriptor for settings `plain_sampler` returned.
+/// `s` must come from `plain_sampler`.
 pub fn Sampler.new(
     g: Gpu,
     s: vulkan_sys.VkSamplerCreateInfo,
@@ -112,7 +106,7 @@ pub fn Sampler.new(
     }
     let color = vulkan_sys.VkSamplerCustomBorderColorCreateInfoEXT.empty()
     color.custom_border_color.words = words
-    // The driver reports a full table by leaving the number alone.
+    // The driver leaves the index untouched when the table is full.
     let full = g.device.caps.samplers.max_custom_border
     let slot = a.put_u32(full)
     succeed(vulkan_sys.VulkanRaw.register_custom_border_color_ext(g.device.raw, color.put(mut a), 0, slot), "vkRegisterCustomBorderColorEXT")?
@@ -137,7 +131,6 @@ pub fn Sampler.new(
     Sampler { descriptor, border: .Some(index) }
 }
 
-/// Let go of it once the commands recorded so far have finished.
 pub fn Sampler.retire(
     move s: Sampler,
     mut g: Gpu

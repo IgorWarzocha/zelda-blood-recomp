@@ -1,10 +1,6 @@
 namespace map_index
 
-// Flat sorted interval lookup for NVN virtual-address mapping trees (`nvn::map`).
-//
-// Replaces `BTreeMap::range(..=va).next_back()` pointer chasing with a contiguous
-// cache-friendly sorted array + O(1) min/max envelope + binary search.
-// Rust retains `Arc<Mapping>` ownership in a parallel array indexed by `owner_idx`.
+// Rows must be sorted and disjoint.
 
 pub const NOT_FOUND: i64 = -1
 pub const ERR_OVERFLOW: i64 = -2
@@ -21,13 +17,12 @@ pub struct IntervalRow {
 pub struct Segment {
     pub lo: u64
     pub hi: u64
-    pub owner_idx: u32 // `u32::MAX` marks a vacant hole
+    pub owner_idx: u32
     pub is_vacant: u32
 }
 
 pub const VACANT_OWNER: u32 = std.u32.MAX
 
-/// Binary search: returns index of the last row with `row.start <= va`, or `NOT_FOUND`.
 @overflow(wrap)
 @inline(always)
 pub fn find_at_or_before(rows: [IntervalRow], va: u64) -> i64 {
@@ -41,7 +36,6 @@ pub fn find_at_or_before(rows: [IntervalRow], va: u64) -> i64 {
     if va >= rows[n - 1].start {
         return (n - 1).to_i64()
     }
-    // Invariant: rows[lo].start <= va < rows[hi].start
     loop (lo: u64 = 0, hi: u64 = n - 1) {
         if lo + 1 >= hi {
             break lo.to_i64()
@@ -55,8 +49,6 @@ pub fn find_at_or_before(rows: [IntervalRow], va: u64) -> i64 {
     }
 }
 
-/// Fast single-row lookup for `tail(va)`: returns row index if `row.start <= va < row.end`,
-/// else `NOT_FOUND`.
 @overflow(wrap)
 @inline(always)
 pub fn find_covering(rows: [IntervalRow], va: u64) -> i64 {
@@ -68,8 +60,6 @@ pub fn find_covering(rows: [IntervalRow], va: u64) -> i64 {
     if va < r.end { idx } else { NOT_FOUND }
 }
 
-/// Fast single-row lookup for `required(start, len)`: returns row index if one contiguous
-/// row covers `[start, start + len)`, else `NOT_FOUND`.
 @overflow(wrap)
 @inline(always)
 pub fn find_covering_span(rows: [IntervalRow], start: u64, len: u64) -> i64 {
@@ -88,10 +78,8 @@ pub fn find_covering_span(rows: [IntervalRow], start: u64, len: u64) -> i64 {
     if r.start <= start && end <= r.end { idx } else { NOT_FOUND }
 }
 
-/// Emits mapped/vacant segments covering `[start, start + len)` into `out`.
-/// Returns segment count, `ERR_OVERFLOW` on `start + len` wrap, or `-3` if `out` is too small.
-/// For vacant segments: `lo` = first missing byte, `hi` = next row start (or `u64::MAX`),
-/// and `is_vacant` encodes `1` (caller computes full vacancy lower bound from previous mapped row).
+/// Returns the segment count, ERR_OVERFLOW, or -3 if out is too small.
+/// A vacant segment runs to the next row or u64.MAX, even past the requested end.
 @overflow(wrap)
 pub fn scan_covered(
     rows: [IntervalRow],

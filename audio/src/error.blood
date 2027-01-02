@@ -1,20 +1,13 @@
 namespace audio
 
-// Shared error types for the audio renderer, mixer, capture, and media codecs.
-
-/// Failure from a mixer, movie, or codec transition.
 @derive(Eq, Show)
 pub enum Error {
     Unimplemented
-    /// A condition the runtime treats as fatal for the call.
     Rejected { reason: str }
-    /// Codec result `0x1c266f`. The game wrapper tries again.
     NotReady
-    /// `nn::codec` invalid-argument result.
     InvalidArgument
 }
 
-/// Human-readable message matching Rust `Display for audio::Error`.
 pub fn Error.message(e: Error) -> str {
     match e {
         .Unimplemented => "unimplemented"

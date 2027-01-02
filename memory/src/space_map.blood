@@ -1,13 +1,5 @@
 namespace memory
 
-// Guest address-space mapping, module installation, heap sizing, permissions,
-// RELRO attributes, stack move, physical alias mapping, and kernel allocator.
-// Ports `space/image.rs`, `space/heap.rs`, `space/map.rs`, and `space/kernel.rs`.
-
-// ============================================================================
-// Module image installation (`space/image.rs`)
-// ============================================================================
-
 priv fn AddressSpace.check_image(sp: AddressSpace, image: ModuleImage, len: u64) -> () fails { Error } {
     if image.size == 0
         || (image.size & PAGE_MASK) != 0
@@ -32,8 +24,6 @@ priv fn AddressSpace.check_image(sp: AddressSpace, image: ModuleImage, len: u64)
     }
 }
 
-/// Copies `bytes` to `image.base` and seals `[base, base + data_off)` read-only.
-/// The data segment (including bss) stays read-write.
 pub fn AddressSpace.install_image(
     mut sp: AddressSpace,
     image: ModuleImage,
@@ -62,11 +52,6 @@ pub fn AddressSpace.image_bytes(sp: AddressSpace) -> u64 {
     align_up(total, PAGE_SIZE) ?? std.u64.MAX
 }
 
-// ============================================================================
-// Module binding, SetHeapSize, SetMemoryPermission, SetMemoryAttribute (`space/heap.rs`)
-// ============================================================================
-
-/// SetHeapSize (0x01). Returns the heap base on success.
 pub fn AddressSpace.set_heap_size(
     mut sp: AddressSpace,
     size: u64
@@ -152,7 +137,6 @@ pub fn AddressSpace.page_perm(sp: AddressSpace, index: u64, off: u64) -> u32 {
     }
 }
 
-/// SetMemoryPermission (0x02).
 pub fn AddressSpace.set_permission(
     mut sp: AddressSpace,
     addr: GuestAddr,
@@ -207,7 +191,6 @@ pub fn AddressSpace.set_permission(
     }
 }
 
-/// SetMemoryAttribute (0x03). The only accepted attribute is the irreversible RELRO lock.
 pub fn AddressSpace.set_attribute(
     mut sp: AddressSpace,
     addr: GuestAddr,
@@ -239,11 +222,7 @@ pub fn AddressSpace.set_attribute(
     SvcResult.ok()
 }
 
-// ============================================================================
-// MapMemory / UnmapMemory / MapPhysicalMemory / UnmapPhysicalMemory (`space/map.rs`)
-// ============================================================================
-
-/// MapMemory (0x04). Copies `size` bytes from `src` to `dst`, then makes `src` inaccessible.
+/// Copies src to dst and makes src inaccessible.
 pub fn AddressSpace.map(
     mut sp: AddressSpace,
     dst: GuestAddr,
@@ -253,7 +232,7 @@ pub fn AddressSpace.map(
     sp.stack_move(false, dst.raw, src.raw, size)?
 }
 
-/// UnmapMemory (0x05). Copies the stack contents back to `src` and decommits `dst`.
+/// Copies dst back to src and decommits dst.
 pub fn AddressSpace.unmap(
     mut sp: AddressSpace,
     dst: GuestAddr,
@@ -263,7 +242,7 @@ pub fn AddressSpace.unmap(
     sp.stack_move(true, dst.raw, src.raw, size)?
 }
 
-/// MapPhysicalMemory (0x2C). Maps only the still-unmapped pages of the alias range.
+/// Leaves already mapped pages alone.
 pub fn AddressSpace.map_physical(
     mut sp: AddressSpace,
     addr: GuestAddr,
@@ -272,7 +251,6 @@ pub fn AddressSpace.map_physical(
     sp.alias_map(false, addr.raw, size)?
 }
 
-/// UnmapPhysicalMemory (0x2D).
 pub fn AddressSpace.unmap_physical(
     mut sp: AddressSpace,
     addr: GuestAddr,
@@ -432,10 +410,6 @@ priv fn AddressSpace.alias_runs(
     }
 }
 
-// ============================================================================
-// Kernel bump + segregated free-list allocator (`space/kernel.rs`)
-// ============================================================================
-
 priv fn kclass(size: u64) -> Option<u64> {
     let shift: u32 = KMIN_SHIFT
     while shift < 63 && (1u64 << shift.to_u64()) < size {
@@ -449,7 +423,7 @@ priv fn kclass(size: u64) -> Option<u64> {
     }
 }
 
-/// Zeroed guest-visible allocation in the kernel region (`mem_kernel_alloc`).
+/// Returns zeroed memory.
 pub fn AddressSpace.kernel_alloc(
     mut sp: AddressSpace,
     size: u64,

@@ -1,8 +1,5 @@
 namespace audio_dsp
 
-// Tests for `audio_dsp`: ADPCM frame/nibble equivalence, biquad DF2T precision,
-// SIMD f32x8 accumulation, and zero-heap-alloc budgets.
-
 @budget(max_heap_allocs: 0)
 fn run_mix_zero_alloc(mut dst: [f32], src: [f32], gain: f32) {
     mix_accumulate_f32(mut dst, src, gain)

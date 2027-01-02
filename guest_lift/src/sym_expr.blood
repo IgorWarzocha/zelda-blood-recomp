@@ -1,15 +1,12 @@
 namespace guest_lift
 
-// Arena-indexed symbolic expression engine for static jump-table resolution
-// (matching `compiled-guest/codegen/recomp/jumptables.py`).
-
 pub const JT_MAX_BLOCK: u64 = 64u64
 pub const JT_MAX_DEPTH: u64 = 4u64
 pub const JT_MAX_PATHS: i64 = 32i64
 pub const JT_MAX_COUNT: u64 = 4096u64
 pub const JT_MAX_CANDS: u64 = 8u64
 pub const JT_MAX_SET: u64 = 8u64
-pub const JT_MAX_STEPS: i64 = 524288i64 // 1 << 19
+pub const JT_MAX_STEPS: i64 = 524288i64
 pub const JT_MAX_ROUNDS: u64 = 8u64
 
 pub const M32: u64 = 0xffff_ffffu64
@@ -17,7 +14,6 @@ pub const M64: u64 = 0xffff_ffff_ffff_ffffu64
 pub const NO_EXPR: u32 = 0xffff_ffffu32
 pub const NO_FLAG: u32 = 0xffff_ffffu32
 
-// Binary op tags
 pub const OP_ADD: u8 = 0u8
 pub const OP_SUB: u8 = 1u8
 pub const OP_AND: u8 = 2u8
@@ -27,7 +23,6 @@ pub const OP_BIC: u8 = 5u8
 pub const OP_ORN: u8 = 6u8
 pub const OP_EON: u8 = 7u8
 
-// Shift op tags
 pub const SH_LSL: u8 = 0u8
 pub const SH_LSR: u8 = 1u8
 pub const SH_ASR: u8 = 2u8
@@ -649,7 +644,7 @@ fn step_ldst(mut st: SymState, mut arena: SymArena, w: u32, pc: u64) {
             }
             st.set(mut arena, rt, 64u8, val, false)
         } else if size == 3u8 {
-            // prfm
+            // PRFM
             ()
         } else if opc == 2u32 {
             let val = st.load(mut arena, nbytes, true, 64u8, addr)

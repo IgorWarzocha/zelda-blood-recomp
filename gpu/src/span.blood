@@ -1,11 +1,8 @@
 namespace gpu
 
-// Runs of memory the card can reach, whoever they belong to.
-
 @derive(Copy, Eq)
 pub struct Span {
-    /// Which bytes these are, however they are reached: the game's own offset
-    /// with `GUEST_PLACE` set or, for buffers of ours, their address without it.
+    /// Identity for hazard tracking: guest offset with `GUEST_PLACE`, or our buffer's address without it.
     pub place: u64
     pub bytes: u64
     pub buffer: u64
@@ -15,8 +12,7 @@ pub struct Span {
 
 pub const NOWHERE: Span = Span { place: 0, bytes: 0, buffer: 0, offset: 0, address: 0 }
 
-/// Tells the game's own offsets from the addresses of our buffers. The driver
-/// may set this bit in an address, where it says nothing: it repeats bit 47.
+/// RADV may set this bit in addresses (sign extension of bit 47), so it is stripped there.
 pub const GUEST_PLACE: u64 = 1 << 63
 
 pub fn Span.part(s: Span, start: u64, bytes: u64) -> Span fails { Error } {
@@ -30,7 +26,6 @@ pub fn Span.meets(s: Span, place: u64, bytes: u64) -> bool {
     s.place < place + bytes && place < s.place + s.bytes
 }
 
-/// All of a buffer that shaders can reach.
 pub fn Buffer.span(b: Buffer) -> Span {
     Span { place: b.address & ~GUEST_PLACE, bytes: b.size, buffer: b.raw, offset: 0, address: b.address }
 }

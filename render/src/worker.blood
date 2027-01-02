@@ -1,9 +1,5 @@
 namespace render
 
-// The thread that owns the card. It takes the game's work in order, runs the
-// queues, and hands over what it recorded whenever it runs dry.
-
-/// The longest the card may take before we say so.
 priv const SLOW_NS: u64 = 5_000_000_000
 
 linear struct Worker {
@@ -34,7 +30,6 @@ fn Worker.open(
     let fsr_want = window.fsr_enabled()
     let fsr_sharpness = window.sharpness()
     if s.upscaler is .Some(wanted) && fsr_want {
-        // The game has a picture without it too.
         let opened = try gpu.Upscaler.open(mut card.gpu, wanted.clone())
         match move opened {
             .Ok(u) => scene = .Some(Scene.new(move u))
@@ -48,7 +43,6 @@ fn Worker.open(
     Worker { world: World.new(move card, move shaders, move pipelines, move scene, fsr_want, fsr_sharpness, move upscaler_setup, upscaler_failed, fsr_active, s.memory.base, due.sink(), frames.sink(), move returned), queues: [] }
 }
 
-/// Finish what was handed over and let go of everything.
 fn Worker.close(
     move r: Worker
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, fsr_sys.FsrRaw, std.sys.Fs, std.sys.Stdio } fails { gpu.Error } {
@@ -69,7 +63,6 @@ fn Worker.close(
     ended?
 }
 
-/// Have the card finish with everything the game put on it.
 priv fn let_go(
     mut g: gpu.Gpu,
     move recorder: gpu.Recorder,
@@ -99,7 +92,6 @@ priv fn Worker.sync_window(mut r: Worker, window: Window) needs { std.sys.Clock 
     r.world.set_capture_probe(window.is_recording() || window.telemetry_on())
 }
 
-/// Serve the game until it hangs up.
 fn Worker.run(
     mut r: Worker,
     f: nvn_api.Front,
@@ -120,7 +112,6 @@ fn Worker.run(
                 }
             }
         }
-        // Out of work: let the card have what there is before anything else.
         if r.world.is_wanted() {
             let _ = r.world.submit(f)?
             continue
@@ -197,7 +188,6 @@ fn Worker.run(
     }
 }
 
-/// Do one thing the game sent.
 priv fn Worker.take(
     mut r: Worker,
     f: nvn_api.Front,
@@ -269,7 +259,6 @@ priv fn Worker.step(
     r.run_queues(f)?
 }
 
-/// Let the queues take turns until all of them are done or waiting.
 priv fn Worker.run_queues(
     mut r: Worker,
     f: nvn_api.Front
@@ -290,8 +279,7 @@ priv fn Worker.run_queues(
     }
 }
 
-/// Something other than a command failed. That is the end only if the card is
-/// gone.
+/// Fatal only if the device is lost.
 priv fn World.check_work(
     mut w: World,
     what: str
@@ -300,7 +288,6 @@ priv fn World.check_work(
     w.complain(what, 0)
 }
 
-/// Bring the game's memory up to date with the images over it.
 priv fn World.fetch(
     mut w: World,
     f: nvn_api.Front,
@@ -348,7 +335,6 @@ priv fn World.texels_out(
     w.card.gpu.retire(.Buffer { buffer })?
 }
 
-/// The game made, changed or let go of something.
 priv fn World.change(
     mut w: World,
     move work: nvn_api.Work
@@ -374,8 +360,7 @@ priv fn World.change(
         }
         .TextureGone { texture } => w.card.drop_texture(texture)?
         .Wrote { address, bytes } => {
-            // The manager can publish the destination before initialization.
-            // Overwrites of the source still evict or stale the actual image.
+            // `just_dropped` survives, since the destination may be published before the texture is created.
             for (place, n) in w.card.space.places(address, bytes) {
                 if place & gpu.GUEST_PLACE != 0 {
                     w.card.evict_orphans(place, n, .None)?
@@ -396,7 +381,6 @@ priv fn World.change(
     }
 }
 
-/// Tell the game's threads how far the card has got, until the worker hangs up.
 fn watch(
     device: gpu.Device,
     timeline: gpu.Timeline,

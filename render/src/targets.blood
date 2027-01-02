@@ -1,8 +1,5 @@
 namespace render
 
-// The images a queue draws into.
-
-/// A texture and the parts of it that draws may write.
 @derive(Copy)
 struct Drawn {
     texture: u64
@@ -16,11 +13,10 @@ const DEPTH_SLOT: u64 = 8
 struct Attached {
     targets: gpu.Targets
     formats: Formats
-    /// The kind of number each colour target holds, two bits each.
+    /// Two bits of numeric class per colour target.
     outputs: u32
-    /// Channels there are to write, four bits for each colour target.
+    /// Four bits per colour target.
     channels: u32
-    /// Nothing when there are no targets at all.
     size: Option<[u32; 2]>
     samples: u32
     drawn: Vec<Drawn>
@@ -40,7 +36,6 @@ fn Attached.none() -> Attached {
     }
 }
 
-/// One of the game's textures as something to draw into.
 struct Canvas {
     texture: u64
     parts: graphics.Parts
@@ -58,7 +53,7 @@ fn Card.canvas(
     let look = k.look(b.view)
     let spec = c.textures.view(c.gpu.device, k.id, look, .Drawn)?
     let image = c.textures.image(k.id)
-    // Drawing into a compressed texture fills one block for each pixel.
+    // Rendering through an uncompressed view of a compressed image covers one block per pixel.
     let (across, down) = match (gpu.format_block(image.format), gpu.format_block(spec.format)) {
         (.Some(whole), .Some(seen)) if seen.width == 1 => (whole.width, whole.height)
         _ => (1u32, 1u32)
@@ -135,8 +130,6 @@ fn Card.attach(
     a
 }
 
-/// How much there is to draw on without any targets: as far as the viewport
-/// and scissor go.
 fn Registers.open_size(q: Registers, l: vulkan_sys.VkPhysicalDeviceLimits) -> [u32; 2] fails { Fault } {
     if q.viewport.is_none() && q.scissor.is_none() {
         fail Fault { why: "nothing says how large a draw is", value: 0 }

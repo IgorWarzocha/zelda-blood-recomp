@@ -1,11 +1,7 @@
 namespace gpu
 
-// Ways of looking at an image. Shaders find images through descriptors, which
-// need no object of the driver's; only drawing into one does.
-
 @derive(Copy, Eq, Hash)
 pub struct ViewSpec {
-    /// `VK_IMAGE_VIEW_TYPE_*`.
     pub kind: u32
     pub format: u32
     pub aspect: u32 = vulkan_sys.VK_IMAGE_ASPECT_COLOR_BIT
@@ -13,13 +9,10 @@ pub struct ViewSpec {
     pub levels: u32 = 1
     pub layer: u32 = 0
     pub layers: u32 = 1
-    /// `VkComponentSwizzle` for each channel.
     pub swizzle: [u32; 4] = [0; 4]
 }
 
-/// Whether the view stays inside the image and may be used this way.
 priv fn suits(i: Image, v: ViewSpec, usage: u32) -> bool {
-    // Slices of a 3D image can be viewed as layers.
     let deep = i.kind == vulkan_sys.VK_IMAGE_TYPE_3D
     let layers = if deep && v.kind != vulkan_sys.VK_IMAGE_VIEW_TYPE_3D && v.level < i.levels {
         std.num.max(i.depth >> v.level, 1)
@@ -58,7 +51,6 @@ priv fn Image.describe(
     info.put(mut a)
 }
 
-/// A descriptor for shaders that sample or fetch from the image, reusing `a`.
 pub fn Image.sampled_in(
     i: Image,
     g: Gpu,
@@ -70,7 +62,6 @@ pub fn Image.sampled_in(
     encode_image(g.device, g.heap, vulkan_sys.VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, info, vulkan_sys.VK_IMAGE_LAYOUT_GENERAL, mut a)?
 }
 
-/// A descriptor for shaders that sample or fetch from the image.
 pub fn Image.sampled(
     i: Image,
     g: Gpu,
@@ -81,7 +72,6 @@ pub fn Image.sampled(
     i.sampled_in(g, v, mut a)?
 }
 
-/// A descriptor for shaders that load from and store to the image, reusing `a`.
 pub fn Image.stored_in(
     i: Image,
     g: Gpu,
@@ -93,7 +83,6 @@ pub fn Image.stored_in(
     encode_image(g.device, g.heap, vulkan_sys.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, info, vulkan_sys.VK_IMAGE_LAYOUT_GENERAL, mut a)?
 }
 
-/// A descriptor for shaders that load from and store to the image.
 pub fn Image.stored(
     i: Image,
     g: Gpu,
@@ -104,7 +93,7 @@ pub fn Image.stored(
     i.stored_in(g, v, mut a)?
 }
 
-/// A view to draw into, reusing `a`, to be retired as `Garbage.View` before its image.
+/// Retire as `Garbage.View` before its image.
 pub fn Image.target_in(
     i: Image,
     g: Gpu,
@@ -123,7 +112,6 @@ pub fn Image.target_in(
     a.read_u64(out)
 }
 
-/// A view to draw into, to be retired as `Garbage.View` before its image.
 pub fn Image.target(
     i: Image,
     g: Gpu,

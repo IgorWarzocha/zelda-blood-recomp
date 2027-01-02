@@ -1,10 +1,5 @@
 namespace render
 
-// Copies and fills of the game's memory and textures.
-
-/// Check that texels can be copied, and say which plane and format they have.
-/// When `allow_packed` is true, `expand_rgb` and `Depth24ToFloat` are permitted
-/// for CPU upload conversion via `graphics.convert_packed`.
 priv fn aspect_of(k: Known, b: nvn_api.Bound, allow_packed: bool) -> (u32, guest_layout.FormatInfo) fails { Fault } {
     let info = guest_layout.format_info(k.desc.format) catch {
         _ => fail Fault { why: "texture format", value: k.desc.format.to_u64() }
@@ -27,12 +22,11 @@ priv fn aspect_of(k: Known, b: nvn_api.Bound, allow_packed: bool) -> (u32, guest
     (aspect, info)
 }
 
-/// Check that texels can be copied as they are, and say which plane they are.
 priv fn plane(k: Known, b: nvn_api.Bound) -> u32 fails { Fault } {
     aspect_of(k, b, false)?.0
 }
 
-/// The rows of a box, packed where the game gives no distance.
+/// Byte pitches and total size. A zero guest pitch means tightly packed.
 @derive(Copy)
 struct Packing {
     row: u64
@@ -54,7 +48,6 @@ fn Box.packing(b: Box, k: Known, row: u64, slice: u64) -> Packing fails { Fault 
     Packing { row, slice, bytes: (b.layers - 1).to_u64() * slice + (down - 1) * row + across }
 }
 
-/// Copy between a texture and rows of texels that nothing else shares.
 fn Card.copy_box(
     mut c: Card,
     b: nvn_api.Bound,
@@ -72,7 +65,6 @@ fn Card.copy_box(
     }
 }
 
-/// Copy between a texture and the game's memory.
 fn Card.copy_texels(
     mut c: Card,
     address: u64,
@@ -85,7 +77,7 @@ fn Card.copy_texels(
     let area = c.box(b, r, false)?
     let p = area.packing(c.known(b)?, row, slice)?
     let memory = c.space.span(mut c.gpu, address, p.bytes)?
-    // Gaps between rows keep what they had, so images give up theirs first.
+    // Saved even for readback, to preserve gaps between rows.
     c.textures.save(mut c.gpu, mut c.recorder, memory.place, memory.bytes)?
     c.copy_box(b, area, p, memory, to_texture)?
     if !to_texture {
@@ -113,7 +105,6 @@ fn Card.copy_textures(
     let (a, b) = (c.known(from)?, c.known(to)?)
     let sources = c.box(from, source, false)?.regions(plane(a, from)?)
     let targets = c.box(to, target, false)?.regions(plane(b, to)?)
-    // Layers go to slices one at a time.
     if sources.len() != targets.len() {
         sources = slices(sources)
         targets = slices(targets)
@@ -169,8 +160,7 @@ fn Card.upload(
     c.wrote(target)
 }
 
-/// Copy texels out for the game's processor, tightly packed. They are there
-/// once the card has done everything recorded so far.
+/// Tightly packed. Valid once all commands recorded so far have completed.
 fn Card.take_texels(
     mut c: Card,
     b: nvn_api.Bound,
@@ -183,9 +173,6 @@ fn Card.take_texels(
     (into, p)
 }
 
-/// Put texels the game's processor holds, tightly packed, in a texture.
-/// Expands RGB (`0x19..=0x24`) and converts `Depth24ToFloat` (`0x33`) to match
-/// Rust `nvn/src/texture/packed.rs`.
 fn Card.put_texels(
     mut c: Card,
     b: nvn_api.Bound,

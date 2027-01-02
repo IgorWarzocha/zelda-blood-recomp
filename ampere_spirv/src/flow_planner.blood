@@ -1,8 +1,5 @@
 namespace ampere_spirv
 
-// Single-entry natural intervals, screened against the reachable guest edges.
-// Mirrors Rust `flow/planner.rs` and `flow/planner/*`.
-
 @derive(Copy)
 struct LoopSpan {
     header: u64
@@ -25,23 +22,20 @@ fn LoopSpan.scope_of(header: u64, latch: u64) -> LoopSpan {
 struct PlanOptions {
     islands: Islands
     shared_tails: bool
-    /// Follow the qualified source tables through indirect branches.
     qualified: bool
 }
 
-/// Reachable edges and loops of one planned range.
 struct RangeGraph {
     base: u64
     reached: Vec<bool>
-    /// Every edge, grouped by its source instruction.
     edges: Vec<u64>
-    /// Start and count of each instruction's edges.
+    /// (start, count) in edges per instruction.
     spans: Vec<(u64, u64)>
     index: CfgEdges
     loops: Vec<LoopSpan>
 }
 
-/// A register-only right arm shared by early exits from the left arm.
+/// Register-only right arm shared by early exits from the left arm.
 @derive(Copy)
 struct ScalarTail {
     jump: u64
@@ -53,7 +47,6 @@ fn RangeGraph.has(g: RangeGraph, at: u64) -> bool {
     at >= g.base && at - g.base < g.reached.len() && g.reached[at - g.base]
 }
 
-/// True when the only reachable edge of `at` leads to `to`.
 fn RangeGraph.leads_only(g: RangeGraph, at: u64, to: u64) -> bool {
     if !g.has(at) {
         return false
@@ -80,7 +73,6 @@ fn within(at: u64, start: u64, end: u64) -> bool {
     at >= start && at < end
 }
 
-/// An unconditional branch's target.
 fn jump_target(inst: Inst) -> Option<u64> {
     if inst is .Branch { target, guard } {
         if guard.is_always() {
@@ -94,7 +86,7 @@ fn is_branch(inst: Inst) -> bool {
     inst is .Branch { .. }
 }
 
-/// Appends the edges leaving `at`; false when they are not known.
+/// False when the edges are unknown.
 fn flow_successors(src: FlowSource, opts: PlanOptions, at: u64, mut edges: Vec<u64>) -> bool {
     if opts.islands.find(at) is .Some(i) {
         edges.push(opts.islands.items[i].end)
@@ -134,8 +126,6 @@ fn flow_successors(src: FlowSource, opts: PlanOptions, at: u64, mut edges: Vec<u
     true
 }
 
-/// Unreachable unknown indirect code does not prevent structuring a reachable
-/// direct region. Failed call proofs leave their real edges.
 fn plan_source(src: FlowSource, opts: PlanOptions) -> Option<FlowPlan> {
     let procedures: Vec<Procedure> = []
     let .Some(main) = plan_range(src, opts, mut procedures, 0, src.insts.len(), .None) else {
@@ -224,14 +214,12 @@ fn plan_range(
     plan_region(src, opts, graph, mut procedures, start, end, active, .None)
 }
 
-/// Proves every loop has one entry and an exit the emitter can express.
 fn qualify_loops(src: FlowSource, opts: PlanOptions, mut graph: RangeGraph, end: u64, active: Option<LoopSpan>) -> bool {
     let enclosing: Vec<LoopSpan> = []
     for i in 0..graph.loops.len() {
         let span = graph.loops[i]
         let close = span.end()
-        // Combining several backedges changes which lanes meet at the next
-        // iteration. Recover it only for lane-independent source operations.
+        // Merging backedges changes which lanes meet in the next iteration.
         if span.continues {
             for at in span.header..close {
                 if !independent_iteration(src.insts[at], src.words[at]) {
@@ -255,7 +243,6 @@ fn qualify_loops(src: FlowSource, opts: PlanOptions, mut graph: RangeGraph, end:
             return false
         }
         let outgoing = graph.index.outgoing.query(span.header, close)
-        // Closed infinite loops and unproved nonlocal exits retain dispatch.
         if !outgoing.any() || outgoing.max < close {
             return false
         }
@@ -282,14 +269,11 @@ fn qualify_loops(src: FlowSource, opts: PlanOptions, mut graph: RangeGraph, end:
     true
 }
 
-// --- Participation ---
-
-/// Only operations with no inter-lane dependencies may move across a changed join.
 fn is_scalar_tail(inst: Inst) -> bool {
     match inst {
         .Native { word, .. } => match word.opcode() {
             0x210 | 0x810 | 0xa10 | 0xc10 | 0x290 | 0x890 | 0x209 | 0x809 | 0xa09 | 0xc09 | 0x81c | 0x89c => true
-            // Explicit level (not a quad derivative).
+            // TEX with explicit LOD only, so no quad derivatives.
             0xb60 | 0xf60 | 0x361 => {
                 let lod = word.bits(87, 3)
                 lod == 1 || lod == 3 || lod == 7
@@ -312,14 +296,13 @@ fn is_private_operand(operand: Operand) -> bool {
 
 fn independent_iteration(inst: Inst, w: Word) -> bool {
     match inst {
-        // Decode intentionally erases several native token operations into Nop.
-        // They are not permission to change reconvergence or scheduling.
+        // Decode erases token operations into Nop.
         .Nop => w.opcode() == 0x918
         .Branch { .. } => w.opcode() == 0x947
         .Alu { a, b, c, .. } =>
             is_scalar_tail(inst) && is_private_operand(a) && is_private_operand(b) && is_private_operand(c)
         .SetPred { a, b, .. } | .Sel { a, b, .. } => is_private_operand(a) && is_private_operand(b)
-        // Source C1 is immutable. Other constant banks can name guest storage.
+        // Only C1 is immutable.
         .CBufLoad { bank, .. } => bank == 1
         .Ldc { bank, flat, .. } => bank == 1 && !flat
         .Native { word, .. } => match word.opcode() {
@@ -331,8 +314,6 @@ fn independent_iteration(inst: Inst, w: Word) -> bool {
     }
 }
 
-/// Tokens open and close inside `start..end`, apart from the live tokens of an
-/// enclosing loop given by `outer`.
 fn tokens_balanced(words: Vec<Word>, start: u64, end: u64, outer: Option<(u64, u64)>) -> bool {
     let active: Vec<SyncToken> = []
     let held: Vec<SyncToken> = []
@@ -366,7 +347,6 @@ fn tokens_balanced(words: Vec<Word>, start: u64, end: u64, outer: Option<(u64, u
                     active.truncate(active.len() - 1)
                     continue
                 }
-                // Closing a token opened in the enclosing outer loop.
                 let closes_outer = for scope in held {
                     if scope.sync == at {
                         break true
@@ -407,13 +387,8 @@ fn loop_body_independent(src: FlowSource, start: u64, end: u64, outer: Option<(u
     true
 }
 
-// --- Loop exits ---
-
-/// Keeps a single-entry loop-exit epilogue on its original edge.
 fn prove_epilogue(src: FlowSource, graph: RangeGraph, span: LoopSpan, join: u64, end: u64) -> Option<Epilogue> {
     let start = span.end()
-    // The original unconditional latch stays the one backedge. The epilogue has
-    // one explicit predecessor, so no operation is copied.
     if span.continues || join <= start || join >= end
         || jump_target(src.insts[span.latch]).is_none()
         || src.calls_in(span.header, join)
@@ -440,8 +415,6 @@ fn prove_epilogue(src: FlowSource, graph: RangeGraph, span: LoopSpan, join: u64,
             return .None
         }
     }
-    // Both real exits rendezvous at this original BSYNC, so the loop body keeps
-    // its shared accesses and iteration participation unchanged.
     let at = span.header
     while at > 0 {
         at -= 1
@@ -454,7 +427,6 @@ fn prove_epilogue(src: FlowSource, graph: RangeGraph, span: LoopSpan, join: u64,
     .None
 }
 
-/// Every edge out of the loop leads to its end or `exit`, and one reaches the end.
 fn loop_exits_to(graph: RangeGraph, span: LoopSpan, exit: u64) -> bool {
     let primary = span.end()
     let entered = false
@@ -475,7 +447,6 @@ fn loop_exits_to(graph: RangeGraph, span: LoopSpan, exit: u64) -> bool {
     entered
 }
 
-/// Straight-line reachable code without branches.
 fn runs_straight(src: FlowSource, graph: RangeGraph, start: u64, end: u64) -> bool {
     for at in start..end {
         if !graph.leads_only(at, at + 1) || is_branch(src.insts[at]) {
@@ -485,7 +456,6 @@ fn runs_straight(src: FlowSource, graph: RangeGraph, start: u64, end: u64) -> bo
     true
 }
 
-/// Two disjoint scalar exit tails that end at the same forward join.
 fn prove_exit_tails(
     src: FlowSource,
     opts: PlanOptions,
@@ -502,8 +472,6 @@ fn prove_exit_tails(
     if join <= alternate || join > end {
         return .None
     }
-    // The alternate tail either falls directly into `join` or terminates early
-    // with an unconditional branch to the same `join`.
     let alt_end = alternate
     while alt_end < join {
         if is_branch(src.insts[alt_end]) {
@@ -561,8 +529,6 @@ fn prove_outer_break(
         next_pc: primary
     }
     let .Some(outer) = enclosing else {
-        // Top-level loop breaking to an enclosing scope, either already active or
-        // recovered by an enclosing single-pass scope during region planning.
         if active is .Some(scope) {
             return if scope.end() == exit { .Some(direct) } else { .None }
         }
@@ -583,8 +549,6 @@ fn prove_outer_break(
     if exit == outer_end {
         return .Some(direct)
     }
-    // Inner loop with a short private primary tail jumping to `resume` (inside
-    // `outer`) and an alternate tail jumping to `outer`'s exit.
     let jump = exit - 1
     if jump_target(src.insts[jump]) is .Some(resume) {
         if resume > exit && resume <= outer_end
@@ -609,15 +573,13 @@ fn prove_outer_break(
             }
         }
     }
-    // Loop nested inside a larger outer loop, breaking to an intermediate
-    // single-pass scope inside `outer` (checked against `active` by the region).
+    // Breaks to an intermediate scope; owns_outer_break checks it later.
     if exit < outer_end && tokens_balanced(src.words, span.header, primary, .None) {
         return .Some(direct)
     }
     .None
 }
 
-/// A uniquely entered terminal block remains one original dynamic path.
 fn prove_terminal(src: FlowSource, graph: RangeGraph, branch: u64, start: u64) -> Option<u64> {
     let incoming = graph.index.incoming.query(start, start + 1)
     if !incoming.any() || incoming.min != branch || incoming.max != branch {
@@ -659,14 +621,10 @@ fn prove_terminal(src: FlowSource, graph: RangeGraph, branch: u64, start: u64) -
     .None
 }
 
-// --- Scalar tails ---
-
 fn is_register(operand: Operand) -> bool {
     !(operand.val is .CBuf { .. })
 }
 
-/// No memory or constant reads, uniform-register writes, tokens, branches,
-/// derivatives, collectives or unknown native operations.
 fn is_register_only(inst: Inst, w: Word) -> bool {
     match inst {
         .Alu { dest, op, a, b, c, .. } =>
@@ -724,15 +682,13 @@ fn prove_scalar_tail(
             }
         }
     }
-    // Static tail copies may grow at most by this original interval's
-    // instruction count.
+    // Cap growth from copies at the original interval's size.
     if entries == 0 || (end - start) * entries > end - split {
         return .None
     }
     .Some(ScalarTail { jump: start - 1, start, end })
 }
 
-/// A short scalar run that reaches the scope's end.
 fn prove_scope_tail(src: FlowSource, opts: PlanOptions, graph: RangeGraph, start: u64, scope_end: u64) -> Option<(u64, u64)> {
     for pc in start..std.num.min(start + 8, scope_end) {
         if src.call_at(pc).is_some() || opts.islands.find(pc).is_some() {
@@ -772,9 +728,6 @@ fn can_single_pass(src: FlowSource, graph: RangeGraph, start: u64, end: u64) -> 
     true
 }
 
-// --- Source tables and routers ---
-
-/// The one target all arms but the last leave for.
 fn standalone_join(graph: RangeGraph, targets: Vec<u64>, end: u64) -> Option<u64> {
     if targets.is_empty() {
         return .None
@@ -805,8 +758,6 @@ fn standalone_join(graph: RangeGraph, targets: Vec<u64>, end: u64) -> Option<u64
     join
 }
 
-/// Only the dispatching range may enter an arm, and the arm leaves only for its
-/// exits. No legal guest entry, shared tail or fallthrough disappears.
 fn arm_is_disjoint(
     graph: RangeGraph,
     dispatch: (u64, u64),
@@ -834,7 +785,6 @@ fn arm_is_disjoint(
     true
 }
 
-/// One source-table switch, whose disjoint cases exit their exact token owner.
 fn plan_cases(
     src: FlowSource,
     opts: PlanOptions,
@@ -864,8 +814,7 @@ fn plan_cases(
     if scoped && active is .Some(held) {
         owner = held
     } else {
-        // A uniform BRXU (or a lane-independent BRX) with a single forward join
-        // needs no enclosing BSSY/BSYNC token to form a structured switch.
+        // Without a token, only uniform or lane-independent switches qualify.
         let .Some(join) = standalone_join(graph, targets, end) else {
             return .None
         }
@@ -904,15 +853,13 @@ fn plan_cases(
     if scoped {
         return .Some((cases, join, false))
     }
-    // A standalone OpSwitch merges directly at `join` only when every internal
-    // break is a tail exit, so structured selection-merge rules stay valid.
+    // A standalone OpSwitch may merge at join only if every break is a tail exit.
     if !case_tails_exit(cases) {
         return .None
     }
     .Some((land_cases(move cases), join, true))
 }
 
-/// A bounded forward router whose exits are disjoint arms.
 fn try_router(
     src: FlowSource,
     opts: PlanOptions,
@@ -931,7 +878,6 @@ fn try_router(
             continue
         }
         let .Some((blocks, targets)) = prove_router(src, at, router_end, end) else { continue }
-        // The last target is the join; earlier intervals run under `active`.
         if router_falls_to_last(src, opts, graph, mut procedures, at, router_end, targets, active) is .Some(cases) {
             let join = targets[targets.len() - 1]
             return .Some((
@@ -939,7 +885,6 @@ fn try_router(
                 join
             ))
         }
-        // All targets are disjoint arms meeting at a common join.
         let .Some(join) = standalone_join(graph, targets, end) else { continue }
         if graph.index.incoming.query(router_end, join).outside(at, join) {
             continue
@@ -1020,13 +965,11 @@ fn router_arms(
     .Some(cases)
 }
 
-// --- Regions ---
-
 fn is_scope_ending_at(active: Option<LoopSpan>, join: u64) -> bool {
     if active is .Some(span) { span.scope && span.end() == join } else { false }
 }
 
-/// The break kind when `target` leaves the active interval: `.Some(alternate)`.
+/// Some(alternate) when target leaves span.
 fn break_kind(span: LoopSpan, target: u64) -> Option<bool> {
     if target == span.end() {
         return .Some(false)
@@ -1037,7 +980,6 @@ fn break_kind(span: LoopSpan, target: u64) -> Option<bool> {
     if leaves { .Some(true) } else { .None }
 }
 
-/// The enclosing interval owns the exit an inner loop breaks out to.
 fn owns_outer_break(active: Option<LoopSpan>, outer: OuterBreak) -> bool {
     let .Some(span) = active else {
         return false
@@ -1061,7 +1003,6 @@ fn after_loop(span: LoopSpan) -> u64 {
     }
 }
 
-/// A forward token scope: its structured body, or original blocks as fallback.
 fn plan_forward_scope(
     src: FlowSource,
     opts: PlanOptions,
@@ -1118,7 +1059,6 @@ fn single_pass_region(
     .Some(.SinglePass { start: at, end: join, body: nodes, falls })
 }
 
-/// Builds nested regions from already proved reachable edges and loop owners.
 fn plan_region(
     src: FlowSource,
     opts: PlanOptions,
@@ -1129,8 +1069,7 @@ fn plan_region(
     active: Option<LoopSpan>,
     copied: Option<ScalarTail>
 ) -> Option<Region> {
-    // A copied tail exits this complete arm. Never accept it inside a child
-    // interval whose caller would resume more of that arm afterward.
+    // A copied tail must leave the whole arm, not a child interval.
     let fallback: Option<ScalarTail> = if copied is .Some(tail) {
         if tail.jump == end { copied } else { .None }
     } else {
@@ -1287,7 +1226,6 @@ fn plan_region(
     .Some(Region { nodes, falls: true })
 }
 
-/// A branch that continues, breaks out of, or terminates past this interval.
 fn leave_active(
     src: FlowSource,
     opts: PlanOptions,
@@ -1321,7 +1259,6 @@ fn leave_active(
     .None
 }
 
-/// A forward conditional inside this interval, and where planning resumes.
 fn plan_split(
     src: FlowSource,
     opts: PlanOptions,
@@ -1334,8 +1271,6 @@ fn plan_split(
     active: Option<LoopSpan>,
     fallback: Option<ScalarTail>
 ) -> Option<(Node, u64)> {
-    // A forward conditional plus a trailing forward jump is an if/else diamond.
-    // Its arms must be closed intervals so no legal guest entry disappears.
     if target > at + 1 && target < end && src.call_at(target - 1).is_none() {
         if jump_target(src.insts[target - 1]) is .Some(join) {
             if join > target && join <= end && !graph.index.incoming.query(at + 1, join).outside(at, join) {
@@ -1376,10 +1311,6 @@ fn plan_diamond(
             return .Some((diamond(at, guard, target - 1, .None, move left, move right), join))
         }
     }
-    // A diamond whose left arm has early branches straight to `join` (without
-    // jumping into the right arm) can structure its left arm as a single-pass
-    // scope breaking to `join`, preserving active-lane sets at any leading
-    // collectives in the left arm.
     if can_diamond_left_single_pass(src, graph, at, target, join) {
         let owner = LoopSpan.scope_of(at + 1, join - 1)
         if plan_region(src, opts, graph, mut procedures, at + 1, target - 1, .Some(owner), .None) is .Some(left_inner) {
@@ -1393,9 +1324,6 @@ fn plan_diamond(
             }
         }
     }
-    // A self-contained private forward multi-exit diamond (an if/else-if chain
-    // whose interior branches jump straight to `join`) structures via a
-    // single-pass scope whose break target is `join`.
     if !is_scope_ending_at(active, join) && can_single_pass(src, graph, at, join) {
         if single_pass_region(src, opts, graph, mut procedures, at, join) is .Some(node) {
             return .Some((node, join))

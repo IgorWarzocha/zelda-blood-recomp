@@ -1,33 +1,22 @@
 namespace render
 
-// The tables a shader finds everything through, written into the card's own
-// memory. Most draws change little, so each stage keeps what it was last given
-// and only what has gone stale is written again.
-
-/// What an indirect launch writes into those tables once the card knows it.
+/// Indirect launch arguments the GPU copies into the driver bank.
 @derive(Copy, Eq)
 enum Patch {
     Nothing
-    /// The first instance.
     Instance
-    /// The size of a mesh launch, given as a count and a first group when
-    /// `one` is set.
     Groups { one: bool }
-    /// The size of a dispatch.
     Dispatch
 }
 
-/// What a launch tells its shaders about itself.
 @derive(Copy)
 struct Launch {
-    /// First instance, nothing, mesh groups, then the first task group.
+    /// For draws: first instance, 0, three mesh group counts, first group. Dispatches put counts first.
     words: [u32; 6]
     first_group: u32
-    /// GPU BDA of `first_mesh_group` (`from.address + 4`) for indirect 1D mesh
-    /// draws on the first stage, or 0 to use immediate `first_group`.
+    /// GPU address of the indirect first mesh group, or 0 to use `first_group`.
     first_mesh_group_ptr: u64
     patch: Patch
-    /// The first stage to run.
     first: bool
 }
 
@@ -86,14 +75,13 @@ priv fn Launch.same(a: Launch, b: Launch) -> bool {
         && a.words[3] == b.words[3] && a.words[4] == b.words[4] && a.words[5] == b.words[5]
 }
 
-/// Bytes to copy from a launch's arguments.
+/// `from` is a byte offset into the launch arguments.
 @derive(Copy)
 struct Patching {
     to: gpu.Span
     from: u64
 }
 
-/// What every stage of a launch shares.
 @derive(Copy, Eq)
 struct Shared {
     tables: Tables
@@ -105,22 +93,20 @@ priv const NO_BANK: shader_banks.ConstantBank = shader_banks.ConstantBank { addr
 priv const NO_RANGE: shader_banks.Range = shader_banks.Range { address: 0, size: 0 }
 priv const TRUSTED: u32 = ampere_spirv.ACCESS_READ | ampere_spirv.CBUF_IMMUTABLE
 
-/// What one stage was last given.
 struct Inputs {
     shader: Option<u64>
     facts: u64
     variant: u64
     outputs: Choice
-    /// The submission and the state of the address space it holds for.
     submission: u64
     revision: u64
     launch: Launch
     shared: Shared
     driver: Vec<u32>
-    /// Last graphics `storage_byte` written into `driver`, or `-1` if uninitialised / compute.
+    /// Graphics `storage_byte` last used for `driver`, or -1.
     driver_storage: i64
     handles: Vec<u32>
-    /// Bytes of `handles` currently matching the stage's bindings.
+    /// Prefix of `handles`, in bytes, that matches the bindings.
     handles_filled: u64
     banks: [shader_banks.ConstantBank; 18]
     ubo_cache: [(shader_banks.Range, gpu.Span, u64); 16]
@@ -136,34 +122,28 @@ struct Inputs {
     hints: (u64, u32)
     hints_rev: u64
     directory: (u64, u32)
-    /// Handles the directory and the lists were made for.
+    /// Storage image slots `directory` and `lists` were built for.
     named: Vec<u32>
     root: Vec<u32>
-    /// Where the root is.
+    /// GPU address of the uploaded root.
     address: u64
-    /// Push data beyond the roots, by word.
+    /// (push word index, address) pairs.
     lists: Vec<(u64, u64)>
     stored: Vec<gpu.Stored>
     written: Vec<(u64, graphics.Parts)>
-    /// Reusable scratch for `Card.find_storage`.
     ssbo_found: Vec<shader_banks.SsboHint>
     ssbo_words: Vec<u32>
-    /// Only for the launch being prepared.
     patches: Vec<Patching>
-    /// The first table is one the card writes into.
     patched: bool
-    /// The root says something else now.
     dirty: bool
-    /// At least one entry of `banks` changed since the last `send_root`.
     banks_dirty: bool
-    /// Submission for which `address` holds a valid root copy (0 = none).
+    /// 0 means none.
     root_submission: u64
     root_first_group: u32
     root_first_group_ptr: u64
     root_pools_rev: u64
-    /// Cached bitmask of qualified constant banks whose addresses/sizes pass `least`.
+    /// Mask of qualified banks whose binding meets `Prepared.least`.
     trusted: u32
-    /// Last observed `Card.uploads_rev` and whether any bound UBO used a deferred overlay.
     uploads_rev: u64
     used_upload_overlay: bool
 }
@@ -250,7 +230,6 @@ priv fn put_dirty_ranges(mut to: Vec<u32>, at: u64, from: [shader_banks.Range], 
     }
 }
 
-/// The first table: buffers and, for compute, constants and handles too.
 priv fn Inputs.fill_driver(mut n: Inputs, b: Bindings, d: ampere_spirv.DriverLayout, dirty: u32) {
     if d.kind is .Graphics { storage_byte } {
         let same_layout = n.driver_storage == storage_byte.to_i64()
@@ -336,8 +315,7 @@ priv fn Inputs.ensure_handles(mut n: Inputs, b: Bindings, bytes: u64) {
     }
 }
 
-/// Bytes of the first table a launch will change, and whether this shader
-/// looks at any of them.
+/// Mask of patched driver words this shader reads.
 priv fn patched_words(p: Prepared, l: Launch) -> u32 {
     match l.patch {
         .Nothing => 0
@@ -347,7 +325,6 @@ priv fn patched_words(p: Prepared, l: Launch) -> u32 {
     }
 }
 
-/// Where the game's buffer is, or nothing when it has none.
 priv fn Card.buffer(
     mut c: Card,
     r: shader_banks.Range
@@ -362,8 +339,6 @@ priv fn Card.buffer(
     found
 }
 
-/// Gather what a stage reads again where it has gone stale, and say what that
-/// means for how the shader is compiled.
 priv fn Inputs.gather(
     mut n: Inputs,
     mut c: Card,
@@ -499,9 +474,7 @@ priv fn Inputs.gather(
                 n.ubo_hi = 0
             }
         }
-        // If `flush_uploads()` fired mid-gather, `c.pending_uploads` is now empty;
-        // rebind every UBO bank to real guest VRAM so no earlier bank stays on a
-        // flushed `Gpu.operands` slice within this submission.
+        // A flush happened mid-gather, so rebind every UBO to guest memory.
         if c.uploads_rev != rev_before {
             n.ubo_reads_mask = 0
             n.ubo_lo = std.u64.MAX
@@ -561,14 +534,12 @@ priv fn Inputs.gather(
         }
         n.trusted = trusted
     }
-    // The card changes the first table of an indirect launch behind the
-    // shader's back, except for dispatches, whose copy is their own.
+    // GPU-patched driver banks of draws are not treated as read-only.
     let moves = !patch_is_dispatch(launch.patch) && patched_words(p, launch) != 0
     p.settle(Choice { readonly: if moves { p.readonly & ~1u32 } else { p.readonly }, qualified: p.qualified & n.trusted, ..outputs })
 }
 
-/// Bring what a stage reads up to date for a launch. `outputs` is what the
-/// targets decide about the shader.
+/// `outputs` carries the variant choices fixed by the render targets.
 fn Inputs.prepare(
     mut n: Inputs,
     mut c: Card,
@@ -585,7 +556,6 @@ fn Inputs.prepare(
     let fresh = n.shader != .Some(at) || n.submission != c.gpu.upcoming() || n.revision != c.space.revision
     let stale = if fresh { std.u32.MAX } else { b.stale }
     let driver_dirty = if fresh { std.u32.MAX } else { b.driver_dirty }
-    // Each indirect launch has the card write into tables of its own.
     let relaunched = fresh || !n.launch.same(launch) || !patch_is_nothing(launch.patch)
     let uploads_changed = n.uploads_rev != c.uploads_rev && (!c.pending_uploads.is_empty() || n.used_upload_overlay)
     let compute = s.all[at].stage == .Compute
@@ -638,7 +608,6 @@ fn Inputs.prepare(
     }
 }
 
-/// Upload the tables that changed.
 priv fn Inputs.upload(
     mut n: Inputs,
     mut c: Card,
@@ -658,7 +627,6 @@ priv fn Inputs.upload(
     let read_roots = if (p.banks & (1u32 << ROOTS.to_u32())) != 0 { prefixes[ROOTS] } else { 0 }
     let patch = patched_words(p, launch)
     if patch != 0 {
-        // The card writes into this one, so it cannot be shared.
         n.send_patched(mut c, compute, launch, patch, p.variants[n.variant].first_instance)?
     } else if changed || stale & DRIVER_STALE != 0 || (compute && stale != 0) || (relaunched && (compute || read_driver > 0x644)) || n.patched {
         let driver_bank = send(mut c.gpu, n.driver, read_driver, if compute { COMPUTE_DRIVER_WORDS } else { GRAPHICS_DRIVER_WORDS })?
@@ -692,7 +660,6 @@ priv fn Inputs.upload(
     }
 }
 
-/// Upload as much of a table as the shader reads.
 priv fn send(
     mut g: gpu.Gpu,
     words: [u32],
@@ -707,7 +674,6 @@ priv fn send(
     shader_banks.ConstantBank { address: sent.address, bytes: (count * 4).to_u32(), flags: TRUSTED }
 }
 
-/// Upload a first table that the card will write part of.
 priv fn Inputs.send_patched(
     mut n: Inputs,
     mut c: Card,
@@ -724,7 +690,7 @@ priv fn Inputs.send_patched(
         .Nothing => {}
         .Instance => {
             if first_instance {
-                // Where it is among the arguments depends on the kind of draw.
+                // The caller supplies the argument offset through `World.patch`'s `start`.
                 n.patches.push(Patching { to: all.part(0x644, 4)?, from: 0 })
             }
         }
@@ -748,8 +714,7 @@ priv fn Inputs.send_patched(
     }
 }
 
-/// Tell the shader directly where its storage buffers are, so that it need not
-/// look each access up.
+/// Gives shaders direct storage buffer addresses to skip page table lookups.
 priv fn Card.find_storage(
     mut c: Card,
     a: ampere_spirv.Analysis,
@@ -777,7 +742,7 @@ priv fn Card.find_storage(
         let s: gpu.Span = if crev == rev && cr.address == r.address && cr.size == r.size {
             cs
         } else {
-            // Shaders find buffers in several pieces a page at a time.
+            // Split buffers fall back to the page table.
             let .Some(resolved) = c.space.find(mut c.gpu, r.address, r.size)? else {
                 continue
             }
@@ -803,7 +768,6 @@ priv fn Card.find_storage(
     (c.gpu.put_operands(words[0..count.to_u64() * shader_banks.MEMORY_SPAN_WORDS])?.address, count)
 }
 
-/// Point the shader at the storage images its handles name.
 priv fn Inputs.find_images(
     mut n: Inputs,
     mut c: Card,

@@ -1,19 +1,12 @@
 namespace gpu
 
-// Asynchronous GPU-to-CPU frame readback for screenshots and video recording.
-//
-// Zero buffers are allocated while idle. Active captures reuse up to three
-// host-cached readback buffers inside the presenter's existing command buffer,
-// retiring them back to VMA as soon as capture stops.
-
 priv const MAX_CAPTURE_SLOTS: u64 = 3
 priv const HOST_READ: Use = Use {
     stages: vulkan_sys.VK_PIPELINE_STAGE_2_HOST_BIT
     access: vulkan_sys.VK_ACCESS_2_HOST_READ_BIT
 }
 
-/// Packed 32-bit pixel layout ignoring the fourth (alpha) byte so screenshots
-/// and videos stay opaque even if the game leaves zero alpha in its swapchain.
+/// Alpha is ignored: the game may leave it zero in the swapchain.
 @derive(Copy, Eq, Show)
 pub enum PixelFormat {
     Rgb0
@@ -27,7 +20,6 @@ pub fn PixelFormat.ffmpeg_name(f: PixelFormat) -> str {
     }
 }
 
-/// Map an 8-bit 4-byte Vulkan colour format to a rawvideo capture pixel format.
 pub fn capture_pixel_format(vk_format: u32) -> Option<PixelFormat> {
     match vk_format {
         vulkan_sys.VK_FORMAT_R8G8B8A8_UNORM
@@ -40,7 +32,6 @@ pub fn capture_pixel_format(vk_format: u32) -> Option<PixelFormat> {
     }
 }
 
-/// What the present thread asks the presenter to capture on the current frame.
 @derive(Copy, Eq)
 pub struct CaptureRequest {
     pub want_video: bool = false
@@ -49,7 +40,6 @@ pub struct CaptureRequest {
     pub frame_index: u64 = 0
 }
 
-/// One completed CPU-visible frame drained from the readback ring.
 pub struct CapturedFrame {
     pub width: u32
     pub height: u32
@@ -65,8 +55,7 @@ priv struct ReadbackSlot {
     width: u32
     height: u32
     format: PixelFormat
-    /// Timeline value on the presenter's queue when `cmd_copy_image_to_buffer`
-    /// completes, or 0 when the slot is idle.
+    /// Timeline value; 0 when idle.
     ready_at: u64
     present_ns: u64
     frame_index: u64
@@ -74,12 +63,9 @@ priv struct ReadbackSlot {
     is_video: bool
 }
 
-/// Ring of host-cached readback buffers owned by `Presenter`.
 struct CaptureRing {
     slots: Vec<ReadbackSlot>
-    /// Slot indices currently in flight on the GPU, in submission order.
     pending: std.VecDeque<u64>
-    /// Video frames skipped because all readback slots were still in flight.
     dropped: u64
 }
 
@@ -118,9 +104,6 @@ priv fn crop_bounds(picture: Picture, even_dimensions: bool) -> Option<(u32, u32
     .Some((ox, oy, w, h))
 }
 
-/// Record a GPU-side copy of `picture` into an idle readback buffer inside the
-/// presenter's current command buffer. Returns the slot index to mark once the
-/// command buffer is submitted, or `.None` if skipped or unsupported.
 fn CaptureRing.record(
     mut r: CaptureRing,
     mut g: Gpu,
@@ -197,8 +180,6 @@ fn CaptureRing.mark_submitted(mut r: CaptureRing, idx: u64, value: u64) {
     r.pending.push_back(idx)
 }
 
-/// Drain every readback slot whose GPU submission has completed. When
-/// `wait_all` is true, waits for the newest pending slot first.
 fn CaptureRing.drain(
     mut r: CaptureRing,
     mut g: Gpu,
@@ -255,7 +236,6 @@ priv fn take_pixel_buf(mut pool: Vec<Vec<u8>>, bytes: u64) -> Vec<u8> {
     Vec.filled(bytes, 0u8)
 }
 
-/// Retire all idle readback buffers back to VMA once capture has stopped.
 fn CaptureRing.release_idle(
     mut r: CaptureRing,
     mut g: Gpu
@@ -267,8 +247,6 @@ fn CaptureRing.release_idle(
     }
 }
 
-/// Destroy all readback buffers directly during `Presenter.close` after the
-/// queue is idle.
 fn CaptureRing.close(
     move r: CaptureRing,
     device: Device,

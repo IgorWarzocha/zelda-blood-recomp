@@ -1,14 +1,11 @@
 namespace guest_bridge
 
-// Patch table configuration and scene projection phase helper.
-// Matches `compiled-guest/bridge/src/patches.rs`.
-
 @export("cg_patch_table")
 pub fn cg_patch_table() -> u64 needs { BridgeSys } {
     cg_patch_metadata()
 }
 
-// The exclusive loader calls this before any guest worker enters.
+// Only the loader may call this, before any guest worker enters.
 @export("cg_configure_patches")
 pub fn cg_configure_patches(flags_addr: u64, count: u64) -> i32 needs { BridgeSys } {
     let table = cg_patch_metadata()
@@ -32,8 +29,7 @@ pub fn cg_configure_patches(flags_addr: u64, count: u64) -> i32 needs { BridgeSy
     1
 }
 
-// Halton(2,3), 8 phases at Native AA 1920x1080 (8*(1920/1920)^2), packed
-// P02=-2*jx/1920 and P12=+2*jy/1080 without changing guest FP state.
+// Halton(2,3) jitter precomputed as packed f32 pairs (P02 = -2*jx/w, P12 = 2*jy/h) to leave guest FP state alone.
 const SCENE_PHASES_1080: [u64; 8] = [
     0xb9a1d13a00000000,
     0x39a1d13a39888889,
@@ -45,8 +41,6 @@ const SCENE_PHASES_1080: [u64; 8] = [
     0x3a3cc96e39eeeeef
 ]
 
-// Halton(2,3), 18 phases at Quality 1280x720 (8*(1920/1280)^2), packed
-// P02=-2*jx/1280 and P12=+2*jy/720 without changing guest FP state.
 const SCENE_PHASES_720: [u64; 18] = [
     0xb9f2b9d600000000,
     0x39f2b9d639cccccd,
@@ -94,7 +88,7 @@ pub fn scene_projection_phase_core(
     let l6 = BridgeSys.read_u16(layout + 12).to_u64()
     let l7 = BridgeSys.read_u16(layout + 14).to_u64()
 
-    // Keep direct guest mapping accesses and the original short-circuit order.
+    // Keep the original short-circuit order of guest reads.
     if BridgeSys.read_u32(manager + l1) != l0.to_u32() || BridgeSys.read_u64(manager + l2) != view {
         return 0
     }
@@ -118,8 +112,7 @@ pub fn scene_projection_phase_core(
     {
         return 0
     }
-    // Only conventional symmetric perspective: P[3,2] = -1 and the
-    // off-diagonal entries other than P[0,2]/P[1,2] are zero.
+    // Only symmetric perspective: P[3,2] = -1 and other off-diagonal entries except P[2,3] are zero.
     let i: u64 = 0
     while i < 16 {
         let word = BridgeSys.read_u32(projection + i * 4)

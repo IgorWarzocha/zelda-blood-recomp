@@ -1,20 +1,5 @@
 namespace audio
 
-// Pure Blood DSP effects replacing `fundsp` and `dasp_ring_buffer`:
-// - DelayEffect (6-channel feedback delay network with spread & lowpass)
-// - StandardReverb (10-line FDN reverb using `audio_dsp.biquad_df1_step_4`)
-// - Compressor (linked-channel RMS compressor with +/-1.5 dB soft knee, hysteresis, makeup, stats)
-// - Limiter (lookahead peak/envelope limiter with statistics)
-// - BiquadEffect (Q14 V1 and float V2 via `audio_dsp`)
-// - BufferMixEffect (bus-to-bus volume mixing)
-// - AuxiliaryBuffer & Capture guest ring exchange in its memory
-// - EffectSlot lifecycle & parameter updates
-
-// ============================================================================
-// Wire parameter records
-// ============================================================================
-
-/// `DelayParam` (`status` at byte 52).
 @derive(Copy, Eq)
 pub struct DelayParam {
     pub input: [u8; 6]
@@ -55,7 +40,6 @@ pub fn DelayParam.from_wire(bytes: [u8]) -> DelayParam fails { Error } {
     }
 }
 
-/// `ReverbParam` (`status` at byte 64).
 @derive(Copy, Eq)
 pub struct ReverbParam {
     pub input: [u8; 6]
@@ -102,7 +86,6 @@ pub fn ReverbParam.from_wire(bytes: [u8]) -> ReverbParam fails { Error } {
     }
 }
 
-/// `CompressorParam` (`status` at byte 52).
 @derive(Copy)
 pub struct CompressorParam {
     pub input: [u8; 6]
@@ -149,7 +132,6 @@ pub fn CompressorParam.from_wire(bytes: [u8]) -> CompressorParam fails { Error }
     }
 }
 
-/// `LimiterParam` (68 bytes).
 @derive(Copy)
 pub struct LimiterParam {
     pub input: [u8; 6]
@@ -202,7 +184,6 @@ pub fn LimiterParam.from_wire(bytes: [u8]) -> LimiterParam fails { Error } {
     }
 }
 
-/// Auxiliary effect routing (`send_info` at byte 64, 108 bytes).
 @derive(Copy, Eq)
 pub struct AuxParam {
     pub input: [u8; 24]
@@ -251,10 +232,6 @@ priv fn effect_channel_ok(n: u16, max_ch: u16) -> bool {
     (n == 1 || n == 2 || n == 4 || n == 6) && max_ch >= n
 }
 
-// ============================================================================
-// Pure Blood DelayEffect (kind 3)
-// ============================================================================
-
 priv struct SimpleDelayLine {
     data: Vec<f32>
     max_len: u64
@@ -288,7 +265,7 @@ priv fn SimpleDelayLine.update(mut line: SimpleDelayLine, value: f32) -> f32 {
     let old = line.data[line.at]
     line.data[line.at] = value
     line.at += 1
-    // Reference timing wraps at count - 1.
+    // Wraps one sample early to match the reference timing.
     let limit = saturating_sub_u64(line.count, 1)
     if line.at >= limit {
         line.at = 0
@@ -381,10 +358,6 @@ pub fn DelayEffect.process(mut fx: DelayEffect, input: [f32; 6]) -> [f32; 6] {
     }
     out
 }
-
-// ============================================================================
-// Pure Blood StandardReverb (kind 4)
-// ============================================================================
 
 const STD_REV_FDN: [[f32; 4]; 4] = [
     [53.953247f32, 79.192566f32, 116.238770f32, 130.615295f32],
@@ -587,10 +560,6 @@ pub fn StandardReverb.process(mut rev: StandardReverb, input: [f32; 6]) -> [f32;
     y
 }
 
-// ============================================================================
-// Pure Blood Compressor (kind 9, replaces `fundsp` completely)
-// ============================================================================
-
 @inline(always)
 priv fn follow_one_pole(coeff: f32, target: f32, state: f32) -> f32 {
     state + coeff * (target - state)
@@ -630,8 +599,6 @@ priv fn compressor_validate(p: CompressorParam) fails { Error } {
     }
 }
 
-/// Pure Blood linked-channel RMS compressor with +/-1.5 dB soft knee, 0.08
-/// hysteresis, makeup gain, and SDK statistics reporting.
 pub struct Compressor {
     pub param: CompressorParam
     priv input_mean: f32
@@ -740,12 +707,7 @@ pub fn Compressor.statistics(comp: Compressor, mut output: [u8]) {
     }
 }
 
-// ============================================================================
-// EffectDsp wrapper & EffectSlot state
-// ============================================================================
-
-/// One delay, reverb or compressor. Exactly one of the three slots holds an
-/// element, so per-sample processing mutates it in place instead of moving it.
+/// Exactly one vector holds one element. Vectors let it be mutated in place.
 pub struct EffectDsp {
     pub revision: u32
     priv delays: Vec<DelayEffect>
@@ -808,11 +770,9 @@ pub fn EffectDsp.statistics(dsp: EffectDsp, mut output: [u8]) {
     }
 }
 
-/// Per-effect persistent slot owned by `Mixer`.
+/// dsp and reverb each hold at most one element, mutated in place.
 pub struct EffectSlot {
-    /// Zero or one element, mutated in place.
     pub dsp: Vec<EffectDsp>
-    /// Zero or one element, mutated in place.
     pub reverb: Vec<Reverb3d>
     pub reverb_param: Option<Reverb3dParam>
     pub reverb_pending: bool
@@ -854,10 +814,6 @@ pub fn EffectSlot.new() -> EffectSlot {
         biquad_channels: 0u8
     }
 }
-
-// ============================================================================
-// EffectSlot lifecycle & parameter updates
-// ============================================================================
 
 priv fn bytes_prefix_differs(a: [u8], b: [u8], len: u64) -> bool {
     for i in 0..len {
@@ -947,7 +903,6 @@ pub fn effect_slots_update(
         if effect.is_new != 0 || slots[i].kind != effect.kind {
             slots[i] = EffectSlot.new()
         }
-        // Delay / StandardReverb / Compressor lifecycle
         if effect.kind == 3 {
             let p = DelayParam.from_wire(effect.specific)?
             let old = DelayParam.from_wire(slots[i].wire)?
@@ -995,7 +950,6 @@ pub fn effect_slots_update(
             slots[i].dsp.clear()
         }
 
-        // Reverb3d lifecycle
         if effect.kind == 5 {
             let p = Reverb3dParam.from_wire(effect.specific)?
             let rate_changed = if slots[i].reverb_param is .Some(old_p) {
@@ -1034,10 +988,6 @@ pub fn effect_slots_update(
     }
 }
 
-// ============================================================================
-// Mix-buffer DSP execution (kinds 1, 2, 3, 4, 5, 6, 7, 8, 9)
-// ============================================================================
-
 priv fn dsp_buf_start(
     len: u64,
     frame: u64,
@@ -1064,7 +1014,6 @@ priv fn dsp_buf_start(
     start
 }
 
-/// Applies Delay (3), StandardReverb (4), Reverb3d (5), or Compressor (9).
 pub fn effect_dsp_apply(
     mut buf: [f32],
     frame: u64,
@@ -1150,7 +1099,6 @@ pub fn effect_dsp_apply(
     }
 }
 
-/// Final-mix lookahead limiter (effect kind 7).
 pub fn limiter_process(
     mut buf: [f32],
     frame: u64,
@@ -1232,7 +1180,6 @@ pub fn limiter_process(
     }
 }
 
-/// Buffer-mix effect (kind 1).
 pub fn buffer_mix_apply(
     mut buf: [f32],
     frame: u64,
@@ -1273,7 +1220,6 @@ pub fn buffer_mix_apply(
     }
 }
 
-/// Biquad effect (kind 6) backed by `audio_dsp`.
 pub fn biquad_effect_apply(
     mut buf: [f32],
     frame: u64,
@@ -1321,9 +1267,7 @@ pub fn biquad_effect_apply(
     }
 }
 
-// ============================================================================
-// Guest AUX (kind 2) & Capture (kind 8) ring exchange in its memory
-// ============================================================================
+// Guest layout: 64 bytes of CPU counters, 64 bytes of DSP counters, then i32 samples.
 
 @derive(Copy)
 priv struct AuxRing {
@@ -1338,7 +1282,6 @@ priv fn AuxRing.open(base: u64, capacity: u32) -> AuxRing fails { Error } {
     AuxRing { base, capacity }
 }
 
-/// The game's counters, and after them those of the sound processor.
 priv fn AuxRing.cpu(r: AuxRing, index: u64) -> u32 needs { std.Unsafe } {
     guest.load_shared<u32>(r.base + index * 4)
 }
@@ -1357,7 +1300,6 @@ priv fn AuxRing.reset(r: AuxRing) needs { std.Unsafe } {
     r.publish(3, 0)
 }
 
-/// Where the ring holds sample `index`.
 priv fn AuxRing.place(r: AuxRing, index: u64) -> u64 {
     r.base + 128 + index % r.capacity.to_u64() * 4
 }
@@ -1372,7 +1314,6 @@ priv fn AuxRing.add_counter(r: AuxRing, index: u64, count: u32) needs { std.Unsa
     r.publish(index, sat)
 }
 
-/// A sample as the game's rings hold it.
 priv fn whole_sample(sample: f32) -> i32 {
     let scaled = (sample.to_f64() * 32768.0).trunc()
     if scaled >= 2_147_483_647.0 {
@@ -1386,7 +1327,6 @@ priv fn whole_sample(sample: f32) -> i32 {
     }
 }
 
-/// Applies guest AuxiliaryBuffer (kind 2) or Capture (kind 8) ring exchange.
 @overflow(wrap)
 pub fn aux_and_capture_apply(
     mut buf: [f32],

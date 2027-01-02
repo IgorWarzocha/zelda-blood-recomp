@@ -1,10 +1,6 @@
 namespace gpu
 
-// The counters and times the game asks the card to write: how many samples
-// passed the depth test, and when a point in its commands was reached.
-//
-// Reports queue up in the order asked and are written together, outside any
-// render pass. One of these belongs to each of the game's queues.
+// Reports are queued and written together outside any render pass.
 
 priv const PAGE_QUERIES: u32 = 4096
 priv const ROW: u64 = 8
@@ -12,18 +8,15 @@ priv const MOST_ROWS: u64 = 4096
 priv const RESET: u64 = 0
 priv const TIME: u64 = 2
 priv const SAMPLES: u64 = 3
-/// Recheck the host clock every this many timestamps instead of calling
-/// `clock_gettime` on every report; still recalibrates ~once per second.
 priv const MOMENT_CHECK_TICKS: u64 = 512
 
-/// Queries and the memory their results are copied to.
 @derive(Copy)
 priv struct QueryPage {
     pool: u64
     results: Buffer
     times: bool
     used: u32
-    /// When the last commands using it finish.
+    /// Submission that last used it.
     last: u64
 }
 
@@ -43,39 +36,33 @@ priv struct Copies {
 pub struct Reports {
     pipeline: u64
     counter: Buffer
-    /// The game's ticks each second.
     hz: u64
-    /// The game's ticks for each of the card's.
+    /// Guest ticks per GPU tick.
     scale: f64
     pages: Vec<QueryPage>
     samples: Option<u64>
     times: Option<u64>
     active: Option<Query>
     precise: bool
-    /// Finished sample queries no report has counted yet.
+    /// Ended queries not yet included in a report.
     counted: Vec<Query>
     copies: Vec<Copies>
     rows: Vec<u64>
     pointers: Vec<u64>
-    /// Words of `rows` that say where in `pointers` a list starts.
+    /// Indices in `rows` of offsets into `pointers`, rebased in `write`.
     lists: Vec<u64>
-    /// Where the reports go, neighbours as one.
+    /// (place, bytes)
     places: Vec<(u64, u64)>
-    /// Around all of those.
     low: u64
     high: u64
-    /// 256-bit bloom filter over 16-byte blocks covered by `places`.
+    /// One bit per 16-byte block of `places`, modulo 256.
     place_bloom: [u64; 4]
-    /// The card's clock and the game's at one moment, before any time asked for.
+    /// (GPU ticks, guest ticks) at one instant.
     moment: Option<(u64, u64)>
-    /// Monotonic host time when `moment` was last calibrated.
     moment_ns: u64
-    /// Timestamp calls since the last host clock check.
     moment_ticks: u64
-    /// Cached staged epoch address for the current submission.
     epoch_submission: u64
     epoch_address: u64
-    /// Reused scratch buffers for `write` and `append_cohort_directory`.
     qbarriers: Vec<vulkan_sys.VkBufferMemoryBarrier2>
     written_runs: Vec<(u64, u64)>
     cohort_starts: Vec<u64>
@@ -83,7 +70,6 @@ pub struct Reports {
     arena: vulkan_sys.CallArena
 }
 
-/// The game's clock at a time from `std.sys.Clock.now`.
 pub fn game_ticks(now: u64, hz: u64) -> u64 {
     let second: u64 = 1_000_000_000
     now / second * hz + now % second * hz / second
@@ -152,7 +138,6 @@ pub fn Reports.retire(
     g.retire(.Pipeline { raw: r.pipeline })?
 }
 
-/// Whether anything still needs the page.
 priv fn Reports.in_use(r: Reports, g: Gpu, page: u64) -> bool {
     if r.pages[page].last > g.completed || r.samples == .Some(page) || r.times == .Some(page) {
         return true
@@ -170,7 +155,6 @@ priv fn Reports.in_use(r: Reports, g: Gpu, page: u64) -> bool {
     false
 }
 
-/// An unused query.
 @inline
 priv fn Reports.take(
     mut r: Reports,
@@ -217,11 +201,9 @@ priv fn Reports.take(
     Query { page, slot: 0 }
 }
 
-/// Reports this close are remembered as one.
 priv const NEAR: u64 = 4096
 
-/// Count samples of the draws that follow, exactly or only whether there are
-/// any. Belongs inside the render pass, which must not end before `pause`.
+/// Inside a render pass; `pause` must precede its end.
 pub fn Reports.count(
     mut r: Reports,
     g: Gpu,
@@ -240,7 +222,6 @@ pub fn Reports.count(
     r.precise = precise
 }
 
-/// Stop counting until `count`.
 @inline
 pub fn Reports.pause(mut r: Reports, command: u64) needs { vulkan_sys.VulkanRaw } {
     if r.active is .Some(q) {
@@ -250,10 +231,8 @@ pub fn Reports.pause(mut r: Reports, command: u64) needs { vulkan_sys.VulkanRaw 
     }
 }
 
-/// Where a query's result will be, once `write` has copied it.
 priv fn Reports.result(mut r: Reports, q: Query) -> u64 {
     let n = r.copies.len()
-    // Times and samples interleave, so look at the last run of each.
     let run = for back in 1..std.num.min(n, 2) + 1 {
         let c = r.copies[n - back]
         if c.page == q.page && c.first + c.count == q.slot {
@@ -268,7 +247,6 @@ priv fn Reports.result(mut r: Reports, q: Query) -> u64 {
     r.pages[q.page].results.address + q.slot.to_u64() * 8
 }
 
-/// Take the time now. `top` is when earlier commands have only started.
 priv fn Reports.tick(
     mut r: Reports,
     g: Gpu,
@@ -292,7 +270,6 @@ priv fn Reports.tick(
     r.result(q)
 }
 
-/// The card's clock and the game's at one moment.
 priv fn calibrate(device: Device, hz: u64) -> (u64, u64) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Clock, std.sys.Stdio } fails { Error } {
     let a = vulkan_sys.CallArena.new()
     defer a.clear()
@@ -315,7 +292,6 @@ priv fn calibrate(device: Device, hz: u64) -> (u64, u64) needs { vulkan_sys.Vulk
     best
 }
 
-/// Start counting from nothing.
 pub fn Reports.reset(mut r: Reports, command: u64) needs { vulkan_sys.VulkanRaw } {
     r.pause(command)
     r.counted.clear()
@@ -329,7 +305,7 @@ pub fn Reports.reset(mut r: Reports, command: u64) needs { vulkan_sys.VulkanRaw 
     r.rows.push(0)
 }
 
-/// Report the samples counted since the reset and the time, 8 bytes each.
+/// Writes the count then the time, 8 bytes each.
 pub fn Reports.report_samples(
     mut r: Reports,
     g: Gpu,
@@ -388,7 +364,7 @@ priv fn Reports.lands(mut r: Reports, place: u64) {
     r.places.push((place, 16))
 }
 
-/// Report nothing and the time, 8 bytes each.
+/// Writes zero then the time, 8 bytes each.
 pub fn Reports.report_time(
     mut r: Reports,
     g: Gpu,
@@ -416,8 +392,6 @@ priv fn Span.takes_report(s: Span) fails { Error } {
     }
 }
 
-/// Whether `write` has to come before a command that reads or writes this
-/// part of memory.
 pub fn Reports.touches(r: Reports, place: u64, bytes: u64) -> bool {
     if place >= r.high || place + bytes <= r.low {
         return false
@@ -430,8 +404,6 @@ pub fn Reports.touches(r: Reports, place: u64, bytes: u64) -> bool {
     false
 }
 
-/// Fast 8-byte overlap test using the 256-bit block bloom filter before
-/// scanning `r.places`. Zero false negatives for any 8-byte range.
 @inline
 pub fn Reports.touches_8(r: Reports, place: u64) -> bool {
     if place >= r.high || place + 8 <= r.low {
@@ -453,19 +425,16 @@ pub fn Reports.touches_8(r: Reports, place: u64) -> bool {
     false
 }
 
-/// Whether there is anything to write, and enough of it not to wait.
 @inline
 pub fn Reports.is_waiting(r: Reports) -> bool {
     !r.rows.is_empty()
 }
 
-/// Whether any pending report writes to a guest memory range (can alias reads/writes).
 @inline
 pub fn Reports.has_places(r: Reports) -> bool {
     !r.places.is_empty()
 }
 
-/// Envelope `[low, high)` covering all pending report destinations.
 @inline
 pub fn Reports.bounds(r: Reports) -> (u64, u64) {
     (r.low, r.high)
@@ -486,8 +455,7 @@ priv fn Reports.clear_pending(mut r: Reports) {
     r.place_bloom = [0; 4]
 }
 
-/// Fills `out` with `NEAR`-merged barrier runs and returns the exact
-/// non-overlapping byte union for cohort aliasing checks.
+/// Returns the exact number of distinct bytes covered.
 priv fn merge_places(mut places: Vec<(u64, u64)>, mut out: Vec<(u64, u64)>) -> u64 {
     out.clear()
     let n = places.len()
@@ -508,7 +476,6 @@ priv fn merge_places(mut places: Vec<(u64, u64)>, mut out: Vec<(u64, u64)>) -> u
     }
     if !sorted {
         if n <= 128 {
-            // Avoid `Vec.sort_by` closure dispatch overhead on typical small report batches.
             for i in 1..n {
                 let key = places[i]
                 let j = i
@@ -545,8 +512,7 @@ priv fn merge_places(mut places: Vec<(u64, u64)>, mut out: Vec<(u64, u64)>) -> u
     exact
 }
 
-/// Each reset starts an independent phase. Parallelise non-overlapping phases
-/// across lanes in `reports.comp`; return the workgroup count to dispatch.
+/// Splits independent post-reset phases across lanes of `reports.comp`. Returns the workgroup count.
 priv fn append_cohort_directory(
     mut words: Vec<u64>,
     count: u64,
@@ -644,8 +610,7 @@ priv fn append_cohort_directory(
     ((lanes + 31) / 32).to_u32()
 }
 
-/// Write every report asked for. Must happen before the commands are
-/// submitted. No render pass may be open.
+/// Required before submission. No render pass may be open.
 pub fn Reports.write(
     mut r: Reports,
     mut g: Gpu,
@@ -657,7 +622,6 @@ pub fn Reports.write(
     if o.stats.enabled { o.stats.query_flushes += 1 }
     let command = g.command()?
     let count = r.rows.len() / ROW
-    // Isolated reset has no report and needs no staging or compute dispatch.
     if count == 1 && r.rows[0] == RESET && r.copies.is_empty() {
         r.arena.clear()
         let b = Barrier {}

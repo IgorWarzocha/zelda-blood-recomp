@@ -1,8 +1,5 @@
 namespace guest_lift
 
-// Extended direct lowerings: LSE atomics, MTE tag stores, SIMD immediate, system ops.
-// Mirrors `lifter/src/native/a64/extended.rs`.
-
 @overflow(wrap)
 fn decode_lse(pc: u64, w: u32) -> Option<Insn> {
     if (w & 0x3f20_0c00u32) != 0x3820_0000u32 {

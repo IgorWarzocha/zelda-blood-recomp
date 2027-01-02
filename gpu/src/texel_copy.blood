@@ -1,9 +1,5 @@
 namespace gpu
 
-// Copies between images and plain rows of texels.
-
-/// Copy part of an image to or from memory, where rows and slices are `rows.row`
-/// and `rows.slice` bytes apart.
 pub fn Recorder.copy_texels(
     mut r: Recorder,
     mut g: Gpu,
@@ -52,7 +48,6 @@ pub fn Recorder.copy_texels(
     }
 }
 
-/// Copy part of one image to another, in order with everything else.
 pub fn Recorder.copy_image(
     mut r: Recorder,
     mut g: Gpu,

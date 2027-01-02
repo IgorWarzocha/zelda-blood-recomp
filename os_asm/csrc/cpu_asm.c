@@ -1,5 +1,3 @@
-// Reads and writes of guest memory that other guest threads may see halfway.
-
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -8,12 +6,10 @@ uint32_t zasm_atomic_add32(uint64_t address, uint32_t value) {
     return __atomic_fetch_add((uint32_t *)address, value, __ATOMIC_ACQ_REL);
 }
 
-// Whether it held what was expected; says what it did hold.
 uint32_t zasm_swap32(uint64_t address, uint32_t *expected, uint32_t value) {
     return __atomic_compare_exchange_n((uint32_t *)address, expected, value, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
 }
 
-// Aligned words go over whole, as the guest's own accesses do.
 #define EACH(word)                                                              \
     for (; len >= sizeof(word) && at % sizeof(word) == 0; at += sizeof(word), bytes += sizeof(word), len -= sizeof(word))
 

@@ -1,10 +1,6 @@
 namespace kernel
 
-// Core `Kernel` state, SVC entry/dispatch (`entry.rs`), and continuation driving
-// (`drive.rs`) after the acting SVC releases the scheduler.
-// Mirrors `kernel/src/lib.rs`, `kernel/src/entry.rs`, and `kernel/src/drive.rs`.
-
-/// Exact continuations that can advance through the scheduler, kept sorted in creation order.
+/// Threads that settle can advance, in creation order.
 @derive(Eq, Show)
 pub struct ProgressQueue {
     priv ids: Vec<u64>
@@ -81,8 +77,6 @@ pub fn ProgressQueue.batch(pq: ProgressQueue) -> Vec<ThreadId> {
     out
 }
 
-/// Handle table, guest threads, fibers, virtual cores, wait queues, timers, and SVCs.
-/// Linear: must be explicitly released via `Kernel.close` or `Kernel.into_memory`.
 pub linear struct Kernel {
     pub threads: ThreadSet
     pub cores: VirtualCores
@@ -113,7 +107,6 @@ pub linear struct Kernel {
     pub last_break: Option<(u64, u32)>
 }
 
-/// Constructs a `Kernel` backed by a shared `memory.AddressSpace`.
 pub fn Kernel.with_shared_memory(
     move space: std.sync.Shared<std.sync.Mutex<memory.AddressSpace>>
 ) -> Kernel {
@@ -148,19 +141,15 @@ pub fn Kernel.with_shared_memory(
     }
 }
 
-/// Constructs a `Kernel` taking ownership of a `memory.AddressSpace`.
 pub fn Kernel.with_memory(move space: memory.AddressSpace) -> Kernel {
     let shared = std.sync.Shared.new_mutex<memory.AddressSpace>(move space)
     Kernel.with_shared_memory(move shared)
 }
 
-/// Returns another shared handle to the kernel's `memory.AddressSpace`.
 pub fn Kernel.shared_memory(k: Kernel) -> std.sync.Shared<std.sync.Mutex<memory.AddressSpace>> {
     k.words.share()
 }
 
-/// Consumes `Kernel`, releasing all native slots, virtual-core atomics, and closing guest memory
-/// when this is the final reference.
 pub fn Kernel.close(move k: Kernel) needs { platform.OsMem } {
     let Kernel { cores, words, native_horizon, native_returns, native_owners, .. } = move k
     Vec.drain_with(move native_returns) { move entry =>
@@ -174,12 +163,6 @@ pub fn Kernel.close(move k: Kernel) needs { platform.OsMem } {
     GuestWords.close(move words)
 }
 
-// ============================================================================
-// SVC entry (`entry.rs`)
-// ============================================================================
-
-/// Runs one supervisor call: checkpoints preemption/affinity, executes the body,
-/// settles parked continuations, and returns whether the caller returned, parked, or stopped.
 pub fn Kernel.call_svc(
     mut k: Kernel,
     caller: ThreadId,
@@ -306,11 +289,6 @@ priv fn Kernel.leave_body(mut k: Kernel, id: ThreadId) {
     k.threads.threads[idx].in_svc = false
 }
 
-// ============================================================================
-// Continuation driving (`drive.rs`)
-// ============================================================================
-
-/// Polls a parked thread, settling ready continuations and observing its return state.
 pub fn Kernel.poll(
     mut k: Kernel,
     id: ThreadId,
@@ -324,7 +302,6 @@ pub fn Kernel.poll(
     k.observe(id, mut regs)?
 }
 
-/// Advances kernel time monotonically to `now`, expiring waits/sleeps and settling continuations.
 pub fn Kernel.advance_to(
     mut k: Kernel,
     now: u64

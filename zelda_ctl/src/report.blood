@@ -1,7 +1,5 @@
 namespace zelda_ctl
 
-// Headline run verdict, baseline comparison, pinning, and listing (replaces `tools/zelda_report.py`).
-
 pub const SETTLE_S: f64 = 8.0
 
 @derive(Copy, Eq)
@@ -101,7 +99,7 @@ pub fn parse_present_times_into(line: str, mut out: Vec<u64>) {
     let p = pos + 4u64
     while p < line.len() {
         let c = line.byte(p)
-        if c == 93u8 { break } // ']'
+        if c == 93u8 { break }
         if c >= 48u8 && c <= 57u8 {
             let start = p
             while p < line.len() {
@@ -293,7 +291,6 @@ pub fn summarize_run(run_dir: str) -> RunSummary needs { std.sys.Fs } fails { Er
     let gs = load_gpu_samples(run_dir)
     let warnings: Vec<str> = []
 
-    // Map checkpoint `post-input-visual-return` elapsed time into present.counter ns.
     let settle_el = find_checkpoint_elapsed(run_dir, "post-input-visual-return").map { move x => x + SETTLE_S } ?? 0.0
     let start_ns: u64 = 0u64
     let end_ns: u64 = if !gl.counters.is_empty() { gl.counters[gl.counters.len() - 1u64].ns } else { 0u64 }
@@ -335,7 +332,6 @@ pub fn summarize_run(run_dir: str) -> RunSummary needs { std.sys.Fs } fails { Er
     let fps_min = if !rates.is_empty() { rates[0] } else { 0.0 }
     let frame_ms = if fps_mean > 0.0 { 1000.0 / fps_mean } else { 0.0 }
 
-    // Frame pacing intervals from `present.times`.
     let ivs: Vec<f64> = []
     let over_18: u64 = 0u64
     let over_25: u64 = 0u64
@@ -356,7 +352,6 @@ pub fn summarize_run(run_dir: str) -> RunSummary needs { std.sys.Fs } fails { Er
     let p99_ms = percentile_sorted(ivs.view_of(), 0.99)
     let max_ms = if !ivs.is_empty() { ivs[ivs.len() - 1u64] } else { 0.0 }
 
-    // GPU / memory summary over steady state.
     let vram_max: u64 = 0u64
     let gtt_max: u64 = 0u64
     let hwm_max: u64 = 0u64

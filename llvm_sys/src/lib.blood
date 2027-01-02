@@ -1,9 +1,7 @@
 namespace llvm_sys
 
-// Thin FFI wrapper over system libLLVM-23 C API (`csrc/llvm_shim.c`).
-// Marked `shareable` so parallel worker threads can build independent LLVMContexts concurrently.
+// Each thread must use its own LLVMContext.
 
-// LLVMIntPredicate
 pub const ICMP_EQ: i32 = 32
 pub const ICMP_NE: i32 = 33
 pub const ICMP_UGT: i32 = 34
@@ -15,7 +13,6 @@ pub const ICMP_SGE: i32 = 39
 pub const ICMP_SLT: i32 = 40
 pub const ICMP_SLE: i32 = 41
 
-// LLVMRealPredicate
 pub const FCMP_OEQ: i32 = 1
 pub const FCMP_OGT: i32 = 2
 pub const FCMP_OGE: i32 = 3
@@ -31,7 +28,6 @@ pub const FCMP_ULT: i32 = 12
 pub const FCMP_ULE: i32 = 13
 pub const FCMP_UNE: i32 = 14
 
-// LLVMAtomicOrdering
 pub const ORD_NOT_ATOMIC: i32 = 0
 pub const ORD_UNORDERED: i32 = 1
 pub const ORD_MONOTONIC: i32 = 2
@@ -40,7 +36,6 @@ pub const ORD_RELEASE: i32 = 5
 pub const ORD_ACQ_REL: i32 = 6
 pub const ORD_SEQ_CST: i32 = 7
 
-// LLVMAtomicRMWBinOp
 pub const RMW_XCHG: i32 = 0
 pub const RMW_ADD: i32 = 1
 pub const RMW_SUB: i32 = 2

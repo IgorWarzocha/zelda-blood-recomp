@@ -1,30 +1,21 @@
 namespace memory
 
-// 39-bit guest virtual address space types, layout geometry, permissions,
-// Horizon memory states/attributes, and GetInfo identifiers.
-
-/// Every guest-visible region lies below this (`RT_ADDRESS_LIMIT`, 2^39 = 512 GiB).
 pub const ADDRESS_LIMIT: u64 = 1u64 << 39
 
-/// Kernel region (`RT_KERNEL_BASE`): TLR, TLS, and host objects the guest reads.
+/// Holds thread-local storage and host objects the guest reads.
 pub const KERNEL_BASE_RAW: u64 = 0x70_1000_0000
 
-/// Byte length of the kernel region (`RT_KERNEL_SIZE`, 256 MiB).
 pub const KERNEL_SIZE: u64 = 0x1000_0000
 
-/// Synthetic host-function window (`RT_HOSTFN_BASE`). Never guest-accessible.
+/// Unmapped window of host function addresses. Must match HOST_BASE in guest_bridge.
 pub const HOSTFN_BASE_RAW: u64 = 0x70_2000_0000
 
-/// Byte length of the host-function window (`RT_HOSTFN_SIZE`, 1 MiB).
 pub const HOSTFN_SIZE: u64 = 0x10_0000
 
-/// Commit and query granularity (4 KiB).
 pub const PAGE_SIZE: u64 = 0x1000
 
-/// Bitmask for page-offset bits (`PAGE_SIZE - 1`).
 pub const PAGE_MASK: u64 = 0xfff
 
-// Horizon layout constants matching `memory/src/space/mod.rs`.
 pub const GIB: u64 = 1u64 << 30
 pub const LOW_SEARCH_FROM: u64 = 0x1_0000_0000
 pub const LOW_SIZE: u64 = 16u64 * GIB
@@ -44,7 +35,6 @@ pub const KMIN_SHIFT: u32 = 6
 pub const KCOMMIT: u64 = 0x1_0000
 pub const STACK_MAP_BOOK: u64 = MAX_STACK_MAPS * 24
 
-// GetInfo memory ids (`info_id` in `memory/src/lib.rs`).
 pub const INFO_ALIAS_REGION_ADDRESS: u32 = 2
 pub const INFO_ALIAS_REGION_SIZE: u32 = 3
 pub const INFO_HEAP_REGION_ADDRESS: u32 = 4
@@ -61,7 +51,6 @@ pub const INFO_TOTAL_NON_SYSTEM_MEMORY_SIZE: u32 = 21
 pub const INFO_USED_NON_SYSTEM_MEMORY_SIZE: u32 = 22
 pub const INFO_ALIAS_REGION_EXTRA_SIZE: u32 = 28
 
-/// Guest virtual address.
 @derive(Copy, Eq, Ord, Hash, Show)
 pub struct GuestAddr {
     pub raw: u64
@@ -87,7 +76,6 @@ pub fn GuestAddr.get(a: GuestAddr) -> u64 {
     a.raw
 }
 
-/// Half-open guest interval (`RtRange`).
 @derive(Copy, Eq, Hash, Show)
 pub struct Range {
     pub base: GuestAddr
@@ -98,8 +86,7 @@ pub fn Range.new(base: GuestAddr, size: u64) -> Range {
     Range { base, size }
 }
 
-/// One loaded module image (`RtLoaded` fields `mem_query` and `SetMemoryPermission` use).
-/// `text_end` and `data_off` are byte offsets from `base`. `size` includes bss.
+/// text_end and data_off are offsets from base.
 @derive(Eq, Hash, Show)
 pub struct ModuleImage {
     pub name: str
@@ -119,7 +106,6 @@ pub fn ModuleImage.clone_image(img: ModuleImage) -> ModuleImage {
     }
 }
 
-/// Regions of one guest address space (`RtGuestLayout`).
 @derive(Eq, Hash, Show)
 pub struct GuestLayout {
     pub aslr: Range
@@ -143,9 +129,6 @@ pub fn GuestLayout.duplicate(lay: GuestLayout) -> GuestLayout {
     }
 }
 
-/// Configurable geometry for placing a guest address space.
-/// `LayoutConfig.horizon()` matches the exact 39-bit Switch/Horizon layout.
-/// `LayoutConfig.compact()` fits easily in `platform.OsMem.Sim` for deterministic tests.
 @derive(Eq, Show)
 pub struct LayoutConfig {
     pub address_limit: u64
@@ -211,7 +194,6 @@ pub fn LayoutConfig.duplicate(cfg: LayoutConfig) -> LayoutConfig {
     }
 }
 
-/// Horizon memory state values this runtime reports.
 @derive(Copy, Eq, Hash, Show)
 pub enum MemoryState {
     Free
@@ -235,7 +217,6 @@ pub fn MemoryState.raw(s: MemoryState) -> u32 {
     }
 }
 
-/// Horizon permission values this runtime reports.
 @derive(Copy, Eq, Hash, Show)
 pub enum Permission {
     None
@@ -262,7 +243,6 @@ pub fn Permission.from_raw(raw: u32) -> Permission {
     }
 }
 
-/// Horizon memory attribute bits (`RtMemoryInfo.attr`).
 @derive(Copy, Eq, Hash, Show)
 pub struct MemoryAttr {
     pub raw: u32
@@ -272,12 +252,12 @@ pub fn MemoryAttr.none() -> MemoryAttr {
     MemoryAttr { raw: 0 }
 }
 
-/// Irreversible RELRO lock. The only attribute `SetMemoryAttribute` accepts here.
+/// Irreversible. The only attribute set_attribute accepts.
 pub fn MemoryAttr.permission_locked() -> MemoryAttr {
     MemoryAttr { raw: 16 }
 }
 
-/// `mem_query` reports this on a stack-map source (unmapped, still Normal).
+/// Reported on the source of a moved stack.
 pub fn MemoryAttr.stack_source() -> MemoryAttr {
     MemoryAttr { raw: 4 }
 }
@@ -290,7 +270,6 @@ pub fn MemoryAttr.get(a: MemoryAttr) -> u32 {
     a.raw
 }
 
-/// Horizon memory query record (`RtMemoryInfo`).
 @derive(Copy, Eq, Hash, Show)
 pub struct MemoryInfo {
     pub base: GuestAddr
@@ -302,7 +281,6 @@ pub struct MemoryInfo {
     pub device: u32
 }
 
-/// Result codes the memory SVCs return (`R_*` in `runtime/memory.c`).
 @derive(Copy, Eq, Hash, Show)
 pub struct SvcResult {
     pub raw: u32
@@ -312,7 +290,6 @@ pub fn SvcResult.ok() -> SvcResult {
     SvcResult { raw: 0 }
 }
 
-/// Misaligned address.
 pub fn SvcResult.invalid_address() -> SvcResult {
     SvcResult { raw: 0xcc01 }
 }
@@ -325,7 +302,6 @@ pub fn SvcResult.invalid_new_permission() -> SvcResult {
     SvcResult { raw: 0xd801 }
 }
 
-/// InvalidCurrentMemory.
 pub fn SvcResult.invalid_state() -> SvcResult {
     SvcResult { raw: 0xd401 }
 }
@@ -342,16 +318,11 @@ pub fn SvcResult.get(r: SvcResult) -> u32 {
     r.raw
 }
 
-/// Whether start-up has reserved the guest map.
 @derive(Copy, Eq, Hash, Show)
 pub enum Phase {
     Unreserved
     Reserved
 }
-
-// ============================================================================
-// Checked arithmetic, alignment, and little-endian byte helpers
-// ============================================================================
 
 pub fn checked_add_u64(a: u64, b: u64) -> Option<u64> {
     if a > std.u64.MAX - b {

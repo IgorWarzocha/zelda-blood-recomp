@@ -1,13 +1,11 @@
 namespace host
 
-// The SDK's sockets without a network. Only event descriptors work: the game's
-// libraries use them to wake their own threads.
+// Only eventfds work; the game's libraries use them to wake their own threads.
 
 @derive(Copy)
 enum NetworkCall {
     Start, Started, Stop, Error, SetError
     Event, EventRead, EventWrite, Read, Write, Close, Control, Poll
-    /// Calls that need a socket, which there never is.
     Socket, OnSocket, Resolve, Resolved, ResolverOption, Secure, Environment
 }
 
@@ -82,13 +80,12 @@ const POLL_OUT: u32 = 4
 const POLL_NVAL: u32 = 32
 const MOST_POLLED: u64 = 1024
 const NONBLOCK: u32 = 0x800
-/// The most an event descriptor counts to.
 const FULL: u64 = 0xffff_ffff_ffff_fffe
 
 const RESOLVER_AGAIN: u64 = 2
-/// No secure sessions: module 123, description 101.
+/// Module 123, description 101.
 const NOT_SECURE: u64 = 0xca7b
-/// No service environment: module 141, description 7.
+/// Module 141, description 7.
 const NO_ENVIRONMENT: u64 = 0xe8d
 
 const FIRST_DESCRIPTOR: u64 = 3
@@ -97,11 +94,9 @@ const DESCRIPTORS: u64 = 256
 @derive(Copy)
 struct Event {
     open: bool
-    /// Goes up when the descriptor is closed or reused, so that whoever waits
-    /// for the old one notices.
+    /// Bumped on open and close so waiters notice reuse.
     generation: u64
     count: u64
-    /// Reading takes one instead of all.
     by_one: bool
     flags: u32
 }
@@ -150,7 +145,6 @@ fn Network.open(mut n: Network, count: u64, flags: u32) -> Result<u64, u32> {
     .Err(EMFILE)
 }
 
-/// Add `value` to an event, or take from it. Nothing means it has to wait.
 fn Network.move_count(
     mut n: Network,
     descriptor: u32,
@@ -186,7 +180,6 @@ struct Polled {
     generation: u64
 }
 
-/// What is ready on each descriptor, or nothing if none is.
 fn Network.ready(n: Network, polled: [Polled]) -> Option<Vec<u32>> {
     let any = false
     let out: Vec<u32> = []
@@ -313,14 +306,12 @@ fn Host.network_call(h: Host, mut t: Thread, call: NetworkCall) -> u64 needs {
     }
 }
 
-/// Where this thread's error number is, which only the game's library knows.
 fn Host.error_address(h: Host, mut t: Thread) -> u64 needs {
     std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
 } fails { Halt } {
     h.call(mut t, h.sdk.error_address, [])?
 }
 
-/// Fail a call the way the C library does.
 fn Host.refuse(h: Host, mut t: Thread, why: u32) -> u64 needs {
     std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
 } fails { Halt } {
@@ -373,7 +364,6 @@ fn Host.poll(h: Host, mut t: Thread, address: u64, count: u64, limit_ms: u32) ->
         let generation = h.network.with { mut n => n.generation(descriptor) }
         polled.push(Polled { descriptor, wanted: ((word >> 32) & 0xffff).to_u32(), generation })
     }
-    // A negative limit waits for as long as it takes.
     let end: Option<u64> = if limit_ms < 0x8000_0000 { .Some(h.now() + limit_ms.to_u64() * 1_000_000) } else { .None }
     let found = h.until(mut t, end) { h.ready(polled) }?
     let ready: u64 = 0

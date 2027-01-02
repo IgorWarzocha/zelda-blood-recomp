@@ -196,8 +196,6 @@ fn Gen.native_half_minmax(mut g: Gen, word: Word, guard: Guard) -> () fails { Er
     g.write(.Reg { index: word.bits(16, 8).to_u8() }, packed, guard)
 }
 
-/// Packed-half predicate compare. `0x234` is a register, `0x434` an immediate
-/// pair, and `0x634` a constant buffer with the register form's B swizzle.
 fn Gen.native_half_setp(mut g: Gen, word: Word) -> () fails { Error } {
     let opcode = word.opcode()
     let combine = word.bits(69, 2)

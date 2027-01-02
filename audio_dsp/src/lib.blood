@@ -1,12 +1,5 @@
 namespace audio_dsp
 
-// Pure Blood DSP kernels for Switch AudioRenderer (audren):
-// - DSP-ADPCM 8-byte (14-sample) frame decoder & single-nibble stepper
-// - Direct Form II Transposed & Direct Form I biquad filters (single and 4-lane batched)
-// - AVX2 f32x8 SIMD bus accumulation with exact mul-add matching scalar mixer
-//
-// Zero heap allocations on every hot function.
-
 @repr(C) @derive(Copy, Eq)
 pub struct AdpcmCursor {
     pub h1: i16
@@ -49,7 +42,6 @@ priv fn clamp_i16(v: i64) -> i16 {
     }
 }
 
-/// Decodes one DSP-ADPCM nibble matching `audio::adpcm::step_nibble` bit-for-bit.
 @overflow(wrap)
 @inline(always)
 pub fn adpcm_step_nibble(
@@ -77,9 +69,6 @@ pub fn adpcm_step_nibble(
     decoded
 }
 
-/// Decodes one 8-byte DSP-ADPCM frame into 14 `i16` samples, matching
-/// `gc_adpcm::Dsp::decode_frame` and `audio::adpcm::step_nibble` exactly.
-/// Strips bit 7 of the predictor byte (matches `frame[0] &= 0x7f`).
 @overflow(wrap)
 pub fn adpcm_decode_frame(
     mut cursor: AdpcmCursor,
@@ -120,8 +109,6 @@ pub fn adpcm_decode_frame(
     cursor.h2 = h2.to_i16()
 }
 
-/// Applies Direct Form II Transposed biquad filter in place.
-/// Exact match to `biquad::DirectForm2Transposed::run`.
 @overflow(wrap)
 pub fn biquad_apply_in_place(
     mut state: BiquadState,
@@ -148,7 +135,6 @@ pub fn biquad_apply_in_place(
     state.s2 = s2
 }
 
-/// Applies one sample of a Direct Form I biquad filter.
 @inline(always)
 pub fn biquad_df1_step(mut state: BiquadDf1State, c: BiquadCoeffs, x: f32) -> f32 {
     let y = c.b0 * x + c.b1 * state.x1 + c.b2 * state.x2 - c.a1 * state.y1 - c.a2 * state.y2
@@ -159,7 +145,6 @@ pub fn biquad_df1_step(mut state: BiquadDf1State, c: BiquadCoeffs, x: f32) -> f3
     y
 }
 
-/// Steps 4 independent Direct Form I biquad filters in one FFI call (FDN reverb damping bank).
 @overflow(wrap)
 pub fn biquad_df1_step_4(
     mut states: [BiquadDf1State],
@@ -175,7 +160,6 @@ pub fn biquad_df1_step_4(
     }
 }
 
-/// Applies Direct Form II Transposed biquad filter from `input` into `output`.
 @overflow(wrap)
 pub fn biquad_apply_into(
     mut state: BiquadState,
@@ -204,7 +188,6 @@ pub fn biquad_apply_into(
     state.s2 = s2
 }
 
-/// Accumulates `dst[i] += src[i] * gain` using AVX2 `f32x8` SIMD with scalar tail.
 @overflow(wrap)
 pub fn mix_accumulate_f32(mut dst: [f32], src: [f32], gain: f32) {
     if gain == 0.0f32 {
@@ -228,8 +211,6 @@ pub fn mix_accumulate_f32(mut dst: [f32], src: [f32], gain: f32) {
     }
 }
 
-/// Mixes `src` across `bus_count` consecutive destination buses starting at `base_bus`
-/// using AVX2 `f32x8` SIMD in a single FFI call.
 @overflow(wrap)
 pub fn mix_accumulate_buses_f32(
     mut buf: [f32],

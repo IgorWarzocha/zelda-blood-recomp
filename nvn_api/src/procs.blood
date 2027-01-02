@@ -1,8 +1,5 @@
 namespace nvn_api
 
-// Every call the game can make, by name. A name is looked up once, when the
-// game asks for the function.
-
 @derive(Copy, Eq, Show)
 pub enum CommandCall {
     AddCommandMemory
@@ -132,7 +129,6 @@ pub enum CommandCall {
     WaitSync
 }
 
-/// The command buffer call the game knows as `name`.
 const COMMAND_CALLS: [(str, CommandCall); 125] = [
     ("nvnCommandBufferAddCommandMemory", .AddCommandMemory),
     ("nvnCommandBufferAddControlMemory", .AddControlMemory),

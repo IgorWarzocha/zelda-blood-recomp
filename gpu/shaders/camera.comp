@@ -1,6 +1,4 @@
-// GPU-visible guest camera capture for FSR, including GPU-written uniforms.
-// Produces the exact 56-word Camera buffer read by `scene.comp`. Matrices use
-// the guest's [-W, +W] clip Z.
+// Output layout must match Camera in scene.comp. Guest clip Z is [-W, +W].
 #version 460
 #extension GL_EXT_buffer_reference : require
 layout(local_size_x = 1) in;
@@ -94,16 +92,13 @@ void main() {
     vec2 size = vec2(p.width, p.height);
     vec2 jitter = valid ? vec2(-cur_rows[7].z, cur_rows[8].z) * size * 0.5 : vec2(0.0);
     vec2 old_jitter = reset ? jitter : vec2(-prev_rows[7].z, prev_rows[8].z) * size * 0.5;
-    // On reset (cut or invalid camera), zero old_clip_from_world so scene.comp
-    // sees `then.w == 0.0 <= 1e-8` and rejects every pixel's history even when
-    // recording ahead passes `history = 1`.
+    // A zero matrix makes scene.comp reject all history even if history = 1.
     mat4 old_clip = reset ? mat4(0.0) : clip_of(true);
     mat4 old_from_current = reset ? mat4(0.0) : (old_clip * inverse_now);
     vec4 old_eye_in_clip = reset
         ? vec4(0.0)
         : (now * vec4(prev_rows[11].w, prev_rows[12].w, prev_rows[13].w, 1.0));
 
-    // Exact 56-word layout expected by gpu/shaders/scene.comp.
     for (uint c = 0; c < 4; c++) {
         for (uint r = 0; r < 4; r++) {
             put(c * 4u + r, inverse_now[c][r]);

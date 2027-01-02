@@ -1,13 +1,9 @@
 namespace fs
 
-// Guest `nn::fs` results and host failures that the guest runtime would abort on.
-
 pub const FS_PATH_NOT_FOUND: u32 = 0x202
 pub const FS_ALREADY_EXISTS: u32 = 0x402
 pub const FS_NOT_EMPTY: u32 = 0x1002
-/// RomFS open with any mode other than read.
 pub const FS_UNSUPPORTED_OPEN: u32 = 0x6402
-/// RomFS rejected a handle, offset, or argument.
 pub const FS_INVALID: u32 = 0xe402
 pub const FS_TARGET_NOT_FOUND: u32 = 0x7d402
 pub const FS_INVALID_ARGUMENT: u32 = 0x2ee202
@@ -15,7 +11,6 @@ pub const FS_INVALID_PATH: u32 = 0x2ee602
 pub const FS_OPEN_MODE: u32 = 0x307402
 pub const FS_APPEND_REQUIRED: u32 = 0x2f5e02
 
-/// Guest `nn::fs` result. Zero is success. Unknown codes stay intact.
 @derive(Copy, Eq)
 pub struct FsResult {
     pub raw: u32
@@ -36,7 +31,6 @@ pub fn FsResult.invalid_path() -> FsResult { FsResult { raw: FS_INVALID_PATH } }
 pub fn FsResult.open_mode() -> FsResult { FsResult { raw: FS_OPEN_MODE } }
 pub fn FsResult.append_required() -> FsResult { FsResult { raw: FS_APPEND_REQUIRED } }
 
-/// Why a host operation stopped outside the guest result codes.
 @derive(Copy, Eq)
 pub enum HostFault {
     NoProfile,
@@ -68,7 +62,6 @@ impl std.Show for HostFault {
     }
 }
 
-/// Failure of one `nn::fs` call.
 @derive(Copy, Eq)
 pub enum CallError {
     Guest(FsResult),

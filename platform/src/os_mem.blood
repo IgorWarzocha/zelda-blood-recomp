@@ -1,19 +1,14 @@
 namespace platform
 
-// Memory from Linux, mapped and unmapped by hand.
-
-// Linux protection flags.
 pub const PROT_NONE: i32 = 0
 pub const PROT_READ: i32 = 1
 pub const PROT_WRITE: i32 = 2
-// Linux mmap flags.
 pub const MAP_SHARED: i32 = 1
 pub const MAP_PRIVATE: i32 = 2
 pub const MAP_ANONYMOUS: i32 = 32
 pub const MAP_NORESERVE: i32 = 16384
 pub const MAP_FIXED_NOREPLACE: i32 = 1048576
 
-// Linux madvise constants.
 pub const MADV_NORMAL: i32 = 0
 pub const MADV_RANDOM: i32 = 1
 pub const MADV_SEQUENTIAL: i32 = 2
@@ -22,11 +17,9 @@ pub const MADV_DONTNEED: i32 = 4
 pub const MADV_FREE: i32 = 8
 pub const MADV_REMOVE: i32 = 9
 
-// Linux memfd_create flags.
 pub const MFD_CLOEXEC: u32 = 1
 pub const MFD_ALLOW_SEALING: u32 = 2
 
-/// Page protection bitmask.
 @derive(Copy, Eq, Show)
 pub struct Prot {
     pub bits: i32
@@ -44,7 +37,6 @@ pub fn Prot.read_write() -> Prot {
     Prot { bits: PROT_READ | PROT_WRITE }
 }
 
-/// Virtual memory advice (`madvise`).
 @derive(Copy, Eq, Show)
 pub enum Advice {
     Normal
@@ -68,7 +60,6 @@ pub fn Advice.to_raw(a: Advice) -> i32 {
     }
 }
 
-/// Owned virtual-memory mapping.
 pub linear struct MemMapping {
     priv base: u64
     priv size: u64
@@ -83,7 +74,6 @@ pub fn MemMapping.len(m: MemMapping) -> u64 {
     m.size
 }
 
-/// Owned anonymous memory file descriptor (`memfd_create`).
 pub linear struct MemFd {
     priv raw_fd: i32
 }
@@ -92,7 +82,6 @@ pub fn MemFd.raw(fd: MemFd) -> i32 {
     fd.raw_fd
 }
 
-/// Raw Linux virtual-memory C shim bindings.
 pub shareable extern service OsMemRaw {
     fn mmap(addr_hint: u64, len: u64, prot: i32, flags: i32, fd: i32, offset: i64, mut err: i32) -> u64 = "zplat_mmap"
     fn munmap(addr: u64, len: u64) -> i32 = "zplat_munmap"
@@ -105,7 +94,6 @@ pub shareable extern service OsMemRaw {
     fn seal_size(fd: i32) -> i32 = "zplat_seal_size"
 }
 
-/// Virtual memory operations.
 pub shareable service OsMem {
     fn map(hint: Address, len: u64, prot: Prot, flags: i32) -> MemMapping fails { Error }
     fn map_fd(hint: Address, len: u64, prot: Prot, flags: i32, fd: MemFd, offset: u64) -> MemMapping fails { Error }
@@ -115,10 +103,9 @@ pub shareable service OsMem {
     fn memfd_create(name: str, flags: u32) -> MemFd fails { Error }
     fn memfd_resize(fd: MemFd, len: u64) -> () fails { Error }
     fn memfd_close_quiet(move fd: MemFd)
-    /// Fix the size of a file made with `MFD_ALLOW_SEALING`.
+    /// Requires `MFD_ALLOW_SEALING`.
     fn memfd_seal_size(fd: MemFd) -> () fails { Error }
-    /// Read from an open file straight to `address`, which must stay writable
-    /// meanwhile. Gives how much there was, at most `len`.
+    /// `address` must stay mapped and writable during the read.
     fn read_file(fd: i32, offset: u64, address: u64, len: u64) -> u64 fails { Error }
 }
 

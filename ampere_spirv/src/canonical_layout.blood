@@ -1,8 +1,6 @@
 namespace ampere_spirv
 
-// Source-owned layouts for runtime sampled arrays and fixed compute outputs.
-// Preparation and live draws derive the same declaration, so their artifact keys
-// agree whatever a draw binds. Mirrors Rust `interface/images/canonical.rs`.
+// Derived from source alone, so preparation and live draws agree on artifact keys.
 
 @derive(Copy, Eq)
 pub enum CanonicalSampledDomain {
@@ -16,7 +14,7 @@ pub struct CanonicalSampledLayout {
     pub sampler: Option<SamplerBinding>
 }
 
-/// The one image an authored compute pass writes, by offset in its C0 tables.
+/// Slots are byte offsets in the C0 tables.
 priv struct FixedComputeImage {
     float_slots: Vec<u32>
     uint_slot: Option<u32>
@@ -31,7 +29,6 @@ priv fn fixed_output(move float_slots: Vec<u32>, image_slot: u32, component: Sca
     .Some(FixedComputeImage { float_slots, uint_slot: .None, image_slot, component, format, opcode: 0xb9b, access: ACCESS_WRITE })
 }
 
-/// Component a texture slot is sampled with, if the pass declares the slot.
 priv fn FixedComputeImage.sampled(fixed: FixedComputeImage, driver: DriverLayout, usage: ImageUse) -> Option<Scalar> {
     let .Constant { bank, byte } = usage.handle else {
         return .None
@@ -59,14 +56,14 @@ priv fn fixed_compute_image(program: ProgramInfo) -> Option<FixedComputeImage> {
     let images = driver.images.to_u32()
     match (driver.uniform_buffers.to_u32(), driver.storage_buffers.to_u32()) {
         (0, 0) => if textures == 3 && images == 1 {
-            // Supplemental output. 37 is R8G8B8A8_UNORM.
+            // R8G8B8A8_UNORM
             fixed_output([8, 16], 0, .Float, 37)
         } else if textures == 6 && images == 3 && agl {
             fixed_output([24, 40], 16, .Uint, 98)
         } else {
             .None
         }
-        // Primary intermediate. 64 is A2B10G10R10_UNORM_PACK32.
+        // A2B10G10R10_UNORM_PACK32
         (0, 4) => if textures == 5 && images == 1 { fixed_output([32], 0, .Float, 64) } else { .None }
         (0, 3) => if textures == 4 && images == 2 {
             fixed_output([0, 24], 8, .Float, 37)
@@ -77,8 +74,7 @@ priv fn fixed_compute_image(program: ProgramInfo) -> Option<FixedComputeImage> {
         }
         // AGL NDSR classifier intermediate.
         (0, 10) => if textures == 4 && images == 1 && agl { fixed_output([24], 0, .Uint, 81) } else { .None }
-        // The NDSR resolve reads the classifier's unsigned image at slot 4 and
-        // the normalized LUT at slot 6; it reduces into an R32_UINT alias.
+        // NDSR resolve: reads the classifier's unsigned image and a normalized LUT, reduces into R32_UINT.
         (11, 9) => if textures == 7 && images == 2 && agl {
             .Some(FixedComputeImage {
                 float_slots: [48]
@@ -96,9 +92,7 @@ priv fn fixed_compute_image(program: ProgramInfo) -> Option<FixedComputeImage> {
     }
 }
 
-/// Handle slots of compute passes which bind their image table directly in C0.
-/// One declaration per used slot, never per format: a program may operate on
-/// differently formatted ping-pong images.
+/// One declaration per slot, not per format, since a program may ping-pong between formats.
 priv fn uses_slot_images(program: ProgramInfo, typed: [ImageUse]) -> bool {
     let driver = program.driver
     if program.stage != .Compute || !(driver.kind is .Compute) || driver.images == 0 || driver.images > 4 {
@@ -117,7 +111,6 @@ priv fn uses_slot_images(program: ProgramInfo, typed: [ImageUse]) -> bool {
     false
 }
 
-/// C0 byte offset of an 8-byte handle within a table of `count` entries.
 priv fn table_byte(usage: ImageUse, start: u32, count: u32) -> Option<u32> {
     let .Constant { bank, byte } = usage.handle else {
         return .None
@@ -134,7 +127,7 @@ priv fn add_slot_image(mut slots: std.BTreeMap<u32, ImageBinding>, byte: u32, us
         5 => .D3
         _ => return false
     }
-    // Full surface loads and stores only: never declare an atomic unformatted.
+    // SULD and SUST only; atomics must not be unformatted.
     let load = usage.opcode == 0xb97 && usage.access == ACCESS_READ
     let store = usage.opcode == 0xb9b && usage.access == ACCESS_WRITE
     if !load && !store {
@@ -289,7 +282,6 @@ pub fn CanonicalSampledLayout.for_domain(
         else { .Equal }
     }
 
-    // The fixed domain applies only when the pass really stores its output.
     let fixed: Option<FixedComputeImage> = if stores.is_empty() { .None } else { declared }
     if fixed is .Some(output) {
         for key in dim_keys {

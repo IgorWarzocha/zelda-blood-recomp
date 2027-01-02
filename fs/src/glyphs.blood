@@ -1,19 +1,11 @@
 namespace fs
 
-// Dynamic on-screen button prompt glyph patching for RomFS:
-// - `Font2/Scalable/External.Nin_Ounce_NVN2.bfotf.zs` (all 10 vector glyphs)
-// - `UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2.bntx.zs`
-//   (`KeyTexFont{A,B,X,Y}_00` and `OcarinaButton{A,B,X,Y}_00`)
-//
-// Patched files are cached under `<profile>/cache/glyphs/` keyed by the active
-// 10-slot mapping and overlaid onto `RomFs` at startup.
-
 priv const ZSDIC_PACK: str = "Pack/ZsDic.pack.zs"
 priv const EXTERNAL_FONT: str = "Font2/Scalable/External.Nin_Ounce_NVN2.bfotf.zs"
 priv const COMMON_BNTX: str = "UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2.bntx.zs"
 
 priv const BFOTF_MAGIC: [u8; 4] = [0x7Fu8, 0x9A, 0x02, 0x18]
-/// Private-use codepoints in `External.bfotf` for `[A, B, X, Y, L, R, ZL, ZR, +, -]`.
+/// Private-use codepoints in External.bfotf for A, B, X, Y, L, R, ZL, ZR, +, -.
 priv const BUTTON_CODEPOINTS: [u16; 10] = [
     0xE040, 0xE041, 0xE042, 0xE043, 0xE044, 0xE045, 0xE046, 0xE047, 0xE04B, 0xE04C
 ]
@@ -48,9 +40,7 @@ priv fn tag_of(slots: [u8; 10], count: u64) -> str {
     out
 }
 
-/// Overlay remapped button prompt glyphs onto `rom` when `slots` differs from
-/// the Switch default `[0..9]` or when Xbox shoulder/trigger/system glyphs are
-/// requested. Errors are logged and left non-fatal so startup falls back cleanly.
+/// slots[i] is the index of the glyph shown for button i, in BUTTON_CODEPOINTS order.
 pub fn apply_button_glyphs(
     mut rom: RomFs,
     profile_dir: str,
@@ -194,10 +184,6 @@ priv fn build_and_write_common_bntx(
     write_zstd_raw_frame_file(path, bntx.view_of())?
 }
 
-// ============================================================================
-// Binary helpers (big-endian & little-endian)
-// ============================================================================
-
 priv fn u16_be(b: [u8], at: u64) -> u16 fails { GlyphError } {
     if at + 2 > b.len() { fail .BadFormat { why: "unexpected EOF reading u16_be" } }
     (b[at].to_u16() << 8) | b[at + 1].to_u16()
@@ -251,10 +237,6 @@ priv fn tag_eq(b: [u8], at: u64, tag: str) -> bool {
     true
 }
 
-// ============================================================================
-// Little-endian SARC reader (for `Pack/ZsDic.pack.zs`)
-// ============================================================================
-
 priv fn sarc_extract(sarc: [u8], target: str) -> Vec<u8> fails { GlyphError } {
     if !tag_eq(sarc, 0, "SARC") { fail .BadFormat { why: "bad SARC magic" } }
     let hdr_len = u16_le(sarc, 4)?.to_u64()
@@ -294,10 +276,6 @@ priv fn sarc_extract(sarc: [u8], target: str) -> Vec<u8> fails { GlyphError } {
     }
     fail .BadFormat { why: "SARC entry $target not found" }
 }
-
-// ============================================================================
-// Nintendo BFOTF XOR wrapper & OpenType `cmap` Format 4 remapper
-// ============================================================================
 
 priv fn bfotf_decode(raw: [u8]) -> ([u8; 4], Vec<u8>) fails { GlyphError } {
     if raw.len() < 8 { fail .BadFormat { why: "bfotf too short" } }
@@ -359,8 +337,7 @@ priv fn sfnt_checksum(data: [u8]) -> u32 {
     sum
 }
 
-// Xbox Type 2 CharStrings matching External.bfotf's exact bumper, trigger, and
-// circle outlines & stroke weight (`LB`, `RB`, `LT`, `RT`, `Menu`, `View`).
+// CFF Type 2 CharStrings drawn to fit External.bfotf.
 priv const XBOX_GLYPH_LB: [u8; 175] = [
     0xf9, 0x64, 0xf7, 0x68, 0xf7, 0x40, 0x15, 0xf7, 0x8e, 0xb7, 0xfb, 0x66, 0xe4, 0x63, 0x07, 0xf7,
     0x1d, 0xf6, 0x15, 0x8d, 0x85, 0x85, 0x8d, 0x84, 0x1b, 0x5b, 0x44, 0xb6, 0x06, 0x99, 0x96, 0x8e,
@@ -448,9 +425,6 @@ priv fn cff_read_index(cff: [u8], off: u64) -> (u64, Vec<(u64, u64)>) fails { Gl
     (base + offs[count], items)
 }
 
-/// Replace `L, R, ZL, ZR, +, -` (gids `10, 11, 12, 13, 17, 18`) in the CFF
-/// `CharStrings` INDEX with Xbox `LB, RB, LT, RT, Menu, View` vector outlines
-/// and adjust the `Private` DICT offset in `TopDICT`.
 priv fn patch_cff_xbox_glyphs(cff: [u8]) -> Vec<u8> fails { GlyphError } {
     if cff.len() < 4 { fail .BadFormat { why: "CFF too short" } }
     let hdr_size = cff[2].to_u64()
@@ -459,9 +433,9 @@ priv fn patch_cff_xbox_glyphs(cff: [u8]) -> Vec<u8> fails { GlyphError } {
     if top_items.is_empty() { fail .BadFormat { why: "CFF missing TopDICT" } }
     let (td_start, td_end) = top_items[0]
 
-    // Parse TopDICT to find CharStrings offset (op 17) and Private offset (op 18).
+    // TopDICT op 17 is the CharStrings offset and op 18 the Private DICT.
     let cs_off_opt: Option<u64> = .None
-    let priv_off_opt: Option<(u64, u64)> = .None // (value, pos_of_1c_byte)
+    let priv_off_opt: Option<(u64, u64)> = .None  // (offset, position of its int16 operand)
     let operands: Vec<(i64, u64)> = []
     let pos = td_start
     while pos < td_end {
@@ -477,7 +451,7 @@ priv fn patch_cff_xbox_glyphs(cff: [u8]) -> Vec<u8> fails { GlyphError } {
             operands.push((raw, pos))
             pos += 5
         } else if b == 30 {
-            // BCD real: skip nibbles until 0xf
+            // BCD real number, ended by a 0xf nibble.
             pos += 1
             while pos < td_end {
                 let nib = cff[pos]
@@ -522,7 +496,7 @@ priv fn patch_cff_xbox_glyphs(cff: [u8]) -> Vec<u8> fails { GlyphError } {
         fail .BadFormat { why: "CFF CharStrings layout unexpected" }
     }
 
-    // Build replacement CharStrings payload and offsets.
+    // Glyph ids 10 to 13, 17 and 18 are L, R, ZL, ZR, + and - in External.bfotf.
     let count = cs_items.len()
     let data_buf = Vec.with_capacity<u8>((cs_end - cs_off) + 512)
     let rel_offs = Vec.with_capacity<u64>(count + 1)
@@ -548,7 +522,7 @@ priv fn patch_cff_xbox_glyphs(cff: [u8]) -> Vec<u8> fails { GlyphError } {
     let out = Vec.with_capacity<u8>(cff.len() + 512)
     for i in 0..cs_off { out.push(cff[i]) }
     push_u16_be(mut out, count.to_u16())
-    out.push(2u8) // offSize = 2
+    out.push(2u8)  // offSize
     for o in rel_offs { push_u16_be(mut out, o.to_u16()) }
     for b in data_buf { out.push(b) }
     let new_cs_end = out.len()
@@ -562,16 +536,12 @@ priv fn patch_cff_xbox_glyphs(cff: [u8]) -> Vec<u8> fails { GlyphError } {
     out
 }
 
-/// Minimal 84-byte OpenType `name` table (`External` / `Regular`, sharing UTF-16BE
-/// strings) that reclaims 440 bytes from copyright strings so Xbox CFF additions
-/// stay strictly below the original 14,568-byte BFOTF ResourceSizeTable size.
+/// Shrinking this table keeps the patched font within its ResourceSizeTable budget.
 priv fn minimal_name_table() -> Vec<u8> {
     let out = Vec.with_capacity<u8>(84)
-    // Header: format=0, count=4, stringOffset=54
     push_u16_be(mut out, 0u16)
     push_u16_be(mut out, 4u16)
     push_u16_be(mut out, 54u16)
-    // 4 NameRecords (pid=3, eid=1, lid=0x0409): nid 1/4/6 -> "External"(0,16), nid 2 -> "Regular"(16,14)
     let recs: [(u16, u16, u16); 4] = [(1, 16, 0), (2, 14, 16), (4, 16, 0), (6, 16, 0)]
     for (nid, len, off) in recs {
         push_u16_be(mut out, 3u16)
@@ -658,9 +628,7 @@ priv fn patch_otf_font(otf: [u8], slots: [u8; 10], xbox_style: bool) -> Vec<u8> 
     let btn_max: u16 = BUTTON_CODEPOINTS[9]
     let btn_count = (btn_max - btn_min + 1).to_u64()
 
-    // Rebuild segments, splitting only `btn_min..=btn_max` (13 codepoints) into a
-    // glyphIdArray segment so the resulting cmap stays compact (126 B vs 242 B),
-    // reclaiming 116 B that offsets the Xbox CFF outline additions under RSTB.
+    // Only the button range gets a glyphIdArray, to save space in the font budget.
     let seg_starts = Vec.new<u16>()
     let seg_ends = Vec.new<u16>()
     let seg_deltas = Vec.new<u16>()
@@ -739,7 +707,7 @@ priv fn patch_otf_font(otf: [u8], slots: [u8; 10], xbox_style: bool) -> Vec<u8> 
     }
     for k in 0..btn_count { push_u16_be(mut new_f4, gids[k]) }
 
-    // Emit compact Unicode-only cmap (pid=0/eid=3 + pid=3/eid=1 sharing Format 4).
+    // Both encoding records share one Format 4 subtable at offset 20.
     let new_cmap = Vec.with_capacity<u8>(20 + new_f4.len())
     push_u16_be(mut new_cmap, 0u16)
     push_u16_be(mut new_cmap, 2u16)
@@ -770,9 +738,8 @@ priv fn patch_otf_font(otf: [u8], slots: [u8; 10], xbox_style: bool) -> Vec<u8> 
         .None
     }
 
-    // Tightly repack all OTF tables in ascending original offset order (4-byte aligned)
-    // so reclaimed cmap/name space offsets Xbox CFF additions and stays inside RSTB.
-    let order = Vec.with_capacity<(u64, u64)>(num_tables) // (orig_off, dir_rec_off)
+    // Repack tightly so space saved in cmap and name offsets the larger CFF table.
+    let order = Vec.with_capacity<(u64, u64)>(num_tables)  // (original offset, directory record)
     for i in 0..num_tables {
         let rec = 12 + i * 16
         let off = u32_be(otf, rec + 8)?.to_u64()
@@ -820,10 +787,6 @@ priv fn patch_otf_font(otf: [u8], slots: [u8; 10], xbox_style: bool) -> Vec<u8> 
     put_u32_be(mut out, new_head_off + 8, 0xB1B0_AFBAu32.wrapping_sub(total))
     out
 }
-
-// ============================================================================
-// BNTX face-button texture swap (`KeyTexFont{A,B,X,Y}_00` & `OcarinaButton{A,B,X,Y}_00`)
-// ============================================================================
 
 priv fn face_slot_of(name: [u8], prefix: str, suffix: str) -> Option<u64> {
     let pb = std.bytes.of_str(prefix)
@@ -912,13 +875,9 @@ priv fn patch_common_bntx(mut bntx: Vec<u8>, slots: [u8; 10]) fails { GlyphError
     }
 }
 
-// ============================================================================
-// RFC 8878 uncompressed raw-block Zstd frame writer (fast write & decode)
-// ============================================================================
-
 priv fn zstd_raw_frame_header(payload_len: u64) -> [u8; 10] {
     let len = payload_len.to_u32()
-    // Magic (4) + FHD 0x80 (4-byte FCS, Window_Descriptor present) + Window 0x40 (256 KiB) + FCS (4).
+    // 0x80 selects a 4-byte content size. 0x40 selects a 256 KiB window.
     [
         0x28u8, 0xB5, 0x2F, 0xFD,
         0x80u8,
@@ -999,10 +958,6 @@ priv fn write_zstd_raw_frame_file(path: str, payload: [u8]) needs { std.sys.Fs }
     }
 }
 
-// ============================================================================
-// Unit tests
-// ============================================================================
-
 test "bfotf XOR encode and decode round-trips cleanly" {
     let key: [u8; 4] = [0xA6, 0x01, 0x85, 0x02]
     let otf: Vec<u8> = [0x4F, 0x54, 0x54, 0x4F, 0x00, 0x01, 0x00, 0x10, 0x12, 0x34, 0x56, 0x78, 0x9A]
@@ -1013,18 +968,15 @@ test "bfotf XOR encode and decode round-trips cleanly" {
 }
 
 test "raw-block Zstd frame round-trips via std.compress.zstd.decompress" {
-    // Empty
     let empty_frame = encode_zstd_raw_frame([])
     let dec_empty = std.compress.zstd.decompress(empty_frame.view_of(), 1024)?
     assert dec_empty.is_empty()
 
-    // Small single-block
     let small = std.bytes.of_str("Hello Hyrule button glyphs!")
     let small_frame = encode_zstd_raw_frame(small.view_of())
     let dec_small = std.compress.zstd.decompress(small_frame.view_of(), 1024)?
     assert dec_small == small
 
-    // Multi-block (> 256 KiB, 3 blocks)
     let big = Vec.with_capacity<u8>(300_000)
     for i in 0..300_000u64 { big.push(((i * 31 + 7) & 0xff).to_u8()) }
     let big_frame = encode_zstd_raw_frame(big.view_of())
@@ -1033,41 +985,31 @@ test "raw-block Zstd frame round-trips via std.compress.zstd.decompress" {
 }
 
 test "patch_otf_cmap remaps button codepoints and preserves valid OTF checksum" {
-    // Build minimal synthetic OTF with 2 tables: `cmap` and `head`.
-    // Format 4 subtable with 2 segments: 0xE040..0xE04C (delta = 8134) and 0xFFFF..0xFFFF (delta = 1).
+    // cmap with one Format 4 segment 0xE040..0xE04C and the 0xFFFF terminator.
     let cmap = Vec.new<u8>()
-    // cmap header: ver=0, nsub=1, pid=3, eid=1, off=12
     push_u16_be(mut cmap, 0); push_u16_be(mut cmap, 1)
     push_u16_be(mut cmap, 3); push_u16_be(mut cmap, 1)
     cmap.push(0); cmap.push(0); cmap.push(0); cmap.push(12)
-    // Format 4 header (segCount=2, len = 16 + 8*2 = 32)
     push_u16_be(mut cmap, 4); push_u16_be(mut cmap, 32); push_u16_be(mut cmap, 0)
     push_u16_be(mut cmap, 4); push_u16_be(mut cmap, 4); push_u16_be(mut cmap, 1); push_u16_be(mut cmap, 0)
-    // endCodes
     push_u16_be(mut cmap, 0xE04C); push_u16_be(mut cmap, 0xFFFF)
-    // reservedPad
     push_u16_be(mut cmap, 0)
-    // startCodes
     push_u16_be(mut cmap, 0xE040); push_u16_be(mut cmap, 0xFFFF)
-    // idDeltas (8134 maps 0xE040 -> 6)
+    // 8134 maps 0xE040 to glyph 6.
     push_u16_be(mut cmap, 8134); push_u16_be(mut cmap, 1)
-    // idRangeOffsets
     push_u16_be(mut cmap, 0); push_u16_be(mut cmap, 0)
 
     let head = Vec.filled(56, 0u8)
     let otf = Vec.new<u8>()
-    // sfnt header (12) + 2 table records (32) = 44
     otf.push(0x4F); otf.push(0x54); otf.push(0x54); otf.push(0x4F)
     push_u16_be(mut otf, 2); push_u16_be(mut otf, 32); push_u16_be(mut otf, 1); push_u16_be(mut otf, 0)
     let cmap_off: u32 = 44
     let head_off: u32 = 44 + cmap.len().to_u32()
-    // cmap record
     otf.push('c'); otf.push('m'); otf.push('a'); otf.push('p')
     for _ in 0..12 { otf.push(0) }
     put_u32_be(mut otf, 16, sfnt_checksum(cmap.view_of()))
     put_u32_be(mut otf, 20, cmap_off)
     put_u32_be(mut otf, 24, cmap.len().to_u32())
-    // head record
     otf.push('h'); otf.push('e'); otf.push('a'); otf.push('d')
     for _ in 0..12 { otf.push(0) }
     put_u32_be(mut otf, 32, 0)
@@ -1076,22 +1018,19 @@ test "patch_otf_cmap remaps button codepoints and preserves valid OTF checksum" 
     for b in cmap { otf.push(b) }
     for b in head { otf.push(b) }
 
-    // Xbox Action mapping: A->B(1), B->Y(3), X->A(0), Y->X(2), L<->ZL(6,4)
     let slots: [u8; 10] = [1, 3, 0, 2, 6, 5, 4, 7, 8, 9]
     let patched = patch_otf_font(otf.view_of(), slots, false)?
     assert sfnt_checksum(patched.view_of()) == 0xB1B0_AFBAu32
 
-    // Read new cmap (2 subtables = 20-byte header) and verify glyph IDs for 0xE040..0xE046
     let new_cmap_off = u32_be(patched.view_of(), 20)?.to_u64()
     let f4 = new_cmap_off + 20
-    // Format 4 has 2 segments (0xE040..0xE04C and 0xFFFF): header + arrays = 16 + 8*2 = 32
     let gid_arr = f4 + 32
-    // Original gids: 0xE040(A)=6, 0xE041(B)=7, 0xE042(X)=8, 0xE043(Y)=9, 0xE044(L)=10, 0xE045(R)=11, 0xE046(ZL)=12
-    assert u16_be(patched.view_of(), gid_arr + 0 * 2)? == 7  // A slot -> B glyph
-    assert u16_be(patched.view_of(), gid_arr + 1 * 2)? == 9  // B slot -> Y glyph
-    assert u16_be(patched.view_of(), gid_arr + 2 * 2)? == 6  // X slot -> A glyph
-    assert u16_be(patched.view_of(), gid_arr + 3 * 2)? == 8  // Y slot -> X glyph
-    assert u16_be(patched.view_of(), gid_arr + 4 * 2)? == 12 // L slot -> ZL glyph
-    assert u16_be(patched.view_of(), gid_arr + 5 * 2)? == 11 // R slot -> R glyph
-    assert u16_be(patched.view_of(), gid_arr + 6 * 2)? == 10 // ZL slot -> L glyph
+    // Original glyphs are A=6, B=7, X=8, Y=9, L=10, R=11, ZL=12.
+    assert u16_be(patched.view_of(), gid_arr + 0 * 2)? == 7
+    assert u16_be(patched.view_of(), gid_arr + 1 * 2)? == 9
+    assert u16_be(patched.view_of(), gid_arr + 2 * 2)? == 6
+    assert u16_be(patched.view_of(), gid_arr + 3 * 2)? == 8
+    assert u16_be(patched.view_of(), gid_arr + 4 * 2)? == 12
+    assert u16_be(patched.view_of(), gid_arr + 5 * 2)? == 11
+    assert u16_be(patched.view_of(), gid_arr + 6 * 2)? == 10
 }

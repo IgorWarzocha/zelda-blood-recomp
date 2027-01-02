@@ -1,7 +1,5 @@
 namespace host
 
-// The SDK's Opus decoders, which the game uses for music and speech.
-
 @derive(Copy)
 enum OpusCall { WorkSize, Open, Close, Rate, Channels, Reset, Decode }
 
@@ -17,9 +15,8 @@ const OPUS_CALLS: [(str, OpusCall); 7] = [
 
 const OPUS_WORK: u64 = 0x9000
 const OPUS_INVALID: u64 = 0x1_fcd1
-/// The size of the packet, most significant byte first, and a check value.
+/// Big-endian packet size, then a check value.
 const OPUS_HEAD: u64 = 8
-/// No packet holds more sound than this.
 const LONGEST_MS: u64 = 120
 
 fn is_opus_form(rate: u32, channels: u32) -> bool {

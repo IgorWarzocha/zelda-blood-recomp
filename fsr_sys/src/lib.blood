@@ -1,7 +1,5 @@
 namespace fsr_sys
 
-// AMD's FSR 4.1.2, as csrc/fsr_shim.c offers it.
-
 @repr(C) @derive(Copy, Eq)
 pub struct Setup {
     pub device: u64
@@ -12,8 +10,7 @@ pub struct Setup {
     pub output_height: u32
 }
 
-/// One picture to make. Images are Vulkan handles; jitter is in pixels of the
-/// input, distances in the game's units.
+/// Images are Vulkan handles. Jitter is in input pixels and distances are in game units.
 @repr(C) @derive(Copy, Eq)
 pub struct Frame {
     pub command: u64
@@ -27,25 +24,23 @@ pub struct Frame {
     pub output_height: u32
     pub jitter_x: f32
     pub jitter_y: f32
-    /// From 0 to 1; nothing is sharpened at 0.
+    /// 0 to 1. Zero disables sharpening.
     pub sharpness: f32
     pub delta_ms: f32
     pub near: f32
     pub far: f32
     pub fov_y: f32
-    /// Forget earlier frames.
     pub reset: u32
 }
 
 pub shareable extern service FsrRaw {
-    /// Zero when it cannot; `error` says why.
+    /// Returns 0 on failure, with the reason in `error`.
     fn open(directory: std.ffi.CStr, s: Setup) -> u64 = "zfsr_open";
     fn close(context: u64) -> i32 = "zfsr_close";
     fn record(context: u64, f: Frame) -> i32 = "zfsr_record";
     fn error(mut out: [u8]) -> u64 = "zfsr_error";
 }
 
-/// What went wrong last.
 pub fn failure() -> str needs { FsrRaw } {
     let bytes: Vec<u8> = Vec.filled(512, 0)
     let n = FsrRaw.error(mut bytes)

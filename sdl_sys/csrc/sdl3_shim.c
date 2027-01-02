@@ -12,7 +12,7 @@
 #include <unistd.h>
 #endif
 
-// Flat event kind tags matching `sdl_sys.EVENT_*` constants in Blood.
+// Values and layouts shared with src/lib.blood.
 enum {
     ZSDL_EVENT_NONE = 0,
     ZSDL_EVENT_QUIT = 1,
@@ -70,8 +70,6 @@ typedef struct ZsdlEvent {
 _Static_assert(sizeof(ZsdlPixelSize) == 8, "ZsdlPixelSize must be 8 bytes");
 _Static_assert(sizeof(ZsdlEvent) == 88, "ZsdlEvent must be 88 bytes with no padding");
 
-// --- Init / Quit / Error ---
-
 int32_t zsdl_init(uint32_t flags) {
     return SDL_Init((SDL_InitFlags)flags) ? 0 : -1;
 }
@@ -92,8 +90,6 @@ size_t zsdl_get_error(uint8_t *buf, size_t cap) {
     memcpy(buf, err, len);
     return len;
 }
-
-// --- Window & Vulkan Surface ---
 
 uint64_t zsdl_create_window(const char *title, int32_t width, int32_t height, uint64_t flags) {
     if (title == NULL || width <= 0 || height <= 0) {
@@ -195,7 +191,6 @@ uint64_t zsdl_window_flags(uint64_t window) {
     return (uint64_t)SDL_GetWindowFlags((SDL_Window *)(uintptr_t)window);
 }
 
-// Makes the window this many pixels large, whatever the display's scale.
 int32_t zsdl_set_window_pixels(uint64_t window, int32_t width, int32_t height) {
     SDL_Window *win = (SDL_Window *)(uintptr_t)window;
     float scale = SDL_GetWindowDisplayScale(win);
@@ -219,9 +214,6 @@ int32_t zsdl_raise_window(uint64_t window) {
     return SDL_RaiseWindow((SDL_Window *)(uintptr_t)window) ? 0 : -1;
 }
 
-// --- Event Polling ---
-
-// Waits up to `ms` milliseconds for an event; 0 only looks.
 int32_t zsdl_wait_event(ZsdlEvent *out_event, int32_t ms) {
     if (out_event == NULL) {
         return 0;
@@ -340,8 +332,6 @@ int32_t zsdl_wait_event(ZsdlEvent *out_event, int32_t ms) {
 int32_t zsdl_poll_event(ZsdlEvent *out_event) {
     return zsdl_wait_event(out_event, 0);
 }
-
-// --- Gamepad ---
 
 typedef struct ZsdlPadInfo {
     uint64_t steam;
@@ -498,7 +488,7 @@ static bool zsdl_linux_trigger_rumble(SDL_Gamepad *pad, uint16_t left, uint16_t 
         }
         return pwrite(slot->fd, buf, (size_t)n, 0) == (ssize_t)n;
     }
-    // Fallback for unpatched xone trigger_rumble_mode=3 (direction=0x8000).
+    // Unpatched xone with trigger_rumble_mode=3 drives the triggers when direction is 0x8000.
     (void)SDL_RumbleGamepad(pad, 0, 0, 0);
     struct ff_effect eff;
     memset(&eff, 0, sizeof(eff));
@@ -547,7 +537,6 @@ static void zsdl_linux_trigger_close(SDL_Gamepad *pad) {
 }
 #endif
 
-// How many gamepads there are, at most `cap`; -1 when SDL cannot tell.
 int32_t zsdl_gamepads(uint32_t *ids, size_t cap) {
     int count = -1;
     SDL_JoystickID *found = SDL_GetGamepads(&count);
@@ -563,8 +552,6 @@ int32_t zsdl_gamepads(uint32_t *ids, size_t cap) {
     return count;
 }
 
-// GUID, name and serial number on a line each. The serial number needs the
-// gamepad open.
 size_t zsdl_gamepad_text(uint32_t id, uint64_t gamepad, uint8_t *buf, size_t cap) {
     char guid[33];
     SDL_GUIDToString(SDL_GetGamepadGUIDForID(id), guid, sizeof(guid));
@@ -671,15 +658,12 @@ int32_t zsdl_hold_mouse(uint64_t window, int32_t on) {
     return SDL_SetWindowRelativeMouseMode((SDL_Window *)(uintptr_t)window, on != 0);
 }
 
-// --- Sound ---
-
 static SDL_AudioStream *sound_of(uint64_t sound) {
     return (SDL_AudioStream *)(uintptr_t)sound;
 }
 
 uint64_t zsdl_sound_open(int32_t rate, int32_t block) {
-    // Speakers that take sound in pieces the blocks do not fill evenly click.
-    // A size the player set in the environment wins.
+    // A device period that doesn't match the game's blocks causes clicks. The environment overrides this.
     char frames[16];
     SDL_snprintf(frames, sizeof(frames), "%d", (int)block);
     SDL_SetHintWithPriority(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, frames, SDL_HINT_DEFAULT);

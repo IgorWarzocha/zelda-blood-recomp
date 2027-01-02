@@ -1,19 +1,9 @@
 namespace input
 
-// Pure Blood 3D vector, 3x3 rotation matrix, and quaternion math (replacing
-// `glam` completely) plus Switch six-axis sensor fusion (complementary gravity-
-// gated Rodrigues integrator) and 64-sample ring
-// buffer (porting `input/motion.rs`).
-
 pub const SDL_STANDARD_GRAVITY: f64 = 9.80665
 pub const MOTION_RING_LEN: u64 = 64
 pub const MOTION_STALE_NS: u64 = 200_000_000
 
-// ============================================================================
-// Pure Blood 3D Math: Vec3, Mat3, Quat
-// ============================================================================
-
-/// 3D double-precision vector.
 @derive(Copy, Show)
 pub struct Vec3 {
     pub x: f64
@@ -90,8 +80,7 @@ pub fn Vec3.normalize(v: Vec3) -> Vec3 {
     }
 }
 
-/// Column-major 3x3 double-precision matrix (`x_axis`, `y_axis`, `z_axis` are
-/// columns, matching `glam::DMat3` and Horizon `nn::hid::DirectionState`).
+/// The axes are columns, as in nn::hid::DirectionState.
 @derive(Copy, Show)
 pub struct Mat3 {
     pub x_axis: Vec3
@@ -135,7 +124,7 @@ pub fn Mat3.mul_mat(a: Mat3, b: Mat3) -> Mat3 {
     }
 }
 
-/// Rodrigues rotation matrix about unit `axis` by `angle` radians.
+/// axis must be unit length. angle is in radians.
 pub fn Mat3.from_axis_angle(axis: Vec3, angle: f64) -> Mat3 {
     let (s, c) = std.f64.sin_cos(angle)
     let t = 1.0 - c
@@ -160,7 +149,6 @@ pub fn Mat3.from_axis_angle(axis: Vec3, angle: f64) -> Mat3 {
     Mat3 { x_axis, y_axis, z_axis }
 }
 
-/// Re-orthonormalizes the rotation basis keeping row Z as primary up axis.
 pub fn Mat3.orthonormalize(m: Mat3) -> Mat3 {
     let up = m.row_z().normalize()
     let x = m.row_x()
@@ -168,7 +156,6 @@ pub fn Mat3.orthonormalize(m: Mat3) -> Mat3 {
     Mat3.from_rows(right, up.cross(right), up)
 }
 
-/// Flattens the matrix into column-major `f32[9]` for `SixAxisSample.direction`.
 pub fn Mat3.to_col_major_f32(m: Mat3) -> [f32; 9] {
     [
         m.x_axis.x.to_f32(),
@@ -183,12 +170,7 @@ pub fn Mat3.to_col_major_f32(m: Mat3) -> [f32; 9] {
     ]
 }
 
-// ============================================================================
-// SDL Axes -> Switch Controller Frame (`motion.rs::axes`)
-// ============================================================================
-
-/// Switch-frame acceleration (G, gravity direction; face up z = -1) and gyro
-/// angular velocity (rad/s).
+/// acc_g points along gravity, so a face-up controller reads z = -1.
 @derive(Copy, Show)
 pub struct SwitchAxes {
     pub acc_g: [f64; 3]
@@ -210,11 +192,6 @@ pub fn switch_frame_from_sdl(acc_m_s2: [f32; 3], gyro_rad_s: [f32; 3]) -> Switch
     }
 }
 
-// ============================================================================
-// Complementary Guest Integration (`motion.rs::integrate`) & Mahony Filter
-// ============================================================================
-
-/// Aligns the orientation basis to the measured gravity vector on start/reset.
 pub fn align_orientation(acc: Vec3) -> Mat3 {
     let length = acc.length()
     let up = if length > 0.5 {
@@ -230,8 +207,7 @@ pub fn align_orientation(acc: Vec3) -> Mat3 {
     Mat3.from_rows(x, Vec3.zero(), up).orthonormalize()
 }
 
-/// Integrates gyro over `dt` seconds with the Switch 0.15 g gravity gate and
-/// 0.5 complementary rate gain, using Rodrigues increment and orthonormalization.
+/// dt is in seconds. Gravity corrects drift only when acc is near 1 g.
 pub fn integrate_orientation(orientation: Mat3, gyro: Vec3, acc: Vec3, dt: f64) -> Mat3 {
     let rate = gyro
     let length = acc.length()
@@ -249,11 +225,6 @@ pub fn integrate_orientation(orientation: Mat3, gyro: Vec3, acc: Vec3, dt: f64) 
     orientation.mul_mat(spin).orthonormalize()
 }
 
-// ============================================================================
-// MotionFusion 64-Sample Ring Buffer (`motion.rs::ring`)
-// ============================================================================
-
-/// Six-axis sensor fusion state and 64-sample LIFO ring buffer.
 pub struct MotionFusion {
     priv ring: Vec<SixAxisSample>
     priv produced: u64
@@ -276,7 +247,6 @@ pub fn MotionFusion.new() -> MotionFusion {
     }
 }
 
-/// Feeds one Switch-frame accelerometer (G) + gyro (rad/s) sample at `now_ns`.
 pub fn MotionFusion.feed(
     mut mf: MotionFusion,
     acc_g: [f64; 3],
@@ -324,7 +294,7 @@ pub fn MotionFusion.feed(
     mf.produced += 1
 }
 
-/// Reads up to `max_count` newest-first samples if fresh (within `MOTION_STALE_NS`).
+/// Newest first.
 pub fn MotionFusion.read(mf: MotionFusion, now_ns: u64, max_count: u64) -> Vec<SixAxisSample> {
     if max_count == 0 {
         return []

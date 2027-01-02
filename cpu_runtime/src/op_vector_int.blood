@@ -1,6 +1,5 @@
 namespace cpu_runtime
 
-// Integer AdvSIMD three-register, widening/narrowing, indexed, logic, dot, and pmull decode/exec.
 // Ported from `lifter/src/runtime/vector_int.rs` (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
 
 @derive(Copy, Eq)

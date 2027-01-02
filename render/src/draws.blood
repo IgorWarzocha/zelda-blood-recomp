@@ -1,9 +1,5 @@
 namespace render
 
-// Draws and dispatches: everything the game has set for them, gathered and
-// handed to the card.
-
-/// A draw as the game asks for it.
 @derive(Copy)
 enum Launching {
     Vertices { primitive: u32, count: u32, first: u32, instances: u32, first_instance: u32 }
@@ -11,11 +7,10 @@ enum Launching {
     Indirect { primitive: u32, address: u64 }
     IndexedIndirect { primitive: u32, kind: u32, address: u64, indices: u64 }
     Mesh { first: u32, x: u32, y: u32, z: u32 }
-    /// `one` when the arguments are a count and a first group.
+    /// With `one`, the arguments are a count and a first group.
     MeshIndirect { one: bool, address: u64 }
 }
 
-/// One of the game's queues, as far as launches care.
 struct Lane {
     registers: Registers
     inputs: Vec<Inputs>
@@ -25,20 +20,17 @@ struct Lane {
     rates: Rates
     output: Option<Output>
     state: gpu.RasterState
-    /// Somebody will ask how many samples pass.
+    /// A later query will read the number of passing samples.
     counting: bool
-    /// Reusable per-draw / per-dispatch scratch buffers.
     push: Vec<u64>
     stored: Vec<gpu.Stored>
     reads: Vec<(u64, u64)>
     streams: Vec<gpu.Stream>
     upload_buf: Vec<u8>
-    /// Cached `Card.bound_tables` result keyed by `(textures, samplers, pools_revision)`.
     tables_tex: u64
     tables_sam: u64
     tables_rev: u64
     tables_val: Tables
-    /// Cached per-stage `Shaders.bound` lookup keyed by `(programs_rev, registers.programs[stage])`.
     bound_rev: u64
     bound_valid: u32
     bound_prog: [u32; 8]
@@ -118,7 +110,6 @@ fn Launching.is_empty(l: Launching) -> bool {
     }
 }
 
-/// What the stage a launch starts with is told, and those after it.
 priv fn Launching.launch(l: Launching, first: bool, first_group_ptr: u64) -> Launch {
     match l {
         .Vertices { first_instance, .. } => Launch { words: [first_instance, 0, 0, 0, 0, 0], first_group: 0, first_mesh_group_ptr: 0, patch: .Nothing, first }
@@ -156,7 +147,6 @@ priv fn reset_push(mut push: Vec<u64>) {
     }
 }
 
-/// Add what one stage uses to a launch.
 @inline
 priv fn take_stage(
     n: Inputs,
@@ -225,7 +215,6 @@ priv fn output_same(a: Output, b: Output) -> bool {
         && a.rate_op == b.rate_op
 }
 
-/// Have the card copy a launch's arguments into the tables its shaders read.
 priv fn World.patch(
     mut w: World,
     n: Inputs,
@@ -247,7 +236,6 @@ priv fn World.patch(
     w.card.recorder.patch_operands_batch(mut w.card.gpu, copies)?
 }
 
-/// Refresh cached attachments when targets or textures changed.
 priv fn Lane.sync_targets(
     mut q: Lane,
     mut w: World,
@@ -260,15 +248,13 @@ priv fn Lane.sync_targets(
     q.output = .None
 }
 
-/// Recompute cached `RasterState` when raster registers or output shape changed.
 priv fn Lane.refresh_raster(mut q: Lane, output: Output) fails { Fault } {
     q.state = q.registers.raster.state(output)?
     q.output = .Some(output)
     q.registers.raster_stale = false
 }
 
-/// Apply fragment shading rate image if active. Returns false when no rate image
-/// is bound so the draw should be skipped.
+/// Returns the combiner op, or None to skip the draw when no rate image is bound.
 priv fn Lane.apply_rate(
     mut q: Lane,
     mut w: World,
@@ -289,7 +275,6 @@ priv fn Lane.apply_rate(
     .Some(vulkan_sys.VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR)
 }
 
-/// Resolve active vertex streams and vertex layout for non-mesh draws.
 priv fn Lane.fill_streams(
     mut q: Lane,
     mut w: World
@@ -314,7 +299,6 @@ priv fn Lane.fill_streams(
     }
 }
 
-/// Take note of the storage images a launch wrote.
 priv fn World.stored(mut w: World, n: Inputs) {
     for (texture, parts) in n.written {
         w.card.textures.wrote(texture, parts)
@@ -365,7 +349,6 @@ priv fn Lane.draw_active(
     }
     q.settle_condition(mut w)?
 
-    // Where the arguments and indices are.
     let arguments: Option<gpu.Span> = match l {
         .Indirect { address, .. } => .Some(w.card.fetch(address, 16)?)
         .IndexedIndirect { address, .. } => .Some(w.card.fetch(address, 20)?)
@@ -435,7 +418,6 @@ priv fn Lane.draw_active(
     }
     let lent: Option<[u64; 2]> = if part == .Some(.Composite) { q.lend_world(mut w)? } else { .None }
 
-    // What every shader reads.
     let tables = q.bound_tables(w.card)
     let alpha = (q.registers.raster.color >> 12) & 15
     let shared = Shared { tables, alpha_test: alpha, alpha_reference: q.registers.alpha_reference }
@@ -485,7 +467,6 @@ priv fn Lane.draw_active(
         }
     }
 
-    // Size, shading rate and pipeline.
     let size = q.attached.size ?? q.registers.open_size(w.card.gpu.device.limits)?
     q.attached.targets.area = gpu.Rect { x: 0, y: 0, width: size[0], height: size[1] }
     q.attached.targets.rate = 0
@@ -530,7 +511,6 @@ priv fn Lane.draw_active(
     q.state.restart = restart
     let pipeline = w.pipelines.graphics(w.card.gpu, vary, task, fragment, q.attached.formats, has_rate, topology)?
 
-    // Vertices.
     q.streams.clear()
     if !meshes {
         q.fill_streams(mut w)?
@@ -545,7 +525,6 @@ priv fn Lane.draw_active(
     }
     let streams = std.mem.replace(mut q.streams, [])
 
-    // Bring the images it touches up to date.
     for t in q.attached.textures {
         w.card.textures.prepare(mut w.card.gpu, mut w.card.recorder, t, .None)?
     }
@@ -562,7 +541,7 @@ priv fn Lane.draw_active(
         let start: u64 = match l { .Indirect { .. } => 12, .IndexedIndirect { .. } => 16, _ => 0 }
         if l is .MeshIndirect { one, address } {
             if one {
-                // The card wants three sizes where the game gives one.
+                // Vulkan needs three dimensions where the game gives one.
                 let sizes = if w.card.mesh_sizes.find(address, w.card.gpu.upcoming()) is .Some(cached) {
                     cached
                 } else {
@@ -626,12 +605,10 @@ priv fn Lane.draw_active(
     w.draws += 1
 }
 
-/// The variant a stage was last prepared with.
 priv fn Shaders.used(s: Shaders, n: Inputs) -> view Variant {
     s.facts[n.facts].variants[n.variant]
 }
 
-/// The shading rates of a draw, or none when every pixel is shaded.
 priv fn Rates.shade(
     mut r: Rates,
     q: Registers,
@@ -646,7 +623,6 @@ priv fn Rates.shade(
     r.find_in(caps, q, if q.palette_on { .First } else { row }, samples, masked)?
 }
 
-/// What kind of primitive the card is asked to assemble.
 priv fn Launching.topology(l: Launching) -> u32 fails { Fault } {
     match l {
         .Vertices { primitive, .. } => topology(primitive)?
@@ -657,7 +633,6 @@ priv fn Launching.topology(l: Launching) -> u32 fails { Fault } {
     }
 }
 
-/// Arguments the card reads for itself.
 fn Card.fetch(
     mut c: Card,
     address: u64,
@@ -669,7 +644,7 @@ fn Card.fetch(
     c.space.span(mut c.gpu, address, bytes)?
 }
 
-/// `count` indices, or as many as there are when it is zero.
+/// `count` 0 means the rest of the mapping.
 priv fn Card.indices(
     mut c: Card,
     address: u64,
@@ -684,7 +659,6 @@ priv fn Card.indices(
     (c.space.span(mut c.gpu, address, size)?, format)
 }
 
-/// The rate image for a draw of this size.
 priv fn Card.rate(
     mut c: Card,
     b: nvn_api.Bound,
@@ -698,7 +672,7 @@ priv fn Card.rate(
     c.recorder.rate(mut c.gpu, image, rates, size[0], size[1], flip)?
 }
 
-/// Run a compute shader. Without groups their number is at `address`.
+/// Without `groups`, the counts are read from `address`.
 fn Lane.dispatch(
     mut q: Lane,
     mut w: World,
@@ -713,7 +687,7 @@ fn Lane.dispatch(
     let .Some(main) = q.bound_shader(w.shaders, COMPUTE) else {
         fail Fault { why: "dispatch without a shader", value: 0 }
     }
-    // Conditions are for draws and clears only.
+    // Render conditions apply only to draws and clears.
     w.card.recorder.condition = .None
     let n = groups ?? [0u32, 0, 0]
     let launch = Launch {

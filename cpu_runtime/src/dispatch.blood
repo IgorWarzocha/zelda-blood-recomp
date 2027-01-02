@@ -1,6 +1,5 @@
 namespace cpu_runtime
 
-// Top-level `cg_guest_cpu_op` instruction dispatcher.
 // Ported from `lifter/src/runtime/mod.rs` (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
 
 pub const OP_SCALAR_FP: u32 = 1u32
@@ -75,8 +74,6 @@ pub fn crypto_matches(w: u32) -> bool {
     op0 == 5u32 && (op2 & 4u32) == 0u32 && (op3 & 0x023u32) == 0u32 && (opc & 7i32) <= 6i32
 }
 
-/// Classify an AArch64 instruction word into its `OP_*` runtime handler, matching
-/// the offline lifter's exact precedence order.
 @overflow(wrap)
 pub fn classify_operation(word: u32) -> Option<u32> {
     if exclusive_matches(word) {
@@ -112,8 +109,7 @@ pub fn classify_operation(word: u32) -> Option<u32> {
     .None
 }
 
-/// Execute a single admitted AArch64 instruction against the published `Cpu`.
-/// Compatible with `@c_fn(..., signal_safe: true)`: zero allocs, zero `Unsafe`.
+/// Runs under a `signal_safe` entry, so no allocation.
 pub fn guest_cpu_op(mut c: cpu.Cpu, operation: u32, word: u32) needs { CpuHwRaw } {
     match operation {
         1u32 => exec_scalar_fp(mut c, word)

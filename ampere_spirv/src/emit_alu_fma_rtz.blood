@@ -133,7 +133,7 @@ fn fma_rtz_value_select64(mut g: Gen, cond: u32, yes: u32, no: u32, ty: u32) -> 
     g.module.select(ty, cond, yes, no)
 }
 
-/// Defined also for zero, so every executed shift stays in 0..64.
+/// Zero maps to 0 so derived shifts stay in range.
 fn Gen.fma_rtz_top(mut g: Gen, value: u32) -> u32 {
     let ty = g.native.uint64
     let shift32 = g.uconst(32)
@@ -149,7 +149,7 @@ fn Gen.fma_rtz_top(mut g: Gen, value: u32) -> u32 {
     g.module.result(OP_I_ADD, g.uint_ty, [top, extra])
 }
 
-/// Both inputs have their leading bit at 62: shifts >=63 all jam to 0/1.
+/// The leading bit is at 62, so every shift >= 63 jams to 0 or 1.
 fn Gen.fma_rtz_shift_jam(mut g: Gen, value: u32, distance: u32) -> u32 {
     let ty = g.native.uint64
     let limit = g.uconst(63)

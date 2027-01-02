@@ -1,7 +1,5 @@
 namespace nvn_api
 
-// Memory pools, buffers in them, and events, which are words in them.
-
 const CPU_NO_ACCESS: u32 = 1
 const GPU_NO_ACCESS: u32 = 8
 const PHYSICAL: u32 = 0x100
@@ -16,19 +14,16 @@ priv struct PoolBuilder {
     _gap: u32
 }
 
-/// Whether `bytes` from `offset` lie within `size`.
 @inline(always)
 fn fits(offset: u64, bytes: u64, size: u64) -> bool {
     offset <= size && bytes <= size - offset
 }
 
-/// Where the game can reach the pool's memory, or 0.
 @inline(always)
 fn Pool.reachable(p: Pool) -> u64 {
     if p.flags & CPU_NO_ACCESS != 0 { 0 } else { p.guest }
 }
 
-/// The card's address for a range of the pool at `address`.
 fn pool_range(address: u64, offset: u64, bytes: u64) -> u64 needs { std.Unsafe } fails { Stop } {
     let p = pool_at(address)?
     if p.flags & GPU_NO_ACCESS != 0 {
@@ -40,7 +35,6 @@ fn pool_range(address: u64, offset: u64, bytes: u64) -> u64 needs { std.Unsafe }
     p.address + offset
 }
 
-/// Pools the card never sees and that back nothing stay between the game and itself.
 priv fn Pool.is_known(p: Pool) -> bool {
     p.flags & GPU_NO_ACCESS == 0 || p.flags & PHYSICAL != 0
 }
@@ -84,7 +78,7 @@ fn drop_pool(f: Front, address: u64) needs { std.Unsafe } fails { Stop } {
     }
 }
 
-/// What the game asks to have placed in a virtual pool.
+/// Guest ABI layout.
 @repr(C) @derive(Copy)
 priv struct Placement {
     pool: u64
@@ -126,7 +120,6 @@ fn place_pieces(f: Front, mut c: cpu.Cpu) needs { std.Unsafe } fails { Stop } {
 
 const BUFFER: u32 = 0x0046_5542
 
-/// A buffer: a range of a pool.
 @repr(C) @derive(Copy)
 priv struct Block {
     kind: u32
@@ -134,7 +127,6 @@ priv struct Block {
     pool: u64
     offset: u64
     size: u64
-    /// The pool's number when this was made.
     pool_id: u64
     address: u64
 }
@@ -155,7 +147,6 @@ fn make_buffer(mut c: cpu.Cpu) needs { std.Unsafe } fails { Stop } {
     c.x[0] = 1
 }
 
-/// The buffer at `address` and its pool, which must still be the same one.
 priv fn block(address: u64) -> (Block, Pool) needs { std.Unsafe } fails { Stop } {
     let b = guest.load<Block>(address)
     if b.kind == BUFFER {
@@ -178,11 +169,9 @@ fn pool_map(address: u64) -> u64 needs { std.Unsafe } {
     if p.kind == POOL { p.reachable() } else { 0 }
 }
 
-/// Which way bytes go between the game and the card.
 @derive(Copy, Eq)
 enum Toward { Card, Game }
 
-/// The game has written, or wants to read, part of a buffer.
 fn buffer_range(f: Front, x: [u64; 3], toward: Toward) -> After needs { std.Unsafe } fails { Stop } {
     let (b, p) = block(x[0])?
     if !fits(x[1], x[2], b.size) {
@@ -191,7 +180,6 @@ fn buffer_range(f: Front, x: [u64; 3], toward: Toward) -> After needs { std.Unsa
     exchange(f, p, b.offset + x[1], x[2], toward)?
 }
 
-/// The same for a pool.
 fn mapped_range(f: Front, x: [u64; 3], toward: Toward) -> After needs { std.Unsafe } fails { Stop } {
     let p = pool_at(x[0])?
     if !fits(x[1], x[2], p.size) {
@@ -207,13 +195,11 @@ priv fn exchange(f: Front, p: Pool, offset: u64, bytes: u64, toward: Toward) -> 
     settle_range(f, p.address + offset, bytes, toward)?
 }
 
-/// Reports a write, or asks for what only images hold so far and waits for it.
 fn settle_range(f: Front, address: u64, bytes: u64, toward: Toward) -> After fails { Stop } {
     if toward == .Card {
         f.send(.Wrote { address, bytes })?
         return .Return
     }
-    // Asking the render thread means waiting for all it has yet to record.
     if !f.is_behind(address, bytes) {
         return .Return
     }
@@ -237,7 +223,6 @@ fn make_event(mut c: cpu.Cpu) needs { std.Unsafe } fails { Stop } {
     c.x[0] = if sound { 1 } else { 0 }
 }
 
-/// The pool of the event at `address`.
 fn event_pool(address: u64) -> u64 needs { std.Unsafe } fails { Stop } {
     event_word(address)?
     guest.load<u64>(address) & 0xffff_ffff_ffff
@@ -259,6 +244,5 @@ fn event_signal(f: Front, x: [u64; 3]) needs { std.Unsafe, os_asm.OsAsmRaw } fai
     } else {
         os_asm.atomic_add32(at, word(x[2]))
     }
-    // Work on the card may have been held back for this.
     f.send(.Signalled { address: at })?
 }

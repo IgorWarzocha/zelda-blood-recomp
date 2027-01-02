@@ -1,10 +1,7 @@
 namespace guest_bridge
 
-// Exact C ABI structs matching `compiled-guest/bridge/src/abi.rs`,
-// `compiled-guest/src/image_abi.rs`, `compiled-guest/src/recorder_service.rs`,
-// and `blood/lifted/csrc/lifted.c`.
+// Layouts shared with `lifted/csrc/lifted.c`, `guest_image` and `csrc/bridge_sys.c`.
 
-/// 272 bytes.
 @repr(C)
 @derive(Copy)
 pub struct Reply {
@@ -14,7 +11,6 @@ pub struct Reply {
     pub message: [u8; 256]
 }
 
-/// 352 bytes.
 @repr(C)
 @derive(Copy)
 pub struct Call {
@@ -31,7 +27,6 @@ pub struct Call {
     pub pacga: u64
 }
 
-/// 16 bytes.
 @repr(C)
 @derive(Copy)
 pub struct ServiceLease {
@@ -39,7 +34,6 @@ pub struct ServiceLease {
     pub remaining_ns: u64
 }
 
-/// 80 bytes.
 @repr(C)
 @derive(Copy)
 pub struct Counters {
@@ -55,7 +49,6 @@ pub struct Counters {
     pub spin: u64
 }
 
-/// 120 bytes.
 @repr(C)
 @derive(Copy)
 pub struct Dispatch {
@@ -68,7 +61,6 @@ pub struct Dispatch {
     pub _pad: u32
 }
 
-/// 16 bytes.
 @repr(C)
 @derive(Copy)
 pub struct RecorderReceipt {
@@ -77,7 +69,6 @@ pub struct RecorderReceipt {
     pub reserved: u32
 }
 
-/// 16 bytes.
 @repr(C)
 @derive(Copy)
 pub struct HostCallSlot {
@@ -85,7 +76,6 @@ pub struct HostCallSlot {
     pub recorder: u64
 }
 
-/// 24 bytes.
 @repr(C)
 @derive(Copy)
 pub struct RecorderService {
@@ -94,7 +84,6 @@ pub struct RecorderService {
     pub invoke: u64
 }
 
-/// 32 bytes (`image_abi::RawTableV2`).
 @repr(C)
 @derive(Copy)
 pub struct RawTableV2 {
@@ -106,7 +95,6 @@ pub struct RawTableV2 {
     pub scene_offset: u32
 }
 
-/// 24 bytes (`image_abi::EntryTable`).
 @repr(C)
 @derive(Copy)
 pub struct EntryTable {
@@ -115,7 +103,6 @@ pub struct EntryTable {
     pub functions: u64
 }
 
-/// 40 bytes (`fiber::Spec`).
 @repr(C)
 @derive(Copy)
 pub struct FiberSpec {
@@ -126,7 +113,7 @@ pub struct FiberSpec {
     pub size: u64
 }
 
-/// 32 bytes (`fiber::Start`, shared with `gateway.s:bridge_stack_entry`).
+/// Read by `bridge_stack_entry` in `asm/gateway.s`.
 @repr(C)
 @derive(Copy)
 pub struct FiberStart {
@@ -137,8 +124,8 @@ pub struct FiberStart {
     pub recorder: u64
 }
 
-/// 16 bytes, returned in `(RAX, RDX)` to `gateway.s`.
-/// `op`: 0 return, 1 tail, 2 jump, 3 internal fast->slow sentinel, otherwise save_sp ptr.
+/// Returned in (RAX, RDX) to `asm/gateway.s`.
+/// `op`: 0 return, 1 tail, 2 jump, 3 slow-path fallback, otherwise the address that saves the outgoing sp.
 @repr(C)
 @derive(Copy)
 pub struct Action {
@@ -146,7 +133,7 @@ pub struct Action {
     pub op: u64
 }
 
-/// 32 bytes (`cpu::RtGuestJump`).
+/// Layout shared with `cpu/src/state.blood`.
 @repr(C)
 @derive(Copy)
 pub struct RtGuestJump {
@@ -156,7 +143,7 @@ pub struct RtGuestJump {
     pub sp: u64
 }
 
-/// 96 bytes (`jump::Site`, matches `continuation.s` `SITE_BYTES = 96`).
+/// `asm/continuation.s` hardcodes the 96-byte size.
 @repr(C)
 @derive(Copy)
 pub struct Site {
@@ -164,7 +151,6 @@ pub struct Site {
     pub link: RtGuestJump
 }
 
-/// 16 bytes, one direct-mapped code-cache entry.
 @repr(C)
 @derive(Copy)
 pub struct CodeEntry {
@@ -172,13 +158,12 @@ pub struct CodeEntry {
     pub entry: u64
 }
 
-/// 4096-entry thread-local code lookup cache.
 @repr(C)
 pub struct CodeCache {
     pub entries: [CodeEntry; 4096]
 }
 
-// Byte offsets into `cpu.Cpu` (`blood/cpu/src/state.blood`, 1024B).
+// Byte offsets into `cpu.Cpu`.
 pub const CPU_X0: u64 = 0
 pub const CPU_X30: u64 = 240
 pub const CPU_SP: u64 = 256
@@ -191,7 +176,6 @@ pub const CPU_FPCR: u64 = 320
 pub const CPU_FPSR: u64 = 328
 pub const CPU_GUEST_JUMPS: u64 = 344
 
-// Byte offsets into `Call` (352B).
 pub const CALL_CPU: u64 = 0
 pub const CALL_ENTRY: u64 = 8
 pub const CALL_OVERRIDES: u64 = 16
@@ -208,7 +192,6 @@ pub const CALL_TICKS: u64 = 328
 pub const CALL_TICK_HZ: u64 = 336
 pub const CALL_PACGA: u64 = 344
 
-// Byte offsets into `Dispatch` (120B).
 pub const DISPATCH_START_NS: u64 = 80
 pub const DISPATCH_REMAINING_NS: u64 = 88
 pub const DISPATCH_ADDRESS: u64 = 96
@@ -217,13 +200,11 @@ pub const DISPATCH_DISPATCHED: u64 = 112
 pub const DISPATCH_SIZE: u64 = 120
 pub const COUNTERS_SIZE: u64 = 80
 
-// Byte offsets into `RecorderService` (24B) & `HostCallSlot` (16B).
 pub const REC_SLOTS: u64 = 0
 pub const REC_SLOT_COUNT: u64 = 8
 pub const REC_INVOKE: u64 = 16
 pub const SLOT_SIZE: u64 = 16
 
-// Byte offsets into `RtGuestJump` (32B) & `Site` (96B).
 pub const JUMP_HOST: u64 = 0
 pub const JUMP_PREVIOUS: u64 = 8
 pub const JUMP_PC: u64 = 16
@@ -231,7 +212,6 @@ pub const JUMP_SP: u64 = 24
 pub const SITE_LINK: u64 = 64
 pub const SITE_BYTES: u64 = 96
 
-// Byte offsets into `RawTableV2` (32B).
 pub const RAW_TABLE_COUNT: u64 = 4
 
 pub fn Counters.zero() -> Counters {

@@ -25,10 +25,10 @@ test "cpu_offsets match cpu.Cpu layout constants" {
 }
 
 test "bitfield ADD/SUB immediate decoding replaces yaxpeax" {
-    // ADD x0, x1, #0x10  (sf=1, op=0, S=0, sh=0, imm12=0x10, rn=1, rd=0)
+    // ADD x0, x1, #0x10
     let .Some(i_add) = decode_dp_imm(0x1000u64, 0x9100_4020u32) else { assert(false); return }
     assert(i_add.stmts.len() == 3u64)
-    // SUBS w2, w3, #1, lsl #12  (sf=0, op=1, S=1, sh=1, imm12=1, rn=3, rd=2)
+    // SUBS w2, w3, #1, lsl #12
     let .Some(i_subs) = decode_dp_imm(0x1004u64, 0x7140_0462u32) else { assert(false); return }
     assert(i_subs.stmts.len() == 4u64)
     let found_imm = false
@@ -65,8 +65,8 @@ test "emit_shims_elf produces valid ELF64 relocatable object" {
     assert(v.len() > 256u64)
     assert(v[0] == 0x7fu8 && v[1] == 0x45u8 && v[2] == 0x4cu8 && v[3] == 0x46u8)
     assert(v[4] == 2u8 && v[5] == 1u8)
-    assert(v[16] == 1u8 && v[17] == 0u8) // ET_REL
-    assert(v[18] == 62u8 && v[19] == 0u8) // EM_X86_64
+    assert(v[16] == 1u8 && v[17] == 0u8)
+    assert(v[18] == 62u8 && v[19] == 0u8)
 }
 
 fn push_u32_bytes(mut buf: Vec<u8>, w: u32) {
@@ -80,13 +80,12 @@ test "llvm backend lifts, verifies, optimizes, and emits real ARM64 snippets" {
     provide { std.sys.Host, llvm_sys.LlvmRaw } {
         let base: u64 = 0x7000_0100_00u64
         let code: Vec<u8> = []
-        // Integer + div + flags + branch + FP + SIMD + LD1 + RET
         let words: [u32; 13] = [
             0x9100_4020u32, // ADD x0, x1, #0x10
             0x9ac2_0c00u32, // SDIV x0, x0, x2
             0x9ac2_0803u32, // UDIV x3, x0, x2
             0xeb03_001fu32, // CMP x0, x3
-            0x5400_0040u32, // B.EQ +8 (skip next)
+            0x5400_0040u32,  // B.EQ +8
             0xd280_0020u32, // MOV x0, #1
             0x1e21_2800u32, // FADD s0, s0, s1
             0x1e21_2000u32, // FCMP s0, s1
@@ -179,15 +178,6 @@ test "native host cpu detection and O2 TargetMachine emit valid object" {
 
 fn build_test_elf_dso(use_extended_counts: bool, note_align8: bool) -> Vec<u8> {
     let out = std.bytes.Bytes.with_capacity(1024u64)
-    // Layout:
-    //   0x000..0x040: Ehdr (64B)
-    //   0x040..0x0b0: 2 Phdrs (112B): RX PT_LOAD + PT_NOTE
-    //   0x0b0..0x100: padding
-    //   0x100..0x140: RX payload (64B)
-    //   0x140..0x180: PT_NOTE payload (56B for align8, 48B for align4)
-    //   0x180..0x1f8: SHT_SYMTAB (5 * 24 = 120B)
-    //   0x200..0x240: SHT_STRTAB (64B)
-    //   0x240..0x300: 3 Shdrs (192B): null, symtab, strtab
     let phoff: u64 = 0x40u64
     let rx_off: u64 = 0x100u64
     let rx_vaddr: u64 = 0x1000u64
@@ -200,26 +190,24 @@ fn build_test_elf_dso(use_extended_counts: bool, note_align8: bool) -> Vec<u8> {
     let str_sz: u64 = 64u64
     let shoff: u64 = 0x240u64
 
-    // Ehdr
     out.push_bytes([0x7fu8, 'E', 'L', 'F', 2u8, 1u8, 1u8, 0u8])
     for _ in 0u64..8 { out.push_byte(0u8) }
-    out.push_u16_le(3u16) // ET_DYN
-    out.push_u16_le(62u16) // EM_X86_64
-    out.push_u32_le(1u32) // EV_CURRENT
-    out.push_u64_le(0u64) // e_entry
+    out.push_u16_le(3u16)
+    out.push_u16_le(62u16)
+    out.push_u32_le(1u32)
+    out.push_u64_le(0u64)
     out.push_u64_le(phoff)
     out.push_u64_le(shoff)
-    out.push_u32_le(0u32) // e_flags
-    out.push_u16_le(64u16) // e_ehsize
-    out.push_u16_le(56u16) // e_phentsize
-    out.push_u16_le(if use_extended_counts { 0xffffu16 } else { 2u16 }) // e_phnum
-    out.push_u16_le(64u16) // e_shentsize
-    out.push_u16_le(if use_extended_counts { 0u16 } else { 3u16 }) // e_shnum
-    out.push_u16_le(0u16) // e_shstrndx
+    out.push_u32_le(0u32)
+    out.push_u16_le(64u16)
+    out.push_u16_le(56u16)
+    out.push_u16_le(if use_extended_counts { 0xffffu16 } else { 2u16 })
+    out.push_u16_le(64u16)
+    out.push_u16_le(if use_extended_counts { 0u16 } else { 3u16 })
+    out.push_u16_le(0u16)
 
-    // Phdr 0: RX PT_LOAD
-    out.push_u32_le(1u32) // PT_LOAD
-    out.push_u32_le(5u32) // PF_R | PF_X
+    out.push_u32_le(1u32)
+    out.push_u32_le(5u32)
     out.push_u64_le(rx_off)
     out.push_u64_le(rx_vaddr)
     out.push_u64_le(rx_vaddr)
@@ -227,9 +215,8 @@ fn build_test_elf_dso(use_extended_counts: bool, note_align8: bool) -> Vec<u8> {
     out.push_u64_le(rx_sz)
     out.push_u64_le(0x1000u64)
 
-    // Phdr 1: PT_NOTE
-    out.push_u32_le(4u32) // PT_NOTE
-    out.push_u32_le(4u32) // PF_R
+    out.push_u32_le(4u32)
+    out.push_u32_le(4u32)
     out.push_u64_le(note_off)
     out.push_u64_le(note_off)
     out.push_u64_le(note_off)
@@ -238,19 +225,16 @@ fn build_test_elf_dso(use_extended_counts: bool, note_align8: bool) -> Vec<u8> {
     out.push_u64_le(if note_align8 { 8u64 } else { 4u64 })
 
     while out.len() < rx_off { out.push_byte(0u8) }
-    // RX bytes
     for _ in 0u64..rx_sz { out.push_byte(0x90u8) }
 
-    // PT_NOTE: note 1 (dummy GNU note with 4-byte desc -> 24B under align8, 20B under align4)
     out.push_u32_le(4u32)
     out.push_u32_le(4u32)
     out.push_u32_le(99u32) // non-build-id type
     out.push_bytes(['G', 'N', 'U', 0u8])
     out.push_bytes([1u8, 2u8, 3u8, 4u8])
     if note_align8 {
-        out.push_bytes([0u8, 0u8, 0u8, 0u8]) // pad to 8B boundary (24B total)
+        out.push_bytes([0u8, 0u8, 0u8, 0u8])
     }
-    // Note 2: NT_GNU_BUILD_ID (8-byte digest: deadbeef01234567 -> exact end at 48B align8 / 44B align4)
     out.push_u32_le(4u32)
     out.push_u32_le(8u32)
     out.push_u32_le(3u32) // NT_GNU_BUILD_ID
@@ -258,35 +242,28 @@ fn build_test_elf_dso(use_extended_counts: bool, note_align8: bool) -> Vec<u8> {
     out.push_bytes([0xdeu8, 0xadu8, 0xbeu8, 0xefu8, 0x01u8, 0x23u8, 0x45u8, 0x67u8])
 
     while out.len() < sym_off { out.push_byte(0u8) }
-    // String table layout at str_off:
-    //   0: "\0"
-    //   1: "f_7000001000\0" (13B)
-    //   14: "cg_core_7000002000\0" (19B)
-    //   33: "helper_fn\0" (10B)
-    // Sym 0: null
     for _ in 0u64..24 { out.push_byte(0u8) }
-    // Sym 1: cg_core_7000002000 (higher addr first to verify sorting)
+    // Higher address first, to test sorting.
     out.push_u32_le(14u32)
     out.push_byte(0x12u8) // STB_GLOBAL | STT_FUNC
     out.push_byte(0u8)
     out.push_u16_le(1u16)
     out.push_u64_le(rx_vaddr + 0x20u64)
     out.push_u64_le(0x10u64)
-    // Sym 2: f_7000001000
     out.push_u32_le(1u32)
-    out.push_byte(0x12u8) // STB_GLOBAL | STT_FUNC
+    out.push_byte(0x12u8)
     out.push_byte(0u8)
     out.push_u16_le(1u16)
     out.push_u64_le(rx_vaddr + 0x04u64)
     out.push_u64_le(0x10u64)
-    // Sym 3: helper_fn (non-guest name, ignored)
+    // helper_fn, ignored as a non-guest name.
     out.push_u32_le(33u32)
     out.push_byte(0x12u8)
     out.push_byte(0u8)
     out.push_u16_le(1u16)
     out.push_u64_le(rx_vaddr + 0x30u64)
     out.push_u64_le(0x08u64)
-    // Sym 4: overflowing st_value + st_size (ignored, must not trap)
+    // st_value + st_size overflows.
     out.push_u32_le(1u32)
     out.push_byte(0x12u8)
     out.push_byte(0u8)
@@ -304,7 +281,6 @@ fn build_test_elf_dso(use_extended_counts: bool, note_align8: bool) -> Vec<u8> {
     out.push_byte(0u8)
     while out.len() < shoff { out.push_byte(0u8) }
 
-    // Shdr 0: SHT_NULL (carries extended sh_size=3 and sh_info=2 when use_extended_counts)
     push_shdr64(
         mut out,
         0u32,
@@ -317,9 +293,7 @@ fn build_test_elf_dso(use_extended_counts: bool, note_align8: bool) -> Vec<u8> {
         0u64,
         0u64
     )
-    // Shdr 1: SHT_SYMTAB (sh_link = 2)
     push_shdr64(mut out, 0u32, 2u32, 0u64, sym_off, sym_sz, 2u32, 1u32, 8u64, 24u64)
-    // Shdr 2: SHT_STRTAB
     push_shdr64(mut out, 0u32, 3u32, 0u64, str_off, str_sz, 0u32, 0u32, 1u64, 0u64)
 
     out.into_vec()
@@ -336,7 +310,6 @@ test "inspect_elf_so_bytes handles extended shnum/phnum and 8-byte aligned PT_NO
     assert(info.funcs[0].name == "f_7000001000" && info.funcs[0].start == 0x1004u64 && info.funcs[0].end == 0x1014u64)
     assert(info.funcs[1].name == "cg_core_7000002000" && info.funcs[1].start == 0x1020u64 && info.funcs[1].end == 0x1030u64)
 
-    // 4-byte aligned PT_NOTE also works.
     let img4 = build_test_elf_dso(false, false)
     let info4 = inspect_elf_so_bytes(img4.view_of(), "test-align4.so", true)?
     assert(info4.build_id == "deadbeef01234567")
@@ -344,41 +317,34 @@ test "inspect_elf_so_bytes handles extended shnum/phnum and 8-byte aligned PT_NO
 }
 
 test "inspect_elf_so_bytes rejects malformed and truncated ELF64 headers fail-closed" {
-    // Bad EV_CURRENT (e_ident[6] == 0).
     let bad_ev = build_test_elf_dso(false, false)
     bad_ev[6] = 0u8
     assert((try inspect_elf_so_bytes(bad_ev.view_of(), "bad-ev", true)) is .Err(_))
 
-    // Invalid e_phentsize (0 < 56).
     let bad_phent = build_test_elf_dso(false, false)
     bad_phent[54] = 0u8
     bad_phent[55] = 0u8
     assert((try inspect_elf_so_bytes(bad_phent.view_of(), "bad-phent", false)) is .Err(_))
 
-    // Truncated shdr table (drop last 16 bytes).
     let full = build_test_elf_dso(false, false)
     assert((try inspect_elf_so_bytes(full.view_of()[0..(full.len() - 16u64)], "trunc-shdr", true)) is .Err(_))
 
-    // Extended e_shnum == 0 with out-of-bounds shdr[0].sh_size.
     let bad_ext = build_test_elf_dso(true, false)
-    // shdr[0].sh_size lives at shoff (0x240) + 32 = 0x260
+    // shdr[0].sh_size
     bad_ext[0x260] = 0xffu8
     bad_ext[0x261] = 0xffu8
     assert((try inspect_elf_so_bytes(bad_ext.view_of(), "bad-ext-shnum", true)) is .Err(_))
 
-    // SHT_SYMTAB sh_link pointing to SHT_NOBITS.
     let nobits_str = build_test_elf_dso(false, false)
-    // Shdr 2 (strtab) starts at 0x240 + 2*64 = 0x2c0; sh_type is at +4
-    nobits_str[0x2c4] = 8u8 // SHT_NOBITS
+    nobits_str[0x2c4] = 8u8  // sh_type = SHT_NOBITS
     assert((try inspect_elf_so_bytes(nobits_str.view_of(), "nobits-strtab", true)) is .Err(_))
 
-    // SHT_SYMTAB sh_link == 0 (SHN_UNDEF).
     let zero_link = build_test_elf_dso(false, false)
-    // Shdr 1 (symtab) starts at 0x240 + 64 = 0x280; sh_link is at +40 = 0x2a8
+    // shdr[1].sh_link
     zero_link[0x2a8] = 0u8
     assert((try inspect_elf_so_bytes(zero_link.view_of(), "zero-link", true)) is .Err(_))
 
-    // Overflowing note namesz (0xffff_ffff) must fail cleanly without trapping.
+    // Overflowing note namesz.
     let bad_note = build_test_elf_dso(false, false)
     bad_note[0x140] = 0xffu8
     bad_note[0x141] = 0xffu8
@@ -433,7 +399,6 @@ test "json encoding escapes all control chars, quotes, backslashes, UTF-8, and p
     let q_path = std.json.encode<str>(path_label)
     assert(std.json.decode<str>(q_path)? == path_label)
 
-    // Verify encode_manifest_json writes directly into Bytes with RFC 8259 escaping and exact schema/order.
     let m = ExecutionManifest {
         schema: 1u32,
         modules: [ManifestModule {
@@ -471,7 +436,6 @@ test "json encoding escapes all control chars, quotes, backslashes, UTF-8, and p
     assert(cur.field("sets")?.index(0u64)?.field("name")?.as_str()? == "set\t\"1\"\\日本語")
     assert(cur.field("sets")?.index(0u64)?.field("env")?.as_str()? == "ZELDA_ENV_\x1f")
 
-    // Verify emit_product_json writes valid receipt with exact schema and escaped path labels.
     provide { std.sys.Host } {
         let td = std.r#test.TempDir.with_prefix("gl-json-")?
         let receipt = std.path.join(td.path(), "execution-product.json")

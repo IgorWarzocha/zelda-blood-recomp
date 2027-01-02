@@ -1,10 +1,6 @@
 namespace graphics
 
-// The game's samplers.
-
-/// A sampler object after its tag: two filters, three wraps, whether and how to
-/// compare, the reduction, then the level range, bias, anisotropy, border
-/// colour and level snap.
+/// Guest sampler state after its tag. Word 10 is LOD snap, which is ignored.
 @derive(Copy, Eq, Hash)
 pub struct SamplerSpec {
     pub words: [u32; 11]
@@ -16,7 +12,7 @@ fn SamplerSpec.byte(s: SamplerSpec, at: u32) -> u8 {
 
 priv fn wrap(mode: u8) -> u32 fails { gpu.Error } {
     match mode {
-        // Shaders make up the difference for the modes the card lacks.
+        // Generated shaders emulate modes 0, 2 and 4 through `SamplerBinding.encode_policy`.
         0 | 2 | 4 | 5 => vulkan_sys.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER
         1 => vulkan_sys.VK_SAMPLER_ADDRESS_MODE_REPEAT
         3 => vulkan_sys.VK_SAMPLER_ADDRESS_MODE_MIRROR_CLAMP_TO_EDGE
@@ -30,9 +26,7 @@ priv fn filter(linear: bool) -> u32 {
     if linear { vulkan_sys.VK_FILTER_LINEAR } else { vulkan_sys.VK_FILTER_NEAREST }
 }
 
-/// The driver's sampler for textures of fractions or of whole numbers. The game
-/// sets the same border words for either, and the texture decides what they
-/// mean.
+/// The same guest border words are read as floats or integers depending on the texture.
 fn SamplerSpec.make(
     s: SamplerSpec,
     g: gpu.Gpu,

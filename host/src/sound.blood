@@ -1,17 +1,14 @@
 namespace host
 
-// The game's sound services, and the thread that plays what the game mixes.
-
 const SOUND_IDLE_NS: u64 = 50_000_000
 const MOST_UPDATE: u64 = 16 << 20
 const SPEAKERS: str = "AudioTvOutput\0"
 
 struct Sound {
-    /// The one renderer, once the game made it.
+    /// At most one.
     renderer: Vec<audio.Renderer>
-    /// Tells the game that its next block is wanted.
     event: kernel.EventId
-    /// The game's volume, and the player's.
+    /// `volume` is the game's, `master` the player's.
     volume: f32
     master: f32
 }
@@ -24,7 +21,6 @@ fn Sound.set_volume(mut s: Sound) {
     if !s.renderer.is_empty() { s.renderer[0].mixer.set_volume(s.volume * s.master) }
 }
 
-/// Play until the game ends.
 fn Host.play_sound(h: Host) needs { lifted.LiftedRaw, sdl_sys.SoundRaw, std.sys.Clock, std.sys.Stdio, std.Unsafe } {
     match try h.keep_playing() {
         .Err(.Fault { detail }) => h.give_up("sound: $detail")
@@ -49,7 +45,6 @@ fn Host.keep_playing(h: Host) needs { sdl_sys.SoundRaw, std.sys.Clock, std.sys.S
     }
 }
 
-/// Play what the renderer mixes until it is gone.
 fn Host.play_renderer(h: Host, mut out: audio.Output, rate: u64) needs { sdl_sys.SoundRaw, std.sys.Clock, std.Unsafe } fails { Halt } {
     let playing = false
     while !h.stopping.load(.Relaxed) {
@@ -74,7 +69,6 @@ fn Host.play_renderer(h: Host, mut out: audio.Output, rate: u64) needs { sdl_sys
     }
 }
 
-/// Mix one block, if there is a renderer. One that is stopped gives no samples.
 fn Sound.mix(mut s: Sound) -> Option<(kernel.EventId, Option<Vec<f32>>)> needs { std.Unsafe } fails { audio.Error } {
     if s.renderer.is_empty() { return .None }
     s.renderer[0].mix()?
@@ -86,7 +80,6 @@ fn Sound.mix(mut s: Sound) -> Option<(kernel.EventId, Option<Vec<f32>>)> needs {
     .Some((s.event, samples))
 }
 
-/// What the renderer answered.
 fn heard<T>(move answer: Result<T, audio.Error>) -> T fails { Halt } {
     match move answer {
         .Ok(value) => move value
@@ -98,7 +91,6 @@ fn sound_fault(e: audio.Error) -> Halt {
     .Fault { detail: "sound: ${e.message()}" }
 }
 
-/// An event a service keeps: the service's own handle and the event.
 fn Host.new_event(h: Host) -> (u32, kernel.EventId) fails { Halt } {
     let made = h.kernel.with { mut ks => try ks[0].readable_event(false) }
     let .Ok(handle) = made else { fail .Fault { detail: "sound: no room for an event" } }
@@ -120,7 +112,6 @@ fn parameter_of(r: Request) -> audio.Parameter fails { Halt } {
     audio.Parameter.from_wire(r.data) catch { e => fail sound_fault(e) }
 }
 
-/// `audren:u`: renderers and the devices they play on.
 fn Host.serve_sound(h: Host, object: Object, r: Request, mut rs: Reply) fails { Halt } {
     match r.command {
         0 => {
@@ -172,7 +163,7 @@ fn Host.serve_renderer(h: Host, object: Object, event: kernel.EventId, r: Reques
             if r.command == 10 { rs.note_filled(r) }
         }
         7 => rs.copies.push(h.share_event(event)?)
-        // Memory pools come and go with each update.
+        // Async memory pool control; pools are handled with each update.
         14 => ()
         _ => {
             let word = if r.data.is_empty() { 0 } else { r.u32_at(0)? }
@@ -191,7 +182,6 @@ fn Sound.update(mut s: Sound, update: [u8], size: u64, times: u64) -> Vec<u8> fa
     answer
 }
 
-/// Carry out a command of a word or less. Nothing if there is no such command.
 fn Sound.ask(mut s: Sound, command: u32, word: u32) -> Option<u32> fails { audio.Error } {
     let form = s.renderer[0].parameter
     let answer: u32 = 0
@@ -211,7 +201,6 @@ fn Sound.ask(mut s: Sound, command: u32, word: u32) -> Option<u32> fails { audio
     .Some(answer)
 }
 
-/// The one device there is.
 fn Host.serve_speakers(h: Host, object: Object, event: kernel.EventId, r: Request, mut rs: Reply) needs {
     memory.GuestIo
 } fails { Halt } {
@@ -238,10 +227,8 @@ fn Host.serve_speakers(h: Host, object: Object, event: kernel.EventId, r: Reques
     }
 }
 
-/// A result: there is no such microphone.
 const NO_MICROPHONE: u32 = 0x299
 
-/// The console has no microphone, and the game may not listen to the player's.
 fn Host.serve_microphones(h: Host, r: Request, mut rs: Reply) needs { memory.GuestIo } fails { Halt } {
     if r.command != 0 {
         rs.result = NO_MICROPHONE

@@ -1,8 +1,5 @@
 namespace guest_lift
 
-// Top-level AArch64 instruction decoder and validator
-// (mirrors `lifter/src/native/a64/mod.rs`, `validate.rs`, and `discover.rs:route_insn`).
-
 pub fn lift_scalar(pc: u64, w: u32) -> Option<Insn> {
     let cls = (w >> 25u32) & 0x0fu32
     if cls == 0b1000u32 || cls == 0b1001u32 {

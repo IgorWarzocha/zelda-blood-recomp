@@ -1,8 +1,5 @@
 namespace zelda_ctl
 
-// Blood port of `tools/gen_blood_kernels.py`: compiles the renderer's own GLSL shaders
-// under `gpu/shaders/` via `glslc` into `gpu/src/kernels.blood` u32 constants.
-
 struct KernelSpec {
     name: str
     rel_path: str

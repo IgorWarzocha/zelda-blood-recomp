@@ -91,10 +91,7 @@ fn Gen.native_alpha_test(mut g: Gen) {
     g.module.label_id(alive)
 }
 
-/// Wrap `main`'s body in a single-iteration structured loop whose merge
-/// block owns the one shared `native_return_inline()` epilogue, preventing
-/// RADV from duplicating fault-flush atomics and fragment exports at every
-/// `Node::Exit`.
+/// Single-pass loop so exits share one epilogue instead of duplicating it.
 fn Gen.open_return_epilogue(mut g: Gen) -> Option<(u32, u32, u32)> {
     if g.native_fault_latch().is_none() && g.stage != .Fragment {
         return .None

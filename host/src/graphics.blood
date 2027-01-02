@@ -1,17 +1,11 @@
 namespace host
 
-// The game's graphics calls and its one display.
-
 @derive(Copy)
 enum GraphicsCall {
-    /// Memory and allocators for a driver this one does without.
     Nothing, Start
-    /// Find a graphics function by name.
     Bootstrap, FindForDevice
     OpenViewer, OpenDisplay, CreateLayer, FindWindow, FindVsync
-    /// What the display cannot do.
     Unable, PaperWhite
-    /// Wishes about the display that change nothing.
     DisplayWish, LayerWish
 }
 
@@ -36,27 +30,24 @@ const GRAPHICS_CALLS: [(str, GraphicsCall); 18] = [
     ("_ZN2nn2vi52SetLayerNextHdrStandardContentLuminanceRangeMetadataEPNS0_5LayerEtt", .LayerWish)
 ]
 
-/// The game asks for this one like for the others, but the host answers it.
 const FIND_FOR_DEVICE: str = "nvnDeviceGetProcAddress"
-/// Functions the game may ask for that nothing here carries out. Asking is
-/// fine; only calling one ends the game.
+/// Looking up an unknown function succeeds; only calling it is fatal.
 const MOST_UNKNOWN: u64 = 4096
 
 const NO_DISPLAY: u64 = 0xf601
-/// Reference white, in nits.
+/// 203 nits, little-endian u16.
 const PAPER_WHITE: [u8; 2] = [203, 0]
 const REFRESH: u64 = 60
 const TICK_NS: u64 = SECOND / lifted.TICK_HZ
-/// Longer than any run, and short enough to add to a time.
+/// Small enough not to overflow when added to a time.
 const FOREVER: u64 = 1 << 62
 
 struct Display {
-    /// What the game knows the display, its layer and its window by.
+    /// Display, layer, window.
     names: Option<[u64; 3]>
-    /// Where the game keeps the event for each refresh, and that event.
+    /// Guest address of the vsync event.
     vsync: Option<u64>
     refresh: Option<kernel.EventId>
-    /// Functions asked for in vain.
     unknown: Vec<str>
 }
 
@@ -98,7 +89,6 @@ fn Host.graphics_call(h: Host, mut t: Thread, call: GraphicsCall) -> u64 needs {
     }
 }
 
-/// Where the game finds the graphics function whose name is at `address`.
 fn Host.find_function(h: Host, address: u64) -> u64 needs { memory.GuestIo } fails { Halt } {
     if address == 0 { return 0 }
     let name = h.read_text(address, 128)?
@@ -117,8 +107,6 @@ fn Host.find_function(h: Host, address: u64) -> u64 needs { memory.GuestIo } fai
     if place is .Some(i) { address_of(CALLBACKS + h.natives.len() + i) } else { 0 }
 }
 
-/// The name of the function the game was told is at `function` though nothing
-/// carries it out.
 fn Host.unknown_function(h: Host, function: u64) -> Option<str> {
     let first = CALLBACKS + h.natives.len()
     if function < first { return .None }
@@ -144,8 +132,6 @@ fn Host.is_named(h: Host, name: u64, part: u64) -> bool {
     h.display.with { mut d => if d.names is .Some(names) { names[part] == name } else { false } }
 }
 
-/// Give the game its name for a part of the display. `of` must name the part
-/// before it.
 fn Host.name_part(h: Host, out: u64, of: Option<u64>, part: u64) -> u64 needs { memory.GuestIo } fails { Halt } {
     let .Some(names) = h.display.with({ mut d => d.names }) else { return NO_DISPLAY }
     if out == 0 { return NO_DISPLAY }
@@ -170,8 +156,7 @@ fn Host.find_vsync(h: Host, mut t: Thread, address: u64, display: u64) -> u64 ne
     0
 }
 
-/// The console's display refreshes 60 times a second whatever the game does.
-/// A refresh this thread sleeps through is gone, as it is on the console.
+/// Missed refreshes are dropped, as on the console.
 fn Host.refresh(h: Host) needs { lifted.LiftedRaw, std.sys.Clock, std.tasks.Tasks } {
     let count: u64 = 0
     while !h.stopping.load(.Relaxed) {
@@ -188,8 +173,6 @@ fn Host.refresh(h: Host) needs { lifted.LiftedRaw, std.sys.Clock, std.tasks.Task
     }
 }
 
-/// Carry out one of the game's graphics functions. Its answer is in the
-/// registers.
 fn Host.nvn_call(h: Host, mut t: Thread, call: nvn_api.Call) needs {
     std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
 } fails { Halt } {
@@ -204,9 +187,7 @@ fn Host.nvn_call(h: Host, mut t: Thread, call: nvn_api.Call) needs {
     h.nvn_slow(mut t, call, status)?
 }
 
-/// Slow path for NVN calls that need a callback, card wait, refill, or fault.
-/// Kept out of `Host.call` and `Host.nvn_call` so the `.Return` path avoids
-/// the ~1 KiB stack frame needed to save `cpu.x` and `cpu.v` across callbacks.
+/// Kept separate so the fast path avoids the stack frame for saved registers.
 fn Host.nvn_slow(h: Host, mut t: Thread, call: nvn_api.Call, first: nvn_api.Status) needs {
     std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
 } fails { Halt } {
@@ -258,7 +239,6 @@ fn Host.nvn_slow(h: Host, mut t: Thread, call: nvn_api.Call, first: nvn_api.Stat
     }
 }
 
-/// Logs once if a retrying NVN memory callback fails to satisfy the call 4 times in a row.
 fn Host.log_stuck_nvn_callback(
     h: Host,
     t: Thread,
@@ -308,15 +288,11 @@ fn Host.log_stuck_nvn_callback(
 
 priv const WAIT_CARD_SPINS: u32 = 256
 
-/// Wait for the card, with other threads on the core. Says whether it came in
-/// time.
 fn Host.wait_card(h: Host, mut t: Thread, until: nvn_api.Moment, limit: u64) -> bool needs {
     memory.GuestIo, platform.OsMem, std.sys.Clock
 } fails { Halt } {
     if h.front.board.is_done(until) { return true }
     if limit == 0 { return false }
-    // Brief L1-local poll avoids core surrender + WaitFlag allocation + core reclaim
-    // when a GPU timeline moment completes within ~0.5 us.
     let spin: u32 = 0
     while spin < WAIT_CARD_SPINS {
         if h.front.board.is_done(until) { return true }
@@ -329,7 +305,6 @@ fn Host.wait_card(h: Host, mut t: Thread, until: nvn_api.Moment, limit: u64) -> 
     came
 }
 
-/// How many of the game's pictures reached the window.
 fn Host.shown(h: Host) -> u64 {
     h.window.tally().shown
 }

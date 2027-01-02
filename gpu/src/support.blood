@@ -1,8 +1,6 @@
 namespace gpu
 
-// Everything the driver says about the card, asked once.
-
-/// The driver's answers. A structure whose extension is absent stays zero.
+/// Structs for absent extensions stay zeroed.
 pub struct Support {
     pub extensions: Vec<str>
     pub core: vulkan_sys.VkPhysicalDeviceFeatures

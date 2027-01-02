@@ -1,33 +1,23 @@
 namespace nvn_api
 
-// The game's side of its graphics API. These calls run on the game's own
-// threads and touch only the game's memory: every object lives in the bytes
-// the game set aside for it, and commands are written into the command memory
-// the game supplies. The thread that owns the card reads them from there.
+// Runs on guest threads. Objects and commands live in memory the game supplies.
 
-/// Why a call didn't finish.
 pub enum Stop {
-    /// The game asked for something this doesn't do, or something no game may ask.
     Fault { why: str, value: u64 }
-    /// The command buffer needs `bytes` more memory. Once its callback has
-    /// supplied it, the same call is made again.
+    /// Retry the call once the callback has supplied memory.
     Refill { bytes: u64 }
 }
 
-/// What the caller must do before the game carries on.
 @derive(Copy, Eq)
 pub enum After {
     Return
-    /// Run the game's function at `address`, then make the call again if `retry`.
     Callback { address: u64, args: [u64; 4], retry: bool }
-    /// Wait for `until`, at most `limit` nanoseconds, and then do what `next` says.
+    /// `limit` is in nanoseconds.
     Wait { until: Moment, limit: u64, next: Next }
-    /// Put the time in x0, in nanoseconds of the game's clock.
+    /// Return the guest clock in nanoseconds in x0.
     Clock
 }
 
-/// Compact 1-byte outcome returned by `call_fast` so the hot `.Return` path
-/// avoids copying `After`/`Stop` or running drop glue on every NVN call.
 @repr(u8) @derive(Copy, Eq)
 pub enum Status {
     Return
@@ -38,7 +28,7 @@ pub enum Status {
     Fault
 }
 
-/// Slow-path payload populated by `call_fast` only when returning non-`Return`.
+/// Valid only after a status other than `Return` or `Clock`.
 pub struct Pending {
     pub callback_address: u64
     pub callback_args: [u64; 4]
@@ -98,18 +88,15 @@ fn Pending.set_stop(mut p: Pending, move s: Stop) -> Status {
     }
 }
 
-/// What comes after a wait.
 @derive(Copy, Eq)
 pub enum Next {
     Carry
-    /// Put 1 in x0 if the moment came in time and 2 if it didn't.
+    /// x0 = 1 if reached, 2 if timed out.
     Report
-    /// Make the call again.
     Again
 }
 
-/// A 32-bit argument that must lie from 0 to `limit`. The rest of its register
-/// may hold anything.
+/// Upper bits of a 32-bit argument may be garbage.
 @inline
 fn count(raw: u64, limit: u64) -> u64 fails { Stop } {
     let n = raw & 0xffff_ffff
@@ -119,7 +106,6 @@ fn count(raw: u64, limit: u64) -> u64 fails { Stop } {
     n
 }
 
-/// A size no larger than `limit`, as a word.
 @inline
 fn sized(bytes: u64, limit: u64) -> u32 fails { Stop } {
     if bytes > limit {
@@ -128,19 +114,16 @@ fn sized(bytes: u64, limit: u64) -> u32 fails { Stop } {
     word(bytes)
 }
 
-/// The low half of a register, which is all a 32-bit argument fills.
 @inline(always)
 fn word(raw: u64) -> u32 {
     (raw & 0xffff_ffff).to_u32()
 }
 
-/// A C `bool` argument.
 @inline(always)
 fn truth(raw: u64) -> bool {
     raw & 0xff != 0
 }
 
-/// Two words as one.
 @inline(always)
 fn pair(low: u32, high: u32) -> u64 {
     low.to_u64() | (high.to_u64() << 32)

@@ -1,9 +1,5 @@
 namespace ampere_spirv
 
-// Mesh entry, packed half arithmetic, uniform copies and wave operations.
-// Mirrors Rust `emit/native/mesh/mod.rs`, `emit/native/packed_half.rs`,
-// `emit/native/uniform_broadcast.rs` and `emit/native/warp.rs`.
-
 fn MeshState.interface(this: MeshState) -> Vec<u32> {
     let all: Vec<u32> = [
         this.payload, this.attributes, this.map, this.count, this.local, this.group, this.groups, this.indices
@@ -46,8 +42,7 @@ fn Gen.native_mesh_entry(mut g: Gen, guest: u32) -> u32 fails { Error } {
     g.module.function(function, g.void_ty, g.function_ty, CONTROL_NONE)
     let _ = g.module.label()
     let local = g.module.load(g.uint_ty, mesh.local)
-    // A culled task never stores payload word 1, the mesh launch count. Only
-    // invocation 0 writes the zero, then every lane meets at the barrier.
+    // A culled task never stores its mesh launch count in payload word 1.
     let (variable, index, storage) = if mesh.info.task {
         (mesh.payload, g.one, STORAGE_TASK_PAYLOAD_WORKGROUP_EXT)
     } else {
@@ -82,10 +77,8 @@ priv fn Gen.mesh_outputs(mut g: Gen, mesh: MeshState, local: u32) -> () fails { 
     let written = g.mesh_read(mesh.count, g.zero, STORAGE_WORKGROUP)
     let max_primitives = g.uconst(mesh.info.primitives)
     let clamped = g.module.ext(g.uint_ty, g.glsl, GLSL_U_MIN, [written, max_primitives])
-    // A running workgroup's X count is never zero, so this keeps the clamped
-    // value. RADV before 26.2.5 (radv_emit_userdata_mesh) leaves a mesh shader
-    // which reads neither NumWorkgroups nor DrawIndex with the previous vertex
-    // shader's user registers, which desynchronizes the command processor.
+    // Never changes the count. RADV before 26.2.5 leaves stale user registers for mesh shaders
+    // that read neither NumWorkgroups nor DrawIndex, desynchronizing the command processor.
     let group_counts = g.module.load(g.vec3u, mesh.groups)
     let groups = g.module.extract(g.uint_ty, group_counts, 0)
     let empty = g.module.result(OP_I_EQUAL, g.bool_ty, [groups, g.zero])
@@ -136,8 +129,6 @@ priv fn Gen.mesh_indices(mut g: Gen, mesh: MeshState, index: u32) {
     let pointer = g.module.access_chain(pointer_ty, mesh.indices, [index])
     g.module.store(pointer, value)
 }
-
-// --- Packed half arithmetic ---
 
 fn Gen.native_packed_half_pair(mut g: Gen) -> u32 {
     if !g.native.packed_half_used {
@@ -198,10 +189,6 @@ fn Gen.native_packed_half(mut g: Gen, operation: PackedHalfOperation, sources: [
     .Some(g.bitcast(g.uint_ty, value))
 }
 
-// --- Uniform register copies ---
-
-/// Sites of register-to-uniform copies whose source is already uniform in the
-/// entry prefix.
 fn uniform_broadcast_copies(stage: Stage, insts: [Inst], words: [Word]) -> Vec<u32> {
     if !(stage == .Vertex || stage == .Fragment || stage == .Compute) || insts.len() != words.len() {
         return []
@@ -232,8 +219,6 @@ fn uniform_broadcast_copies(stage: Stage, insts: [Inst], words: [Word]) -> Vec<u
     }
     found
 }
-
-// --- Wave operations ---
 
 fn Gen.native_vertex_r2ur_region(mut g: Gen, insts: [Inst], start: u64, available: u64) -> u64 {
     if g.native_warp32() {

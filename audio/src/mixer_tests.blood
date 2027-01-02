@@ -1,10 +1,5 @@
 namespace audio
 
-// Unit tests for cached topological submix ordering on `Mixer` and `Renderer`:
-// parity with uncached `submix_order` / `mix_fold`, zero-alloc cache hits,
-// non-routing update preservation, exact invalidators (routing, splitters,
-// active flags, mix count, partial failures, reopen), and cached cycle refusal.
-
 fn make_mix(
     id: i32,
     in_use: u8,
@@ -216,18 +211,7 @@ fn ensure_order_zero_alloc(mut m: Mixer, mixes: [MixIn], submix_count: i32) -> b
 }
 
 test "cached submix order matches uncached order and audio output across repeated folds" {
-    // 5 submixes (1..=5) + final mix 0:
-    //   5 -> 1 (direct, gain 0.5)
-    //   1 --splitter 0--> [dest 0 -> 3 (gain 0.5), dest 1 -> 3 (dedup! gain 0.25), dest 2 -> 2 (gain 0.5)]
-    //   2 -> 4 (direct, gain 0.5)
-    //   3 -> 4 (direct, gain 0.5)
-    //   4 -> 0 (final mix, gain 1.0)
-    // Expected topological order (ascending ID tie-break):
-    //   initial zero-indegree: [5]
-    //   pop 5 -> unlocks 1 -> [5, 1]
-    //   pop 1 -> unlocks 2, 3 in ascending order -> [5, 1, 2, 3]
-    //   pop 2 -> 4 still has incoming=1 from 3
-    //   pop 3 -> unlocks 4 -> [5, 1, 2, 3, 4]
+    // 5 -> 1 -> splitter -> 2 and 3 twice -> 4 -> 0. Ties go to the lower id.
     let p = test_param(5i32, 2i32, 4i32)
     let m = Mixer.closed()
     let opened = try m.open(p, true)
@@ -264,20 +248,17 @@ test "cached submix order matches uncached order and audio output across repeate
     let .Ok(expected_order) = uncached else { assert(false); return }
     assert_i32_eq(expected_order, [5i32, 1i32, 2i32, 3i32, 4i32])
 
-    // First call computes and caches.
     let r0 = try m.ensure_submix_order(mixes_live, 5i32)
     assert(r0.is_ok())
     assert(m.submix_cache.recompute_count == 1u64)
     assert_i32_eq(m.submix_cache.order, expected_order)
 
-    // Repeated calls hit the cache with zero heap allocations and zero recomputes.
     for _ in 0u64..8u64 {
         assert(ensure_order_zero_alloc(mut m, mixes_live, 5i32))
     }
     assert(m.submix_cache.recompute_count == 1u64)
     assert_i32_eq(m.submix_cache.order, expected_order)
 
-    // Verify bit-for-bit audio output parity between cached fold and uncached fold.
     let frame: u64 = 8u64
     let nbuf: i32 = 6i32
     let offsets = [0i32, 1i32, 2i32, 3i32, 4i32, 5i32]
@@ -291,7 +272,6 @@ test "cached submix order matches uncached order and audio output across repeate
     for _ in 0u64..3u64 {
         let buf_cached = Vec.filled(nbuf.to_u64() * frame, 0.0f32)
         let buf_uncached = Vec.filled(nbuf.to_u64() * frame, 0.0f32)
-        // Seed submix 5 (bus 5) with 4.0f32.
         for k in 0..frame {
             buf_cached[5u64 * frame + k] = 4.0f32
             buf_uncached[5u64 * frame + k] = 4.0f32
@@ -340,13 +320,7 @@ test "cached submix order matches uncached order and audio output across repeate
             )
         }
         assert(f1.is_ok() && f2.is_ok())
-        // Signal path:
-        //   submix 5 = 4.0 -> submix 1 = 2.0
-        //   submix 1 splitter (1 bus, loop idx=0,1,2):
-        //     dest 0 (0.5) + dest 1 (0.25) -> submix 3 = 1.5
-        //     dest 2 (0.5) -> submix 2 = 1.0
-        //   submix 2 (0.5) + submix 3 (0.5) -> submix 4 = 0.5 + 0.75 = 1.25
-        //   submix 4 (1.0) -> final mix 0 = 1.25
+        // 4.0 * 0.5 * (0.5 + 0.25 + 0.5) * 0.5 = 1.25
         for k in 0..frame {
             assert(buf_cached[k] == 1.25f32)
             assert(buf_cached[k] == buf_uncached[k])
@@ -384,38 +358,32 @@ test "non-routing mutations preserve cached submix order" {
     assert(m.submix_cache.recompute_count == 1u64)
     assert_i32_eq(m.submix_cache.order, [1i32, 2i32])
 
-    // 1. Final mix (slot 0) mutations (in_use, volume, dest) do not affect submix order.
     let final_upd = make_mix(0i32, 0u8, 2i32, 0u32, 0.25f32, 0.5f32)
     assert((try m.load_mixes(encode_dirty_mixes([final_upd]), mut live, 4i32)).is_ok())
     assert(ensure_order_zero_alloc(mut m, live, 3i32))
     assert(m.submix_cache.recompute_count == 1u64)
 
-    // 2. Active submix volume/gain/buffer_count changes with identical routing preserve cache.
     let vol_upd = make_mix(2i32, 1u8, 0i32, SPLITTER_UNUSED, 0.3f32, 0.7f32)
     vol_upd.buffer_count = 2i32
     assert((try m.load_mixes(encode_dirty_mixes([vol_upd]), mut live, 4i32)).is_ok())
     assert(ensure_order_zero_alloc(mut m, live, 3i32))
     assert(m.submix_cache.recompute_count == 1u64)
 
-    // 3. Inactive submix staying inactive (even with changed dest_mix_id) preserves cache.
     let inact_upd = make_mix(3i32, 0u8, 2i32, SPLITTER_UNUSED, 0.9f32, 0.9f32)
     assert((try m.load_mixes(encode_dirty_mixes([inact_upd]), mut live, 4i32)).is_ok())
     assert(ensure_order_zero_alloc(mut m, live, 3i32))
     assert(m.submix_cache.recompute_count == 1u64)
 
-    // 4. Empty dirty mix delta preserves cache.
     let empty_dirty: Vec<MixIn> = []
     assert((try m.load_mixes(encode_dirty_mixes(empty_dirty), mut live, 4i32)).is_ok())
     assert(ensure_order_zero_alloc(mut m, live, 3i32))
     assert(m.submix_cache.recompute_count == 1u64)
 
-    // 5. Empty splitter section preserves cache.
     let empty_sp: Vec<u8> = []
     assert((try m.load_splitters(revision(15u32), empty_sp)).is_ok())
     assert(ensure_order_zero_alloc(mut m, live, 3i32))
     assert(m.submix_cache.recompute_count == 1u64)
 
-    // 6. Splitter update with identical SNDI ids and same used/destination (volume-only + unused dest change).
     let sp_vol_only = encode_splitters_rev15(
         [TestSplitInfoSpec { id: 0u32, dest_ids: [0i32, 1i32] }],
         [
@@ -427,7 +395,6 @@ test "non-routing mutations preserve cached submix order" {
     assert(ensure_order_zero_alloc(mut m, live, 3i32))
     assert(m.submix_cache.recompute_count == 1u64)
 
-    // 7. Effect update preserves cache.
     let no_effs: Vec<EffectIn> = []
     assert((try m.update_effects(revision(15u32), no_effs)).is_ok())
     assert(ensure_order_zero_alloc(mut m, live, 3i32))
@@ -449,7 +416,6 @@ test "routing, splitter, active-flag, partial-error, and mix-count mutations inv
     assert(m.submix_cache.recompute_count == 1u64)
     assert_i32_eq(m.submix_cache.order, [1i32, 2i32, 3i32])
 
-    // 1. Direct routing change via full mix table: 3 -> 1 -> 2 -> 0
     let rerouted: Vec<MixIn> = [
         live[0],
         make_mix(1i32, 1u8, 2i32, SPLITTER_UNUSED, 1.0f32, 1.0f32),
@@ -461,7 +427,6 @@ test "routing, splitter, active-flag, partial-error, and mix-count mutations inv
     assert(m.submix_cache.recompute_count == 2u64)
     assert_i32_eq(m.submix_cache.order, [3i32, 1i32, 2i32])
 
-    // 2. Direct routing change via 0xCAFEBABE dirty delta: 2 -> 3 -> 1 -> 0
     assert((try m.load_mixes(
         encode_dirty_mixes([
             make_mix(1i32, 1u8, 0i32, SPLITTER_UNUSED, 1.0f32, 1.0f32),
@@ -474,7 +439,6 @@ test "routing, splitter, active-flag, partial-error, and mix-count mutations inv
     assert(m.submix_cache.recompute_count == 3u64)
     assert_i32_eq(m.submix_cache.order, [2i32, 3i32, 1i32])
 
-    // 3. Active flag flip off: deactivate submix 3 -> 2's target is inactive, order becomes [1, 2]
     assert((try m.load_mixes(
         encode_dirty_mixes([make_mix(3i32, 0u8, 1i32, SPLITTER_UNUSED, 1.0f32, 1.0f32)]),
         mut live,
@@ -484,7 +448,6 @@ test "routing, splitter, active-flag, partial-error, and mix-count mutations inv
     assert(m.submix_cache.recompute_count == 4u64)
     assert_i32_eq(m.submix_cache.order, [1i32, 2i32])
 
-    // 4. Active flag flip on: reactivate submix 3 -> 2 -> 3 -> 1 edge reappears -> [2, 3, 1]
     assert((try m.load_mixes(
         encode_dirty_mixes([make_mix(3i32, 1u8, 1i32, SPLITTER_UNUSED, 1.0f32, 1.0f32)]),
         mut live,
@@ -494,8 +457,6 @@ test "routing, splitter, active-flag, partial-error, and mix-count mutations inv
     assert(m.submix_cache.recompute_count == 5u64)
     assert_i32_eq(m.submix_cache.order, [2i32, 3i32, 1i32])
 
-    // 5. Splitter SNDI + SNDD + dest_splitter_id routing:
-    //    Set submix 1 -> splitter 0 (dest 0 -> submix 2), submix 2 -> 3, submix 3 -> 0 => [1, 2, 3]
     let sp1 = encode_splitters_rev15(
         [TestSplitInfoSpec { id: 0u32, dest_ids: [0i32] }],
         [TestSplitDestSpec { id: 0u32, destination: 2i32, used: true, gain0: 1.0f32 }]
@@ -513,8 +474,6 @@ test "routing, splitter, active-flag, partial-error, and mix-count mutations inv
     assert(m.submix_cache.recompute_count == 6u64)
     assert_i32_eq(m.submix_cache.order, [1i32, 2i32, 3i32])
 
-    // 6. Splitter SNDD destination change (dest 0: 2 -> 3) while submix 2 -> 0:
-    //    now 1 -> 3, 2 -> 0, 3 -> 0 => [1, 2, 3]; make 3 -> 2 so 1 -> 3 -> 2 => [1, 3, 2]
     assert((try m.load_mixes(
         encode_dirty_mixes([
             make_mix(2i32, 1u8, 0i32, SPLITTER_UNUSED, 1.0f32, 1.0f32),
@@ -527,7 +486,6 @@ test "routing, splitter, active-flag, partial-error, and mix-count mutations inv
     assert(m.submix_cache.recompute_count == 7u64)
     assert_i32_eq(m.submix_cache.order, [1i32, 3i32, 2i32])
 
-    // Change SNDD dest 0 from destination=2 to destination=3 (still 1 -> 3 -> 2, must recompute!).
     let sp2 = encode_splitters_rev15(
         [],
         [TestSplitDestSpec { id: 0u32, destination: 3i32, used: true, gain0: 1.0f32 }]
@@ -537,8 +495,6 @@ test "routing, splitter, active-flag, partial-error, and mix-count mutations inv
     assert(m.submix_cache.recompute_count == 8u64)
     assert_i32_eq(m.submix_cache.order, [1i32, 3i32, 2i32])
 
-    // 7. Splitter SNDD used=false disables 1 -> 3 edge, so 1 and 3 are both zero-indegree -> [1, 3, 2],
-    //    recompute MUST trigger. Then SNDI swaps to dest 1 (3 -> 2, 1 -> 0).
     let sp3 = encode_splitters_rev15(
         [],
         [TestSplitDestSpec { id: 0u32, destination: 3i32, used: false, gain0: 1.0f32 }]
@@ -547,7 +503,6 @@ test "routing, splitter, active-flag, partial-error, and mix-count mutations inv
     assert((try m.ensure_submix_order(live, 3i32)).is_ok())
     assert(m.submix_cache.recompute_count == 9u64)
 
-    // SNDI change only (add dest 1) must invalidate.
     let sp4 = encode_splitters_rev15(
         [TestSplitInfoSpec { id: 0u32, dest_ids: [1i32] }],
         [TestSplitDestSpec { id: 1u32, destination: 3i32, used: true, gain0: 1.0f32 }]
@@ -557,8 +512,6 @@ test "routing, splitter, active-flag, partial-error, and mix-count mutations inv
     assert(m.submix_cache.recompute_count == 10u64)
     assert_i32_eq(m.submix_cache.order, [1i32, 3i32, 2i32])
 
-    // 8. Partial-failure invalidation in load_mixes:
-    //    First dirty record deactivates submix 3; second has invalid mix_id=99.
     let bad_mix_rec = make_mix(99i32, 1u8, 0i32, SPLITTER_UNUSED, 1.0f32, 1.0f32)
     let partial_mix = encode_dirty_mixes([
         make_mix(3i32, 0u8, 2i32, SPLITTER_UNUSED, 1.0f32, 1.0f32),
@@ -569,35 +522,29 @@ test "routing, splitter, active-flag, partial-error, and mix-count mutations inv
     assert(m.submix_cache.recompute_count == 11u64)
     assert_i32_eq(m.submix_cache.order, [1i32, 2i32])
 
-    // 9. Partial-failure invalidation in load_splitters:
-    //    First SNDI changes splitter 0 ids to []; second SNDD has bad magic.
     let bad_sp = encode_splitters_rev15(
         [TestSplitInfoSpec { id: 0u32, dest_ids: [] }],
         [TestSplitDestSpec { id: 0u32, destination: 2i32, used: true, gain0: 1.0f32 }]
     )
-    // Corrupt SNDD magic (at 0x20 + 28 = 0x3c).
+    // Corrupt the SNDD magic after the valid SNDI record.
     let _ = try put_u32_le(mut bad_sp, 0x20u64 + 28u64, 0xdead_beefu32)
     assert((try m.load_splitters(revision(15u32), bad_sp)).is_err())
     assert((try m.ensure_submix_order(live, 3i32)).is_ok())
     assert(m.submix_cache.recompute_count == 12u64)
 
-    // 10. submix_count change invalidates and recomputes.
     assert((try m.ensure_submix_order(live, 1i32)).is_ok())
     assert(m.submix_cache.recompute_count == 13u64)
     assert_i32_eq(m.submix_cache.order, [1i32])
 
-    // 11. mixes.len() change invalidates and recomputes.
     let short_live: Vec<MixIn> = [live[0]]
     assert((try m.ensure_submix_order(short_live, 1i32)).is_ok())
     assert(m.submix_cache.recompute_count == 14u64)
     assert_i32_eq(m.submix_cache.order, [])
 
-    // 12. Explicit invalidate_submix_order invalidates.
     m.invalidate_submix_order()
     assert((try m.ensure_submix_order(live, 3i32)).is_ok())
     assert(m.submix_cache.recompute_count == 15u64)
 
-    // 13. Mixer.open resets cache state cleanly.
     assert((try m.open(p, true)).is_ok())
     assert(m.submix_cache.recompute_count == 0u64)
     assert((try m.ensure_submix_order(live, 3i32)).is_ok())
@@ -609,7 +556,6 @@ test "cycle refusal and invalid count are cached and recover immediately on muta
     let m = Mixer.closed()
     assert((try m.open(p, true)).is_ok())
 
-    // 1. Direct 2-node cycle: 1 -> 2 -> 1
     let live: Vec<MixIn> = [
         make_mix(0i32, 1u8, 0i32, SPLITTER_UNUSED, 1.0f32, 1.0f32),
         make_mix(1i32, 1u8, 2i32, SPLITTER_UNUSED, 1.0f32, 1.0f32),
@@ -622,13 +568,11 @@ test "cycle refusal and invalid count are cached and recover immediately on muta
     }
     assert(m.submix_cache.recompute_count == 1u64)
 
-    // Repeated calls refuse immediately from cache with zero allocs and zero recomputes.
     for _ in 0u64..5u64 {
         assert(!ensure_order_zero_alloc(mut m, live, 3i32))
     }
     assert(m.submix_cache.recompute_count == 1u64)
 
-    // Break cycle via dirty mix update: 2 -> 0
     assert((try m.load_mixes(
         encode_dirty_mixes([make_mix(2i32, 1u8, 0i32, SPLITTER_UNUSED, 1.0f32, 1.0f32)]),
         mut live,
@@ -638,7 +582,6 @@ test "cycle refusal and invalid count are cached and recover immediately on muta
     assert(m.submix_cache.recompute_count == 2u64)
     assert_i32_eq(m.submix_cache.order, [1i32, 2i32])
 
-    // 2. Self-loop cycle: 1 -> 1; break by deactivating submix 1.
     assert((try m.load_mixes(
         encode_dirty_mixes([make_mix(1i32, 1u8, 1i32, SPLITTER_UNUSED, 1.0f32, 1.0f32)]),
         mut live,
@@ -659,7 +602,6 @@ test "cycle refusal and invalid count are cached and recover immediately on muta
     assert(m.submix_cache.recompute_count == 4u64)
     assert_i32_eq(m.submix_cache.order, [2i32])
 
-    // 3. Splitter-induced cycle: 1 --splitter 0 (dest 0)--> 2, 2 -> 1; break via SNDD used=false.
     let sp_cyc = encode_splitters_rev15(
         [TestSplitInfoSpec { id: 0u32, dest_ids: [0i32] }],
         [TestSplitDestSpec { id: 0u32, destination: 2i32, used: true, gain0: 1.0f32 }]
@@ -690,7 +632,6 @@ test "cycle refusal and invalid count are cached and recover immediately on muta
     assert(m.submix_cache.recompute_count == 6u64)
     assert_i32_eq(m.submix_cache.order, [2i32, 1i32])
 
-    // 4. Invalid submix_count is cached and recovers when valid count is supplied.
     match try m.ensure_submix_order(live, -1i32) {
         .Err(.Rejected { reason }) => assert(reason == "audio submix routing count")
         _ => assert(false)
@@ -717,7 +658,6 @@ test "Renderer request_update and mix end-to-end cache hit, invalidation, and cy
     assert((try r.start()).is_ok())
     let answer = Vec.filled(4096u64, 0u8)
 
-    // Initial routing: 2 -> 1 -> 0
     let m0 = [
         make_mix(0i32, 1u8, 0i32, SPLITTER_UNUSED, 1.0f32, 1.0f32),
         make_mix(1i32, 1u8, 0i32, SPLITTER_UNUSED, 1.0f32, 1.0f32),
@@ -726,7 +666,6 @@ test "Renderer request_update and mix end-to-end cache hit, invalidation, and cy
     let upd0 = encode_request_update_rev15(p, [], encode_full_mixes(m0))
     assert((try r.request_update(upd0, mut answer, 0u64)).is_ok())
 
-    // Repeated mix ticks compute once and reuse cached order.
     for _ in 0u64..4u64 {
         let res = provide { std.Unsafe } { try r.mix() }
         assert(res.is_ok())
@@ -734,7 +673,6 @@ test "Renderer request_update and mix end-to-end cache hit, invalidation, and cy
     assert(r.mixer.submix_cache.recompute_count == 1u64)
     assert_i32_eq(r.mixer.submix_cache.order, [2i32, 1i32])
 
-    // Volume-only request_update must NOT invalidate.
     let vol_dirty = encode_dirty_mixes([
         make_mix(0i32, 1u8, 0i32, SPLITTER_UNUSED, 0.5f32, 1.0f32),
         make_mix(2i32, 1u8, 1i32, SPLITTER_UNUSED, 0.75f32, 0.5f32)
@@ -745,7 +683,6 @@ test "Renderer request_update and mix end-to-end cache hit, invalidation, and cy
     assert(res1.is_ok())
     assert(r.mixer.submix_cache.recompute_count == 1u64)
 
-    // Reroute via splitter: 1 --splitter 0--> 2, 2 -> 0 => [1, 2]
     let sp = encode_splitters_rev15(
         [TestSplitInfoSpec { id: 0u32, dest_ids: [0i32] }],
         [TestSplitDestSpec { id: 0u32, destination: 2i32, used: true, gain0: 1.0f32 }]
@@ -761,7 +698,6 @@ test "Renderer request_update and mix end-to-end cache hit, invalidation, and cy
     assert(r.mixer.submix_cache.recompute_count == 2u64)
     assert_i32_eq(r.mixer.submix_cache.order, [1i32, 2i32])
 
-    // Introduce cycle: 2 -> 1 (with 1 --splitter 0--> 2)
     let cyc = encode_dirty_mixes([
         make_mix(2i32, 1u8, 1i32, SPLITTER_UNUSED, 1.0f32, 1.0f32)
     ])
@@ -779,7 +715,6 @@ test "Renderer request_update and mix end-to-end cache hit, invalidation, and cy
     }
     assert(r.mixer.submix_cache.recompute_count == 3u64)
 
-    // Fix cycle via splitter dest deactivation -> recovers immediately.
     let sp_fix = encode_splitters_rev15(
         [],
         [TestSplitDestSpec { id: 0u32, destination: 2i32, used: false, gain0: 1.0f32 }]

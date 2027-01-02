@@ -1,6 +1,5 @@
 namespace ampere_spirv
 
-/// Decoded guest Ampere shader program.
 pub struct Guest {
     pub stage: Stage
     pub words: Vec<Word>

@@ -1,19 +1,12 @@
 namespace host
 
-// One guest thread: run the game's code, answer what it asks for, and stay in
-// step with the guest kernel, which decides who holds the four virtual cores.
-
-/// A guest thread on the host thread that runs it.
 pub linear struct Thread {
     pub lane: lifted.Lane
     pub id: kernel.ThreadId
-    /// Says without a lock whether this thread still has its core.
     lease: Option<kernel.DispatchLease>
-    /// Cached lease horizon/time for skipping redundant `clock_gettime` in `Host.grant`.
     lease_end: u64
     lease_now: u64
     clock_stride: u8
-    /// Slow-path payload buffer for `nvn_api.call_fast`.
     nvn_pending: nvn_api.Pending
 }
 
@@ -33,8 +26,6 @@ fn Thread.close(move t: Thread) needs { lifted.LiftedRaw } {
     }
 }
 
-/// Run the game from its main thread to its end. The window stays on this host
-/// thread; everything else has its own.
 fn Host.run(h: Host, main: Start, move card: Card, mut screen: Screen, mut i: Interface) needs {
     AllocatorStats,
     std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.Unsafe,
@@ -70,7 +61,7 @@ fn Host.run(h: Host, main: Start, move card: Card, mut screen: Screen, mut i: In
 priv const PAUSES: u64 = 250
 priv const PAUSE_MS: i64 = 20
 
-/// Leave anyway when something never lets go, as a card that crashed may not.
+/// Force exit if shutdown hangs, e.g. after a GPU crash.
 fn Host.insist(h: Host) needs { std.sys.Stdio, std.tasks.Tasks, std.os.Libc } {
     for _ in 0..PAUSES {
         if h.settled.load(.Acquire) { return }
@@ -80,7 +71,6 @@ fn Host.insist(h: Host) needs { std.sys.Stdio, std.tasks.Tasks, std.os.Libc } {
     std.os.exit(1)
 }
 
-/// Give every guest thread a host thread until the game ends.
 fn Host.run_threads(h: Host) needs {
     std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe, std.tasks.Tasks
 } {
@@ -130,11 +120,9 @@ fn Host.run_opened(h: Host, mut t: Thread, s: Start) needs {
         fail .Fault { detail: "the game's main function returned" }
     }
     let _ = h.call(mut t, s.entry, [s.argument, s.handle.to_u64()])?
-    // Returning from the entry function is ExitThread.
     h.service(mut t, EXIT_THREAD, t.lane.state.cpu.pc)?
 }
 
-/// Run each module's constructors.
 fn Host.construct(h: Host, mut t: Thread) needs {
     std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
 } fails { Halt } {
@@ -147,7 +135,6 @@ fn Host.construct(h: Host, mut t: Thread) needs {
     }
 }
 
-/// Call a guest function and see it through.
 pub fn Host.call(h: Host, mut t: Thread, entry: u64, arguments: [u64]) -> u64 needs {
     std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
 } fails { Halt } {
@@ -312,7 +299,7 @@ pub fn Host.call(h: Host, mut t: Thread, entry: u64, arguments: [u64]) -> u64 ne
                     .Ok(_) => ()
                     .Err(halt) => {
                         if halt is .Fault { detail } { h.report(t, detail) }
-                        // The game's own frames unwind before this call reports it.
+                        // Guest frames must unwind before the halt is reported.
                         t.lane.stop(1)
                         why = .Some(halt)
                     }
@@ -363,7 +350,6 @@ fn Host.answer(h: Host, mut t: Thread, event: lifted.Event) needs {
 
 const GRANT_CLOCK_STRIDE: u8 = 7
 
-/// How long the thread may run on before it asks again.
 fn Host.grant(h: Host, mut t: Thread) -> u64 needs {
     memory.GuestIo, platform.OsMem, std.sys.Clock
 } fails { Halt } {
@@ -395,7 +381,7 @@ fn Host.grant(h: Host, mut t: Thread) -> u64 needs {
     lifted.GRANT_NS
 }
 
-/// Bring the kernel up to date and wait until this thread holds a core.
+/// Returns holding a core.
 pub fn Host.checkpoint(h: Host, mut t: Thread) needs {
     memory.GuestIo, platform.OsMem, std.sys.Clock
 } fails { Halt } {
@@ -412,7 +398,7 @@ priv fn Host.checkpoint_at(h: Host, mut t: Thread, first_now: u64) needs {
         h.wait_kernel_free()
         let now_is = h.after(h.kernel.with { mut ks =>
             let done = try { ks[0].advance_to(now)?; standing(mut ks[0], id)? }
-            // Keep self-wake if about to wait so a pending progress/core grant isn't lost before `h.sleep`.
+            // Keep self-wakes when about to wait, or one may be lost before `h.sleep`.
             let skip: Option<kernel.ThreadId> = if done is .Ok(.Waiting { .. }) { .None } else { .Some(id) }
             leave_for(mut ks[0], skip, move done)
         })?
@@ -428,7 +414,6 @@ priv fn Host.checkpoint_at(h: Host, mut t: Thread, first_now: u64) needs {
     }
 }
 
-/// Give way if another thread is owed this one's core.
 fn Host.keep_core(h: Host, mut t: Thread) needs {
     memory.GuestIo, platform.OsMem, std.sys.Clock
 } fails { Halt } {
@@ -446,11 +431,8 @@ fn Host.keep_core(h: Host, mut t: Thread) needs {
     }
 }
 
-/// Where a thread stands with the kernel.
 enum Standing {
-    /// It holds a core.
     Running
-    /// It must wait to be woken, or until this guest time.
     Waiting { until: Option<u64> }
     Ended { halt: Halt }
 }
@@ -474,7 +456,6 @@ fn why_ended(k: kernel.Kernel, id: kernel.ThreadId) -> Option<Halt> {
     if k.threads.threads[at].phase == .Exited { .Some(.Thread) } else { .None }
 }
 
-/// Sleep until the kernel has something for this thread, or guest time `until`.
 fn Host.sleep(h: Host, id: kernel.ThreadId, until: Option<u64>) needs { std.sys.Clock } {
     let limit: Option<u64> = if until is .Some(end) { .Some(end.saturating_sub(h.now())) } else { .None }
     if limit != .Some(0) {
@@ -482,8 +463,7 @@ fn Host.sleep(h: Host, id: kernel.ThreadId, until: Option<u64>) needs { std.sys.
     }
 }
 
-/// Lend the core to others while the host does something slow for this thread.
-/// Says whether there was a core to lend; if so, take it back with `come_back`.
+/// Lends the core during slow host work. If true, call `come_back` afterwards.
 pub fn Host.step_away(h: Host, t: Thread) -> bool needs { memory.GuestIo } fails { Halt } {
     let id = t.id
     h.wait_kernel_free()
@@ -516,8 +496,7 @@ pub fn Host.come_back(h: Host, mut t: Thread) needs {
     }
 }
 
-/// Wait until `look` finds something, or until guest time `end`. Whoever
-/// changes what it looks at calls `Host.news`.
+/// Whoever changes what `look` reads must call `Host.news`.
 fn Host.until<T>(h: Host, mut t: Thread, end: Option<u64>, look: || -> Option<T> from { look }) -> Option<T> needs {
     memory.GuestIo, platform.OsMem, std.sys.Clock
 } fails { Halt } {
@@ -537,14 +516,12 @@ fn Host.until<T>(h: Host, mut t: Thread, end: Option<u64>, look: || -> Option<T>
     found
 }
 
-/// Have every thread in `Host.until` look again.
 fn Host.news(h: Host) {
     for id in h.waiting.with({ mut w => w.clone() }) {
         h.wakes[id.raw() - FIRST_THREAD].notify()
     }
 }
 
-/// The half of a register that an int argument is in.
 fn low_word(value: u64) -> u32 {
     (value & 0xffff_ffff).to_u32()
 }

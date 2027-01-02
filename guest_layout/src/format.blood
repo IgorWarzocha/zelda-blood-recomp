@@ -1,8 +1,7 @@
 namespace guest_layout
 
-// NVN texture formats. The mapping follows runtime/vk_formats.c (LAS Recomp
-// da35b83a, MIT, Copyright (c) 2026 Peiikai). Mirrors Rust
-// `nvn/src/guest_layout/format.rs`; required conversions stay explicit.
+// The mapping follows runtime/vk_formats.c (LAS Recomp
+// da35b83a, MIT, Copyright (c) 2026 Peiikai).
 
 @derive(Copy, Eq, Show)
 pub struct Block {
@@ -41,7 +40,6 @@ priv fn within(value: u32, first: u32, last: u32) -> bool {
     value >= first && value <= last
 }
 
-/// Bytes of one uncompressed texel, zero for an unknown format.
 priv fn texel_bytes(f: u32) -> u32 {
     if within(f, 0x01, 0x04) || f == 0x31 || within(f, 0x51, 0x52) {
         1

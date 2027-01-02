@@ -1,13 +1,8 @@
 namespace gpu
 
-// What the game asks of one draw or dispatch, and the bindings that carry over
-// from one draw to the next.
-
-/// One vertex buffer.
 @derive(Copy, Eq)
 pub struct Stream {
     pub slot: u32
-    /// Ignored when the pipeline knows its own layout.
     pub stride: u32
     pub from: Span
 }
@@ -17,7 +12,6 @@ pub struct VertexLayout {
     pub attributes: Vec<vulkan_sys.VkVertexInputAttributeDescription2EXT>
 }
 
-/// An image shaders reach by name rather than through a sampler.
 @derive(Copy, Eq)
 pub struct Stored {
     pub image: u64
@@ -33,43 +27,38 @@ pub enum Call {
     MeshIndirect { from: Span, first_group: Option<Span> }
 }
 
-/// Whether the samples a draw passes are counted, and how exactly.
 @derive(Copy, Eq)
 pub enum Count {
     No
-    /// Only whether there were any.
     Any
     Every
 }
 
-/// What shaders may touch, whichever way they run.
 pub struct Reach {
-    /// Stages that sample images.
+    /// Stage mask.
     pub sampled: u64
     pub stored: Vec<Stored>
-    /// Places and sizes that shaders may read through addresses.
+    /// (place, bytes)
     pub reads: Vec<(u64, u64)>
-    /// Shaders may write through addresses.
+    /// May write anywhere through addresses.
     pub writes: bool
 }
 
 pub struct Draw {
     pub pipeline: u64
-    /// The pipeline leaves the shading rate to the draw.
+    /// The pipeline takes a dynamic shading rate.
     pub rated: bool
-    /// From `Recorder.layout`; zero when the pipeline knows its own.
+    /// From `Recorder.layout`; 0 when baked into the pipeline.
     pub layout: u64
-    /// The bits of `VkViewport` and `VkRect2D`.
+    /// Raw words of `VkViewport`, then of `VkRect2D`.
     pub viewport: [u32; 6]
     pub scissor: [u32; 4]
-    /// All push data, stage roots first.
     pub push: Vec<u64>
     pub streams: Vec<Stream>
     pub index: Option<(Span, u32)>
     pub call: Call
     pub count: Count
     pub reach: Reach
-    /// Packed shader tags for `ZELDA_GPU_SHADER_STATS=1` (`MAX` when unused).
     pub shader_front: u64 = std.u64.MAX
     pub shader_frag: u64 = std.u64.MAX
 }
@@ -85,7 +74,6 @@ pub struct Dispatch {
     pub push: Vec<u64>
     pub groups: Groups
     pub reach: Reach
-    /// Packed compute shader tag for `ZELDA_GPU_SHADER_STATS=1` (`MAX` when unused).
     pub shader_tag: u64 = std.u64.MAX
 }
 
@@ -104,7 +92,6 @@ fn Call.first_group_source(c: Call) -> Option<Span> {
     }
 }
 
-/// Whether it certainly draws nothing.
 fn Call.is_empty(c: Call) -> bool {
     match c {
         .Vertices { count, instances, .. } => count == 0 || instances == 0
@@ -142,7 +129,6 @@ fn Call.record(c: Call, command: u64) needs { vulkan_sys.VulkanRaw } {
 priv const STREAMS: u64 = 16
 priv const INLINE_PUSH: u64 = 32
 
-/// What the command buffer already has set for drawing.
 struct Bound {
     pipeline: u64
     fresh: bool
@@ -159,10 +145,8 @@ struct Bound {
     index_buffer: u64
     index_offset: u64
     index_kind: u32
-    /// Inline cache of last push data (`push_len == 0` when invalidated).
     push_buf: [u64; 32]
     push_len: u64
-    /// Fallback only when push data exceeds `INLINE_PUSH` words.
     push_big: Vec<u64>
 }
 
@@ -256,7 +240,6 @@ priv fn Bound.store_push(mut b: Bound, words: [u64]) {
     }
 }
 
-/// Bind everything but the attachments.
 fn Bound.set(
     mut b: Bound,
     command: u64,
@@ -270,7 +253,7 @@ fn Bound.set(
     if b.pipeline != d.pipeline {
         vulkan_sys.VulkanRaw.cmd_bind_pipeline(command, vulkan_sys.VK_PIPELINE_BIND_POINT_GRAPHICS, d.pipeline)
         b.pipeline = d.pipeline
-        // A pipeline that fixes something undoes what draws set.
+        // Static pipeline state invalidates the dynamic state set before.
         if !d.rated {
             b.rate_op = .None
         }
@@ -384,7 +367,7 @@ priv fn Bound.set_streams(
             vulkan_sys.VkVertexInputAttributeDescription2EXT.put_all(l.attributes, mut a)
         )
         b.layout = d.layout
-        // Setting a layout updates binding strides in the driver; mirror that here.
+        // `vkCmdSetVertexInputEXT` overwrites binding strides.
         for bd in l.bindings {
             let at = bd.binding.to_u64()
             if at < STREAMS {
@@ -392,7 +375,6 @@ priv fn Bound.set_streams(
             }
         }
     }
-    // Neighbouring slots go together.
     let buffers: [u64; 16] = [0; 16]
     let offsets: [u64; 16] = [0; 16]
     let strides: [u64; 16] = [0; 16]

@@ -1,13 +1,9 @@
 namespace render
 
-// The boxes of texels that copies and clears of textures cover.
-
-/// A box within one level. `layers` counts what `z` steps over, which is
-/// slices for 3D textures and layers for all others.
+/// `layers` counts slices for 3D textures.
 @derive(Copy)
 struct Box {
     level: u32
-    /// First layer, or zero for a 3D texture.
     layer: u32
     x: u32
     y: u32
@@ -19,13 +15,11 @@ struct Box {
     whole: bool
 }
 
-/// How the game fills in what it leaves out when it clears.
 priv fn rest(size: u32, at: u32, limit: u32) -> u32 {
     if size != 0 { size } else { limit - std.num.min(at, limit) }
 }
 
-/// Work out where a region of a texture is. Clears count zero sizes as all
-/// there is, and see the slices of 3D textures as layers.
+/// For clears, zero width or height means the remainder, zero depth means 1, and a 3D view's layers select slices.
 fn Card.box(c: Card, b: nvn_api.Bound, r: nvn_api.Region, clears: bool) -> Box fails { Fault } {
     let k = c.known(b)?
     let d = k.desc
@@ -44,7 +38,7 @@ fn Card.box(c: Card, b: nvn_api.Bound, r: nvn_api.Region, clears: bool) -> Box f
     let high = std.num.max(image.height >> parts.level, 1)
     let slices = std.num.max(image.depth >> parts.level, 1)
     let first = if deep && !clears { 0 } else { parts.layer }
-    // Without a view, a 3D texture has all its slices.
+    // `parts_of` reports one layer for 3D textures even without a view.
     let count = if deep {
         if clears && parts.layers != 0 && parts.layers < slices && b.view[0] & 2 != 0 { parts.layers } else { slices - std.num.min(first, slices) }
     } else {
@@ -71,7 +65,6 @@ fn Card.box(c: Card, b: nvn_api.Bound, r: nvn_api.Region, clears: bool) -> Box f
     }
 }
 
-/// The regions of the image to copy, one for each layer.
 fn Box.regions(b: Box, aspect: u32) -> Vec<gpu.Region> {
     if b.deep {
         return [gpu.Region { level: b.level, aspect, x: b.x, y: b.y, z: b.z, width: b.width, height: b.height, depth: b.layers }]

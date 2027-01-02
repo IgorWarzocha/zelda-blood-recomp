@@ -1,19 +1,13 @@
 namespace fs
 
-// Journaled application save under the profile directory.
-//
-// `save/<uid>` is the committed save. The mount root is `save-tx/work`.
-// Commit copies that tree to `save-tx/new`, then renames it to `save-tx/ready-<n>`.
-// That rename is the commit point. Later steps move the previous save aside and
-// swap the ready directory in.
+// Renaming staging to ready-<n> is the commit point. Later steps retire the old save and move
+// ready into its place.
 
-/// Committed saves retained under `save-backup`.
 pub const BACKUPS_KEPT: u64 = 3
 
 pub const SAVE_MOVE_TRIES: u32 = 40
 pub const SAVE_SWAP_TRIES: u32 = 4
 
-/// Open writers and the last uncommitted change.
 @derive(Copy, Eq)
 pub struct SaveActivity {
     pub writers: u32
@@ -29,7 +23,6 @@ pub fn SaveActivity.idle() -> SaveActivity {
     }
 }
 
-/// Profile-relative locations of one account's save journal.
 @derive(Eq)
 pub struct SaveLayout {
     pub committed: str
@@ -79,7 +72,6 @@ priv fn push_dec_padded(mut out: std.bytes.Bytes, value: u64, width: u64) {
     }
 }
 
-/// `save-tx/ready-<seq>`, zero-padded to 10 digits.
 pub fn SaveLayout.ready(layout: SaveLayout, seq: u32) -> str {
     let buf = std.bytes.Bytes.with_capacity(16)
     buf.push_str("ready-")
@@ -88,7 +80,7 @@ pub fn SaveLayout.ready(layout: SaveLayout, seq: u32) -> str {
     std.path.join(layout.transaction_root, leaf)
 }
 
-/// Stop after a step and leave the disk as a crash at that point would.
+/// Simulates a crash after the given step.
 @derive(Copy, Eq)
 pub enum CommitStop {
     AfterStage,
@@ -103,7 +95,6 @@ pub enum CommitProgress {
     Stopped(CommitStop),
 }
 
-/// What startup did with a journal left behind by a crash.
 @derive(Copy, Eq)
 pub enum RecoveredCommit {
     RolledBackStaging,
@@ -112,7 +103,7 @@ pub enum RecoveredCommit {
     RestoredRetired,
     ArchivedRetired,
     DiscardedWorkingCopy,
-    /// `ready-<n>` is still the newest save because replacing the committed save failed.
+    /// Swapping failed, so ready-<n> remains the newest save.
     WaitingReady,
 }
 
@@ -123,7 +114,6 @@ priv enum SwapStatus {
     Stopped(CommitStop),
 }
 
-/// In-memory view of one save journal.
 pub struct SaveTransaction {
     pub layout: SaveLayout
     priv activity: SaveActivity
@@ -163,8 +153,7 @@ pub fn SaveTransaction.end_writer(mut tx: SaveTransaction, now_ns: u64) {
     }
 }
 
-/// Commit has already finished on the caller. This is the wait point the
-/// runtime uses before exit and unmount.
+/// Nothing to wait for because commits are synchronous.
 pub fn SaveTransaction.flush(tx: SaveTransaction) {
     let _ = tx.commit_pending
 }
@@ -208,8 +197,7 @@ priv fn existing_child(base: Option<str>, name: str) -> Option<str> needs { std.
     if k == .Missing { .None } else { .Some(child) }
 }
 
-/// Copy a save tree. Unchanged files become hard links to the newest save.
-/// Returns whether every copied file was linked to the base.
+/// Files identical in base are hard-linked. Returns true if every file was linked.
 pub fn save_copy_tree(
     src: str,
     dst: str,
@@ -288,7 +276,6 @@ pub fn save_same_tree(left: str, right: str) -> bool needs { std.sys.Fs } fails 
     true
 }
 
-/// Mount a working copy of the newest save.
 pub fn SaveTransaction.create_working_copy(mut tx: SaveTransaction) needs { std.sys.Fs } fails { CallError } {
     let source = tx_newest(tx)
     let work = tx.layout.working_copy.clone()
@@ -305,7 +292,6 @@ pub fn SaveTransaction.create_working_copy(mut tx: SaveTransaction) needs { std.
     }
 }
 
-/// Clear the dirty bit and remove the working copy (best-effort).
 pub fn SaveTransaction.discard_working_copy(mut tx: SaveTransaction) needs { std.sys.Fs } {
     tx.activity.dirty = false
     let _ = remove_tree_best_effort(tx.layout.working_copy)

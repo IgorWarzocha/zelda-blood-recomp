@@ -1,10 +1,5 @@
 namespace memory_regions
 
-// Flat sorted interval lookup & maintenance for `memory::host::fast_regions`.
-//
-// Replaces Rust's `partition_point` + `remove_region` / `set_region` / `can_merge`
-// with contiguous Blood code operating directly on caller-owned `@repr(C)` slices.
-
 pub const NOT_FOUND: i64 = -1
 pub const ERR_GROW: i64 = -2
 
@@ -36,7 +31,6 @@ priv fn can_merge(left: FastRegion, right: FastRegion) -> bool {
     left.canonical + (left.end - left.start) == right.canonical
 }
 
-/// First index where `regions[i].end > start`.
 @overflow(wrap)
 @inline(always)
 priv fn first_ending_after(regions: [FastRegion], len: u64, start: u64) -> u64 {
@@ -53,7 +47,6 @@ priv fn first_ending_after(regions: [FastRegion], len: u64, start: u64) -> u64 {
     }
 }
 
-/// First index where `regions[i].start >= start`.
 @overflow(wrap)
 @inline(always)
 priv fn first_starting_at_or_after(regions: [FastRegion], len: u64, start: u64) -> u64 {
@@ -70,8 +63,6 @@ priv fn first_starting_at_or_after(regions: [FastRegion], len: u64, start: u64) 
     }
 }
 
-/// Finds the region covering `[start, end)` with 2-slot MRU hints (`hint0`, `hint1`).
-/// Updates hints in place on hit. Returns index or `NOT_FOUND`.
 @overflow(wrap)
 @inline(always)
 pub fn find_region(
@@ -114,8 +105,7 @@ pub fn find_region(
     }
 }
 
-/// Removes `[start, end)` from `regions[0..len]` in place. Returns new length, or `ERR_GROW` if
-/// splitting a single region would exceed `regions.len()`.
+/// Works in regions[0..len]. Returns the new length, or ERR_GROW if a split needs a spare slot.
 @overflow(wrap)
 pub fn remove_region(mut regions: [FastRegion], len: u64, start: u64, end: u64) -> i64 {
     if start >= end || len == 0 {
@@ -171,8 +161,8 @@ pub fn remove_region(mut regions: [FastRegion], len: u64, start: u64, end: u64) 
     }
 }
 
-/// Inserts `region` into `regions[0..len]`, splitting overlapping entries and coalescing
-/// compatible neighbors. Returns new length, or `ERR_GROW` if capacity is insufficient.
+/// Replaces any overlap and merges neighbours. Returns the new length. Two spare slots avoid
+/// ERR_GROW, which can leave the range already removed.
 @overflow(wrap)
 pub fn set_region(mut regions: [FastRegion], len: u64, reg: FastRegion) -> i64 {
     if reg.start >= reg.end {

@@ -14,8 +14,7 @@ fn Gen.native_linear_mesh_group(mut g: Gen, mesh: MeshState) -> u32 {
     g.module.result(OP_I_ADD, g.uint_ty, [x, yz])
 }
 
-/// First guest mesh group: indirect BDA `u32` at `ROOT_QUERY_WORD` when non-zero,
-/// otherwise the immediate `root[83]`.
+/// Indirect through ROOT_QUERY_WORD when set, else ROOT_FIRST_MESH_WORD (83).
 priv fn Gen.native_mesh_first_group(mut g: Gen) -> u32 {
     let ptr = g.native_root64(ROOT_QUERY_WORD)
     let zero64 = g.native_u64(0)

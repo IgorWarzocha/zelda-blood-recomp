@@ -1,16 +1,14 @@
 namespace nvn_api
 
-// Render state objects: a few packed bytes each, in the game's own memory.
-// The game also writes them itself, so the packing is its own.
+// The game writes these objects directly, so the bit layout is fixed.
 
 const BLEND: u64 = (2 << 3) | (1 << 10) | (2 << 17) | (1 << 24) | (1 << 31) | (1 << 34)
 const COLOR: u64 = (3 << 8) | (8 << 12)
 const POLYGON: u64 = (1 << 2) | (2 << 3)
-/// Depth writes on, less than; stencil always passes and keeps.
+/// Depth write on, less; stencil always passes and keeps.
 const DEPTH: u64 = 2 | (2 << 2) | (8 << 7) | (8 << 11) | STENCIL_KEEP
 const STENCIL_KEEP: u64 = (1 << 15) | (1 << 19) | (1 << 23) | (1 << 27) | (1 << 31) | (1 << 35)
 
-/// What a call does to its state object.
 @derive(Copy, Eq, Show)
 pub enum StateCall {
     Reset { bytes: u8, value: u64 }
@@ -35,7 +33,6 @@ pub enum StateCall {
     GetSampleByte { at: u8 }
 }
 
-/// The state call the game knows as `name`.
 const STATE_CALLS: [(str, StateCall); 62] = [
     ("nvnBlendStateSetDefaults", .Reset { bytes: 8, value: BLEND }),
     ("nvnColorStateSetDefaults", .Reset { bytes: 4, value: COLOR }),
@@ -106,7 +103,6 @@ fn get(address: u64, bytes: u8) -> u64 needs { std.Unsafe } {
     if bytes == 4 { guest.load<u32>(address).to_u64() } else { guest.load<u64>(address) }
 }
 
-/// Replaces the bits of `mask` with those of `value`.
 @inline(always)
 fn change(address: u64, bytes: u8, mask: u64, value: u64) needs { std.Unsafe } {
     let next = (get(address, bytes) & ~mask) | (value & mask)
@@ -117,7 +113,6 @@ fn change(address: u64, bytes: u8, mask: u64, value: u64) needs { std.Unsafe } {
     }
 }
 
-/// Gives the game `bits` as a 32-bit value at `address`.
 @inline(always)
 fn give(address: u64, bits: u64) needs { std.Unsafe } {
     guest.store<u32>(address, word(bits))
@@ -128,8 +123,6 @@ fn low_bits(width: u8) -> u64 {
     (1u64 << width.to_u32()) - 1
 }
 
-/// Fast state-object entry returning a 1-byte `Status` directly without
-/// constructing `Result<(), Stop>` on valid calls. Faults fall through to `state`.
 pub fn state_fast(op: StateCall, mut c: cpu.Cpu, mut out: Pending) -> Status needs { std.Unsafe } {
     let x = c.x[0..6]
     let at = x[0]
@@ -278,7 +271,6 @@ pub fn state_fast(op: StateCall, mut c: cpu.Cpu, mut out: Pending) -> Status nee
     }
 }
 
-/// Carries out `op` for the game thread whose registers are `c`.
 pub fn state(op: StateCall, mut c: cpu.Cpu) needs { std.Unsafe } fails { Stop } {
     let x = c.x[0..6]
     let at = x[0]
@@ -365,7 +357,6 @@ pub fn state(op: StateCall, mut c: cpu.Cpu) needs { std.Unsafe } fails { Stop } 
     }
 }
 
-/// `bits` for the front face, the back face `width` bits up, or both.
 @inline(always)
 fn both(faces: u64, bits: u64, width: u32) -> u64 {
     let front = if faces & 1 != 0 { bits } else { 0 }

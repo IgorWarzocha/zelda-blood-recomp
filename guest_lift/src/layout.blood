@@ -1,7 +1,5 @@
 namespace guest_lift
 
-// Horizon load-order module placement (matching `compiled-guest/codegen/recomp/layout.py`).
-
 @derive(Eq)
 pub struct PlacedModule {
     pub name: str

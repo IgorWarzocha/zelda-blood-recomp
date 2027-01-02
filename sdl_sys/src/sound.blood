@@ -1,7 +1,6 @@
 namespace sdl_sys
 
-// Sound on its way to the default speakers: stereo, 32-bit floats. Unlike the
-// rest of SDL, any thread may use this.
+// Stereo f32 output, usable from any thread.
 
 pub shareable extern service SoundRaw {
     fn sound_open(rate: i32, block: i32) -> u64 = "zsdl_sound_open";
@@ -17,7 +16,7 @@ pub struct Sound {
     priv raw: u64
 }
 
-/// `block` is how many frames the game makes at a time.
+/// `block` is the number of frames the game produces at a time.
 pub fn Sound.open(rate: u64, block: u64) -> Option<Sound> needs { SoundRaw } {
     let raw = SoundRaw.sound_open(rate.to_i32(), block.to_i32())
     if raw == 0 { .None } else { .Some(Sound { raw }) }
@@ -27,7 +26,7 @@ pub fn Sound.close(s: Sound) needs { SoundRaw } {
     SoundRaw.sound_close(s.raw)
 }
 
-/// How many frames the speakers take at a time.
+/// Device period in frames at `rate`.
 pub fn Sound.period(s: Sound, rate: u64) -> i64 needs { SoundRaw } {
     SoundRaw.sound_period(s.raw, rate.to_i32()).to_i64()
 }
@@ -36,7 +35,7 @@ pub fn Sound.put(s: Sound, samples: [f32]) -> bool needs { SoundRaw } {
     SoundRaw.sound_put(s.raw, samples) != 0
 }
 
-/// Frames the speakers have yet to take.
+/// In frames.
 pub fn Sound.queued(s: Sound) -> i64 needs { SoundRaw } {
     SoundRaw.sound_queued(s.raw).to_i64()
 }

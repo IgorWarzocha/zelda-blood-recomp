@@ -1,12 +1,5 @@
 namespace tiling
 
-// Pure Switch 2 GOB block-linear addressing, byte-range interval algebra,
-// raw word-hazard coalescing, chunk coverage, and inverse-GOB narrow windows.
-//
-// Zero heap allocations on every kernel: outputs go directly into caller-owned
-// flat buffers. Exact byte ownership is preserved throughout — no enclosing box
-// or word alignment ever grants authority.
-
 pub const ERR_INVALID: i64 = -1
 pub const ERR_OUT_TOO_SMALL: i64 = -2
 pub const MAX_RAW_HAZARDS: u64 = 128
@@ -85,9 +78,7 @@ priv fn checked_add_i64(a: u64, b: u64) -> i64 {
     }
 }
 
-/// Offset in a Switch 2 native GOB (x[3:0], y[0], y[1], x[4], y[2], x[5]).
-/// Returns `ERR_INVALID` (-1) on invalid tile shifts (> 15) or overflow.
-/// Uses shifts/masks for all power-of-two GOB/tile dimensions (zero runtime `div`).
+/// Switch 2 GOB bit order, low to high: x[3:0], y[0], y[1], x[4], y[2], x[5].
 @overflow(wrap)
 pub fn block_linear_offset(
     x: u32,
@@ -145,7 +136,6 @@ pub fn block_linear_offset(
     checked_add_i64(s3.to_u64(), intra)
 }
 
-/// Returns `1` iff every range is non-empty and strictly sorted with a gap.
 @overflow(wrap)
 pub fn valid_ranges(ranges: [ByteRange]) -> u32 {
     let n = ranges.len()
@@ -167,7 +157,6 @@ pub fn valid_ranges(ranges: [ByteRange]) -> u32 {
     1
 }
 
-/// Lower bound: first index in `[lo, n)` where `r.end > key`.
 @overflow(wrap)
 @inline(always)
 priv fn lower_bound_end_gt(ranges: [ByteRange], lo_init: u64, key: u64) -> u64 {
@@ -185,7 +174,6 @@ priv fn lower_bound_end_gt(ranges: [ByteRange], lo_init: u64, key: u64) -> u64 {
     }
 }
 
-/// Lower bound: first index in `[0, n)` where `r.start >= key`.
 @overflow(wrap)
 @inline(always)
 priv fn lower_bound_start_ge(ranges: [ByteRange], key: u64) -> u64 {
@@ -203,7 +191,7 @@ priv fn lower_bound_start_ge(ranges: [ByteRange], key: u64) -> u64 {
     }
 }
 
-/// Returns `1` iff sorted disjoint range sets `a` and `b` overlap.
+/// a and b must be sorted and disjoint.
 @overflow(wrap)
 pub fn intersects(a: [ByteRange], b: [ByteRange]) -> u32 {
     let an = a.len()
@@ -222,7 +210,7 @@ pub fn intersects(a: [ByteRange], b: [ByteRange]) -> u32 {
     0
 }
 
-/// Exact intersection cardinality of two sorted disjoint range sets.
+/// a and b must be sorted and disjoint.
 @overflow(wrap)
 pub fn covered_bytes(a: [ByteRange], b: [ByteRange]) -> u64 {
     let an = a.len()
@@ -275,14 +263,11 @@ priv fn sift_down(mut runs: [ByteRange], root_init: u64, end: u64) {
     }
 }
 
-/// In-place heapsort by `start` and coalescing of overlapping/adjacent ranges in `runs[0..n]`.
-/// Returns the merged count (always `<= n`). Zero heap allocations.
 @overflow(wrap)
 pub fn merge_ranges_len(mut runs: [ByteRange], n: u64) -> u64 {
     if n <= 1 {
         return n
     }
-    // Check if already sorted (common path for linear coverage and merged sets).
     let sorted = for i in 1..n {
         if runs[i].start < runs[i - 1].start {
             break false
@@ -329,14 +314,11 @@ pub fn merge_ranges_len(mut runs: [ByteRange], n: u64) -> u64 {
     out_len
 }
 
-/// In-place heapsort by `start` and coalescing of overlapping/adjacent ranges.
-/// Returns the merged count (always `<= runs.len()`). Zero heap allocations.
 pub fn merge_ranges(mut runs: [ByteRange]) -> u64 {
     merge_ranges_len(mut runs, runs.len())
 }
 
-/// Intersects sorted disjoint `a` and `b` into `out`.
-/// Returns emitted count, or `ERR_OUT_TOO_SMALL` (-2) if `out` cannot hold all pieces.
+/// a and b must be sorted and disjoint.
 @overflow(wrap)
 pub fn intersect_ranges(a: [ByteRange], b: [ByteRange], mut out: [ByteRange]) -> i64 {
     let an = a.len()
@@ -369,9 +351,7 @@ pub fn intersect_ranges(a: [ByteRange], b: [ByteRange], mut out: [ByteRange]) ->
     count.to_i64()
 }
 
-/// Computes word-aligned raw hazard spans matching `nvn::tiling::raw::word_runs`.
-/// Returns 0 when merged count is 0, 1, or exceeds 128 (`MAX_RAW_HAZARDS`),
-/// or `ERR_OUT_TOO_SMALL` if `out.len() < 128`.
+/// Returns 0 for fewer than two runs or more than MAX_RAW_HAZARDS.
 @overflow(wrap)
 pub fn word_runs(exact: [ByteRange], base: u64, mut out: [ByteRange]) -> i64 {
     if out.len() < MAX_RAW_HAZARDS {
@@ -404,8 +384,6 @@ pub fn word_runs(exact: [ByteRange], base: u64, mut out: [ByteRange]) -> i64 {
     if count == 1 { 0 } else { count.to_i64() }
 }
 
-/// Emits and merges exact byte coverage for a chunk rectangle `[ox..ox+w_row, oy..oy+w_rows, oz..oz+w_slices]`.
-/// Returns merged run count, `ERR_INVALID` (-1) on geometry overflow, or `ERR_OUT_TOO_SMALL` (-2).
 @overflow(wrap)
 pub fn coverage(
     g: LevelGeom,
@@ -517,8 +495,7 @@ priv fn digit_bounds_pow2(first: u64, last: u64, stride_shift: u64, radix_shift:
     }
 }
 
-/// Inverts the original GOB tile order to compute a tight partial native copy window.
-/// Returns `1` if narrowed (filling `out`), or `0` for full-chunk fallback.
+/// Returns 0 to keep the full chunk.
 @overflow(wrap)
 pub fn narrow_window(
     g: LevelGeom,

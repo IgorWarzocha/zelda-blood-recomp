@@ -1,20 +1,14 @@
 namespace gpu
 
-// One table of descriptors for the whole device.
-//
-// Shaders index it directly: images and samplers grow up from the bottom, and
-// the few fixed storage image cells grow down from the top. Slots are filled
-// with null descriptors before anything may point at them.
+// Indexed slots grow up from the bottom; fixed cells grow down from the top.
 
-/// Bytes at the start of push data that hold each stage's own addresses.
+/// Push data reserved for per-stage addresses.
 pub const ROOT_BYTES: u32 = 64
 priv const RECORD_BYTES: u32 = 8
-/// Enough for every texture and sampler pool the game registers.
 const GAME_IMAGE_BYTES: u64 = 128 * 1024 * 1024
 const GAME_SAMPLER_BYTES: u64 = 16 * 1024 * 1024
 priv const STAGES: u64 = 8
 
-/// Descriptor bytes as the driver wrote them.
 pub struct Descriptor {
     pub kind: u32
     pub bytes: Vec<u8>
@@ -22,14 +16,13 @@ pub struct Descriptor {
 
 priv struct Area {
     buffer: Buffer
-    /// Aligned start, for binding.
     address: u64
-    /// Aligned start within the buffer, for writing.
+    /// Offset of `address` within `buffer`.
     base: u64
     size: u64
     reserved: u64
     stride: u64
-    /// First slot shaders index from.
+    /// Byte offset of slot 0.
     origin: u64
     /// End of the initialised slots.
     floor: u64
@@ -38,7 +31,6 @@ priv struct Area {
     free: Vec<u32>
     blank: Vec<u8>
     slots: u64
-    /// Whether each slot currently holds a non-null descriptor.
     live: Vec<bool>
 }
 
@@ -63,24 +55,17 @@ pub struct DescriptorHeap {
     pub limits: vulkan_sys.VkPhysicalDeviceDescriptorHeapPropertiesEXT
     images: Area
     samplers: Area
-    /// A zero word for index tables with nothing in them.
     pub empty_indices: u64
     sidebands: Vec<Sideband>
-    /// Replaced side tables that the GPU may still be reading.
     retired: Vec<Buffer>
-    /// Live descriptor and sideband updates queued for GPU-ordered copy before
-    /// the next draw or dispatch, preventing CPU overwrites from racing with
-    /// in-flight shader waves or uninitialized newly created images.
+    /// Updates that must reach the heap in GPU order via `flush_heap`.
     pending_writes: Vec<PendingHeapWrite>
     pending_bytes: Vec<u8>
     pending_index: Map<(u64, u64), u64>
     flush_buffers: Vec<u64>
     flush_regions: Vec<vulkan_sys.VkBufferCopy>
-    /// Latest graphics submission timeline value that recorded a draw or dispatch.
     last_draw: u64
-    /// Latest graphics submission timeline value that flushed descriptor heap copies.
     last_flush: u64
-    /// Diagnostic counters for opt-in `ZELDA_GPU_STATS=1`.
     pub cpu_writes: u64
     pub gpu_writes: u64
     pub flushes: u64
@@ -97,7 +82,6 @@ priv fn image_stride(p: vulkan_sys.VkPhysicalDeviceDescriptorHeapPropertiesEXT) 
     )
 }
 
-/// Where slot zero is, and how far apart slots are.
 priv fn direct_map(p: vulkan_sys.VkPhysicalDeviceDescriptorHeapPropertiesEXT, sampler: bool) -> (u64, u64) {
     if sampler {
         return (align(p.min_sampler_heap_reserved_range, p.sampler_descriptor_size), p.sampler_descriptor_size)
@@ -106,8 +90,6 @@ priv fn direct_map(p: vulkan_sys.VkPhysicalDeviceDescriptorHeapPropertiesEXT, sa
     (align(align(p.min_resource_heap_reserved_range, 4) + 4, stride), stride)
 }
 
-/// Have the driver encode one resource descriptor. A null `info` address asks
-/// for its null descriptor.
 priv fn encode_resource(
     device: Device,
     kind: u32,
@@ -127,7 +109,6 @@ priv fn encode_resource(
     Descriptor { kind, bytes: a.read_u8s(range.address, size) }
 }
 
-/// Encode a sampled or storage image from the `VkImageViewCreateInfo` at `view`.
 pub fn encode_image(
     device: Device,
     heap: DescriptorHeap,
@@ -142,7 +123,6 @@ pub fn encode_image(
     encode_resource(device, kind, image.put(mut a), heap.limits.image_descriptor_size, mut a)?
 }
 
-/// Encode a sampler from the `VkSamplerCreateInfo` at `info`.
 pub fn encode_sampler(
     device: Device,
     size: u64,
@@ -225,7 +205,7 @@ pub fn DescriptorHeap.new(
         fail .Unsupported
     }
     let no_image = encode_resource(device, vulkan_sys.VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 0, p.image_descriptor_size, mut a)?
-    // Samplers have no null form, so an unused slot reads the nearest edge texel.
+    // Samplers have no null form.
     let edge = vulkan_sys.VkSamplerCreateInfo.empty()
     edge.address_mode_u = vulkan_sys.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE
     edge.address_mode_v = vulkan_sys.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE
@@ -239,7 +219,7 @@ pub fn DescriptorHeap.new(
         device, allocator, std.num.min(sampler_bytes, p.max_sampler_heap_size), p.sampler_heap_alignment,
         p.min_sampler_heap_reserved_range, direct_map(p, true), move no_sampler.bytes
     )?
-    // Permanently reserve slot 0 as hardware null image / edge sampler for branchless TEX.
+    // Slot 0 stays permanently blank for branchless texture lookups.
     let _ = images.reserve(1)?
     let _ = samplers.reserve(1)?
     let empty = align(p.min_resource_heap_reserved_range, 4)
@@ -264,7 +244,6 @@ pub fn DescriptorHeap.new(
     }
 }
 
-/// Make `count` more slots usable and return the first.
 priv fn Area.reserve(mut h: Area, count: u32) -> u32 needs { vulkan_sys.VulkanMemory } fails { Error } {
     let first = h.slots
     let end = h.origin + (h.slots + count.to_u64()) * h.stride
@@ -294,7 +273,7 @@ priv fn Area.reserve(mut h: Area, count: u32) -> u32 needs { vulkan_sys.VulkanMe
     first.to_u32()
 }
 
-/// Image slots for a pool: sampled, then array, then storage views.
+/// Three runs of `count`: sampled, array, then storage views.
 pub fn DescriptorHeap.reserve_image_pool(
     mut h: DescriptorHeap,
     count: u32
@@ -302,7 +281,7 @@ pub fn DescriptorHeap.reserve_image_pool(
     h.images.reserve(count * 3)?
 }
 
-/// Sampler slots for a pool: float, then integer.
+/// Interleaved pairs: float sampler, then integer.
 pub fn DescriptorHeap.reserve_sampler_pool(
     mut h: DescriptorHeap,
     count: u32
@@ -353,7 +332,6 @@ priv fn DescriptorHeap.queue_write(mut h: DescriptorHeap, buffer: u64, dst_offse
     queue_pending_write(mut h.pending_writes, mut h.pending_bytes, mut h.pending_index, buffer, dst_offset, bytes)
 }
 
-/// Record that a draw or dispatch in submission `upcoming` may read live heap slots.
 @inline
 pub fn DescriptorHeap.note_draw(mut h: DescriptorHeap, upcoming: u64) {
     if upcoming > h.last_draw {
@@ -361,16 +339,12 @@ pub fn DescriptorHeap.note_draw(mut h: DescriptorHeap, upcoming: u64) {
     }
 }
 
-/// Whether live descriptor or sideband updates await GPU-ordered flushing.
 @inline
 pub fn DescriptorHeap.has_pending(h: DescriptorHeap) -> bool {
     !h.pending_writes.is_empty()
 }
 
-/// Put a descriptor in a reserved slot. Uses a direct host write only when the
-/// GPU is completely idle past both draws and prior heap copies; otherwise
-/// queues a GPU-ordered copy so live draws/copies never race with host writes
-/// or sample uninitialized newly-created images. Returns `true` when queued.
+/// Returns true when queued for `flush_heap` instead of written directly.
 pub fn DescriptorHeap.place(
     mut h: DescriptorHeap,
     index: u32,
@@ -410,9 +384,7 @@ pub fn DescriptorHeap.place(
     }
 }
 
-/// Make a slot null again. Uses a direct host write only when the GPU is idle
-/// past both draws and prior heap copies; otherwise queues a GPU-ordered copy.
-/// Returns `true` when queued for GPU copy.
+/// Returns true when queued for `flush_heap`.
 pub fn DescriptorHeap.clear_slot(
     mut h: DescriptorHeap,
     sampler: bool,
@@ -464,13 +436,10 @@ pub fn DescriptorHeap.clear_slot(
     }
 }
 
-/// What a fixed binding's list holds to mean an image slot.
 pub fn DescriptorHeap.image_offset(h: DescriptorHeap, index: u32) -> u32 {
     (h.images.origin + index.to_u64() * h.images.stride).to_u32()
 }
 
-/// Store a few bytes at the top of the image table, for fixed bindings: a
-/// descriptor, or the list of byte offsets that finds them.
 pub fn DescriptorHeap.take_cell(
     mut h: DescriptorHeap,
     bytes: [u8]
@@ -498,7 +467,6 @@ priv fn Area.new_cell(mut h: Area) -> u32 fails { Error } {
     h.top.to_u32()
 }
 
-/// Where the GPU finds a cell.
 pub fn DescriptorHeap.cell_address(h: DescriptorHeap, cell: u32) -> u64 {
     h.images.address + cell.to_u64()
 }
@@ -508,8 +476,7 @@ pub fn DescriptorHeap.give_cell(mut h: DescriptorHeap, cell: u32) {
     h.images.free.push(cell)
 }
 
-/// Address of the table of extra facts shaders keep beside a pool, at least
-/// `bytes` long. Growing it moves it.
+/// Growing the table moves it and drops its contents.
 pub fn DescriptorHeap.sideband(
     mut h: DescriptorHeap,
     device: Device,
@@ -574,11 +541,7 @@ pub fn DescriptorHeap.write_sideband(
     }
 }
 
-/// Flush all queued descriptor heap and sideband mutations into `command` via
-/// batched `vkCmdCopyBuffer` from `Gpu.operands`. No render pass may be open.
-/// Emits a shader-to-copy WAR barrier beforehand so in-flight waves finish
-/// reading old slots before overwrite, and marks `Ordering` so the next draw
-/// or dispatch emits the copy-to-shader heap visibility barrier.
+/// No render pass may be open.
 pub fn Gpu.flush_heap(
     mut g: Gpu,
     mut o: Ordering,
@@ -657,7 +620,6 @@ test "queued descriptor heap writes coalesce same-slot overwrites in place" {
     assert(staged[4] == 1 && staged[5] == 2 && staged[6] == 3 && staged[7] == 4)
 }
 
-/// Point a command buffer at both tables.
 pub fn DescriptorHeap.bind(
     h: DescriptorHeap,
     command: u64,
@@ -689,7 +651,6 @@ pub fn push_from(
     vulkan_sys.VulkanRaw.cmd_push_data_ext(command, info.put(mut a))
 }
 
-/// Set push data from `offset`.
 pub fn push_words(
     command: u64,
     offset: u32,
@@ -699,7 +660,6 @@ pub fn push_words(
     push_from(command, offset, a.put_u32s(words), words.len() * 4, mut a)
 }
 
-/// Set push data from `offset` to addresses.
 pub fn push_addresses(
     command: u64,
     offset: u32,
@@ -709,7 +669,6 @@ pub fn push_addresses(
     push_from(command, offset, a.put_u64s(addresses), addresses.len() * 8, mut a)
 }
 
-/// The GPU must be finished with everything that used it.
 pub fn DescriptorHeap.destroy(
     move h: DescriptorHeap,
     device: Device,

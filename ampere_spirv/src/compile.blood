@@ -1,7 +1,5 @@
 namespace ampere_spirv
 
-// The public compile entry points. Mirrors Rust `lib.rs`.
-
 priv fn guest_buf64_atomics(words: [Word]) -> bool {
     for w in words {
         let op = w.opcode()
@@ -15,9 +13,6 @@ priv fn guest_buf64_atomics(words: [Word]) -> bool {
     false
 }
 
-// --- Module Compilation Driver ---
-
-/// Decoded and analyzed source. One preparation serves every specialization.
 pub struct PreparedSource {
     prepared: Prepared
 }
@@ -30,7 +25,6 @@ pub fn PreparedSource.new(control: [u8], code: [u8], task: Option<[u8]>) -> Prep
     PreparedSource { prepared }
 }
 
-/// Compiles the original native source against actual resident resource types.
 pub fn compile(control: [u8], code: [u8], task: Option<[u8]>, spec: Specialization) -> Artifact fails { Error } {
     PreparedSource.new(control, code, task)?.compile(spec)?
 }

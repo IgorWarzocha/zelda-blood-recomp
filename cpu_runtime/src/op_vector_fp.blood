@@ -1,6 +1,5 @@
 namespace cpu_runtime
 
-// AdvSIMD vector & scalar FP binary, compare, pairwise, and FMA instruction execution.
 // Ported from `lifter/src/runtime/vector_fp.rs` (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
 
 @derive(Copy, Eq)

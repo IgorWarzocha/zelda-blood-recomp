@@ -48,7 +48,6 @@ struct Gen {
     vulkan_memory_model: bool
     return_epilogue: Option<u32>
     loop_depth: u64
-    /// Instructions some branch targets.
     branch_entries: Vec<bool>
 }
 

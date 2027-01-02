@@ -1,12 +1,10 @@
 namespace render
 
-// Clears of what a queue draws into, and of any other texture.
-
 priv const COLOR_ASPECT: u32 = vulkan_sys.VK_IMAGE_ASPECT_COLOR_BIT
 priv const DEPTH_ASPECT: u32 = vulkan_sys.VK_IMAGE_ASPECT_DEPTH_BIT
 priv const STENCIL_ASPECT: u32 = vulkan_sys.VK_IMAGE_ASPECT_STENCIL_BIT
 
-/// Channels of the game's one and two channel formats.
+/// Channel mask of the guest's one- and two-channel formats.
 priv fn few_channels(format: u32) -> Option<u32> {
     if format >= 0x01 && format <= 0x0c {
         .Some(1)
@@ -30,7 +28,7 @@ priv fn number(bits: u32) -> nvn_api.Number fails { Fault } {
     }
 }
 
-/// Whether a value comes out the same however the card writes it.
+/// Whether every clear path writes this value identically.
 priv fn is_exact(format: u32, word: u32) -> bool {
     let signed = word.to_i32()
     match format {
@@ -56,7 +54,7 @@ priv fn is_exact(format: u32, word: u32) -> bool {
     }
 }
 
-/// Whether clearing just these channels clears all there are.
+/// Whether a masked clear replaces every channel the format has.
 priv fn clears_all(guest: u32, format: u32, mask: u32, kind: nvn_api.Number, value: [u32; 4]) -> bool {
     if mask == 15 {
         return true
@@ -78,7 +76,6 @@ priv fn clears_all(guest: u32, format: u32, mask: u32, kind: nvn_api.Number, val
     true
 }
 
-/// One layer of a view of several.
 priv fn single(v: gpu.ViewSpec, layer: u32) -> gpu.ViewSpec {
     let flat = v.kind == vulkan_sys.VK_IMAGE_VIEW_TYPE_1D || v.kind == vulkan_sys.VK_IMAGE_VIEW_TYPE_1D_ARRAY
     gpu.ViewSpec {
@@ -89,7 +86,6 @@ priv fn single(v: gpu.ViewSpec, layer: u32) -> gpu.ViewSpec {
     }
 }
 
-/// The part of a target that clears reach, or none when that is nothing.
 priv fn Canvas.reached(v: Canvas, q: Registers, upper_left: bool) -> Option<gpu.Rect> {
     let r = q.cut(v.width, v.height, upper_left)
     if r[2] == 0 || r[3] == 0 {
@@ -98,7 +94,6 @@ priv fn Canvas.reached(v: Canvas, q: Registers, upper_left: bool) -> Option<gpu.
     .Some(gpu.Rect { x: r[0].to_i32(), y: r[1].to_i32(), width: r[2], height: r[3] })
 }
 
-/// Make a target ready for a clear, without fetching what it is about to lose.
 priv fn World.ready(
     mut w: World,
     v: Canvas,
@@ -188,7 +183,6 @@ fn Lane.clear_depth(
     w.card.textures.wrote(v.texture, v.parts)
 }
 
-/// Channels a format has, as a clear's mask counts them.
 priv fn all_channels(format: u32, info: guest_layout.FormatInfo) -> u32 {
     if info.depth || info.stencil {
         return if info.depth && info.stencil { 3 } else { 1 }
@@ -201,7 +195,6 @@ priv fn all_channels(format: u32, info: guest_layout.FormatInfo) -> u32 {
     if three { 7 } else { 15 }
 }
 
-/// Clear a box of any texture, whatever the queue has set.
 fn World.clear_texture(
     mut w: World,
     b: nvn_api.Bound,
@@ -235,8 +228,7 @@ fn World.clear_texture(
         }
         words = [if info.depth { value[0] } else { 0 }, (if info.depth { value[1] } else { value[0] }) & 255, 0, 0]
     } else {
-        // The game clears whole numbers to zero with fractions, which is the
-        // same thing. Anything else must match.
+        // The game clears integer formats to zero with float values.
         let native = number_of(info.format)
         if native != number(kind)? {
             for i in 0..4u64 {

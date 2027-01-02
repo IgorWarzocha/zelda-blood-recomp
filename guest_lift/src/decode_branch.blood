@@ -1,6 +1,5 @@
 namespace guest_lift
 
-// Branches, system registers, hints, barriers, and pointer authentication control flow.
 // Adapted from Kirikae 304a1093114f9ddbe268897e2ddb5576676d9b11 (MIT).
 
 pub fn pauth_is_hint(word: u32) -> bool {

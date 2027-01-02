@@ -1,16 +1,12 @@
 namespace kernel
 
-// Guest thread record and `ThreadSet` container.
-// Mirrors `kernel/src/thread.rs`.
-
-/// Thread-local region the SDK addresses through `tpidrro_el0`.
+/// Thread-local region the SDK reaches through tpidrro_el0.
 pub const TLR_BYTES: u64 = 0x200
-/// Bytes after the TLR holding the current-thread object (`TLR+0x1F8`).
+/// Follows the TLR. TLR_THREAD_OBJECT points to it.
 pub const THREAD_OBJECT_BYTES: u64 = 0x400
 pub const TLS_BYTES: u64 = 0x2000
-/// Main thread stack from `main.npdm` (1 MiB).
+/// From main.npdm.
 pub const MAIN_STACK_BYTES: u64 = 1u64 << 20
-/// `WaitSynchronization` rejects a count above this.
 pub const WAIT_SYNC_MAX: u64 = 64
 
 pub const TLR_DISABLE_COUNT: u64 = 0x100
@@ -23,7 +19,6 @@ pub const SYM_FINALIZE_FIBER: str = "_ZN2nn2os13FinalizeFiberEPNS0_9FiberTypeE"
 pub const SYM_SWITCH_TO_FIBER: str = "_ZN2nn2os13SwitchToFiberEPNS0_9FiberTypeE"
 pub const SYM_GET_CURRENT_FIBER: str = "_ZN2nn2os15GetCurrentFiberEv"
 
-/// First two words of a guest thread. Host dispatch reads them by offset.
 @derive(Copy, Eq, Hash, Show)
 pub struct ThreadPrefix {
     pub preempt: i32
@@ -34,7 +29,6 @@ pub fn ThreadPrefix.zero() -> ThreadPrefix {
     ThreadPrefix { preempt: 0i32, host_depth: 0i32 }
 }
 
-/// Scheduler accounting state (`S_*` in `kernel.c`).
 @derive(Copy, Eq, Hash, Show)
 pub enum SchedState {
     Off
@@ -54,7 +48,6 @@ pub struct GuestSpan {
     pub size: u64
 }
 
-/// Current wait state on a thread. `seq` is registration order.
 @derive(Copy, Eq, Show)
 pub struct Wait {
     pub kind: WaitKind
@@ -78,9 +71,6 @@ pub fn Wait.empty() -> Wait {
     }
 }
 
-/// One guest thread record.
-/// Native shared return slots and owner atomics live in linear registries on `Kernel`
-/// keyed by `ThreadId`, keeping `GuestThread` cleanly storable in `ThreadSet`.
 @derive(Eq, Show)
 pub struct GuestThread {
     pub prefix: ThreadPrefix
@@ -90,7 +80,7 @@ pub struct GuestThread {
     pub arg: u64
     pub stack_top: u64
     pub priority: Priority
-    /// Ideal core as stored. `SetThreadCoreMask` may write a value outside 0..5.
+    /// SetThreadCoreMask may store a value beyond the last core.
     pub ideal_core: i32
     pub affinity: AffinityMask
     pub started: bool
@@ -101,8 +91,7 @@ pub struct GuestThread {
     pub wait: Wait
     pub sched: SchedState
     pub current_core: Option<CoreId>
-    /// Remote `SetThreadCoreMask` left this owner on a core the new mask disallows.
-    /// Independent of `ThreadPrefix.preempt`.
+    /// Another thread removed this owner's core from its mask. It moves at its next checkpoint.
     pub affinity_handoff: bool
     pub core_seq: u64
     pub tlr: u64
@@ -177,7 +166,7 @@ pub fn GuestThread.clone_thread(t: GuestThread) -> GuestThread {
 
 priv const EMPTY_SLOT: u32 = 0xFFFF_FFFFu32
 
-/// Dense table of live guest threads with O(1) lookup by `ThreadId`.
+/// threads stays in creation order.
 @derive(Eq, Show)
 pub struct ThreadSet {
     pub threads: Vec<GuestThread>
@@ -257,7 +246,6 @@ pub fn ThreadSet.remove(mut ts: ThreadSet, id: ThreadId) {
     let index = slot.to_u64()
     ts.slots[off] = EMPTY_SLOT
     let _ = ts.threads.try_remove(index)
-    // Preserve creation order for donation observation and waiter processing.
     let n = ts.threads.len()
     for i in index..n {
         if slot_offset(ts.threads[i].id) is .Some(t_off) {

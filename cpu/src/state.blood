@@ -1,49 +1,25 @@
 namespace cpu
 
-// Guest register file matching `cpu/src/state.rs` and `runtime/cpu.h` byte-for-byte.
 // Layout and results follow `runtime/cpu.h`, `runtime/simd.h`, and `runtime/simd_fp.h`
 // (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
-//
-// `Cpu` is `@repr(C)` + `@align(16)`, total size 1024 bytes, with `v` at byte 512:
-//   0:   x[32]            (256 bytes)
-//   256: sp               (8 bytes)
-//   264: pc               (8 bytes)
-//   272: nzcv             (8 bytes)
-//   280: tpidr            (8 bytes)
-//   288: tpidrro          (8 bytes)
-//   296: excl_addr        (8 bytes)
-//   304: excl_val         (8 bytes)
-//   312: thread           (8 bytes, opaque void*)
-//   320: fpcr             (8 bytes)
-//   328: fpsr             (8 bytes)
-//   336: excl_val_hi      (8 bytes)
-//   344: guest_jumps      (8 bytes, RtGuestJump*)
-//   352: gpu_operand_page (8 bytes)
-//   360: _pad[152]        (152 bytes)
-//   512: v[32]            (512 bytes, 32 x 16-byte VReg)
 
-/// `FPCR.AHP`. Alternate half-precision format.
 pub const FPCR_AHP: u64 = 1u64 << 26u64
-/// `FPCR.DN`. Default NaN.
 pub const FPCR_DN: u64 = 1u64 << 25u64
-/// `FPCR.FZ`. Flush denormal inputs and tiny results to zero.
 pub const FPCR_FZ: u64 = 1u64 << 24u64
-/// `FPCR.RMode` mask. 0 nearest, 1 toward +inf, 2 toward -inf, 3 toward zero.
 pub const FPCR_RM: u64 = 3u64 << 22u64
 
-/// `FPCR.RMode` as 0..3.
+/// 0 nearest, 1 toward +inf, 2 toward -inf, 3 toward zero.
 @inline(always)
 pub fn fpcr_rmode(fpcr: u64) -> u32 {
     ((fpcr >> 22u64) & 3u64).to_u32()
 }
 
-/// Register number in a 5-bit field. Indices wrap the way `tbl` and `ldm` mask them.
 @inline(always)
 pub fn reg_index(index: i32) -> u64 {
     (index.to_u32() & 31u32).to_u64()
 }
 
-/// Host-frame link recorded on `Cpu.guest_jumps`. C: `RtGuestJump` in `runtime/guest_jump.h`.
+/// Head of the list at `Cpu.guest_jumps`. Layout shared with `guest_bridge/src/abi.blood`.
 @repr(C)
 @derive(Copy, Eq)
 pub struct RtGuestJump {
@@ -53,7 +29,6 @@ pub struct RtGuestJump {
     pub sp: u64
 }
 
-/// 16-byte aligned little-endian 128-bit SIMD register (`u128` ABI equivalent).
 @repr(C)
 @align(16)
 @derive(Copy, Eq, Show)
@@ -132,13 +107,11 @@ pub fn VReg.shr(a: VReg, shift: u32) -> VReg {
     }
 }
 
-/// `VQ`: the whole register, or only its low 64 bits when `q` is false.
 @inline(always)
 pub fn vq_bits(v: VReg, q: bool) -> VReg {
     if q { v } else { VReg { lo: v.lo, hi: 0u64 } }
 }
 
-/// Extract little-endian lane `index` of size `8 << sz` bits (sz clamped to 3).
 @overflow(wrap)
 @inline(always)
 pub fn lane_get(v: VReg, sz_raw: u32, index: u32) -> u64 {
@@ -158,7 +131,6 @@ pub fn lane_get(v: VReg, sz_raw: u32, index: u32) -> u64 {
     }
 }
 
-/// Write little-endian lane `index` of size `8 << sz` bits. Bits outside the lane are ignored.
 @overflow(wrap)
 @inline(always)
 pub fn lane_set(mut v: VReg, sz_raw: u32, index: u32, bits: u64) {
@@ -187,7 +159,7 @@ pub fn lane_set(mut v: VReg, sz_raw: u32, index: u32, bits: u64) {
     }
 }
 
-/// Guest register file, 16-byte aligned, 1024 bytes total, with `v` at byte 512.
+/// Layout shared with `guest_lift/src/cpu_offsets.blood` and `guest_bridge/asm/`.
 @repr(C)
 @align(16)
 @derive(Eq)
@@ -200,19 +172,18 @@ pub struct Cpu {
     pub tpidrro: u64
     pub excl_addr: u64
     pub excl_val: u64
-    /// Runtime thread object. C: `void *`.
+    /// Opaque pointer to the runtime thread.
     pub thread: u64
     pub fpcr: u64
     pub fpsr: u64
     pub excl_val_hi: u64
-    /// Live host frames for guest setjmp. C: `volatile struct RtGuestJump *`.
+    /// Pointer to the `RtGuestJump` list of live host frames for guest setjmp.
     pub guest_jumps: u64
     pub gpu_operand_page: u64
     pub _pad: [u8; 152]
     pub v: [VReg; 32]
 }
 
-/// Zeroed register file. Pointers are null (0). This is the C zero-initialiser.
 pub fn Cpu.new() -> Cpu {
     Cpu {
         x: [0u64; 32],
@@ -234,7 +205,6 @@ pub fn Cpu.new() -> Cpu {
     }
 }
 
-/// True when rounding is not round-to-nearest. `simd_directed`.
 @inline(always)
 pub fn Cpu.simd_directed(c: Cpu) -> bool {
     (c.fpcr & FPCR_RM) != 0u64

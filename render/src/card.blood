@@ -1,14 +1,10 @@
 namespace render
 
-// The card and everything on it that belongs to the game.
-
-/// A texture object without memory behind all of it.
+/// Sentinel for a texture object that is not fully backed by memory.
 priv const UNBACKED: u64 = std.u64.MAX
 
-/// A texture object of the game's.
 @derive(Copy)
 struct Known {
-    /// Its image, or `UNBACKED`.
     id: u64
     desc: guest_layout.TexDesc
     swizzle: [u8; 4]
@@ -17,7 +13,6 @@ struct Known {
     bytes: u64
 }
 
-/// A table slot that shows a texture.
 @derive(Copy)
 priv struct Showing {
     table: u64
@@ -26,8 +21,7 @@ priv struct Showing {
     stored: bool
 }
 
-/// Pre-patched 3D `[count, 1, 1]` indirect mesh arguments for upcoming
-/// `DrawMeshIndirect { one: true }` commands in the current submission.
+/// `[count, 1, 1]` arguments patched ahead for upcoming 1D indirect mesh draws.
 @derive(Copy)
 priv struct MeshSizeEntry {
     address: u64
@@ -120,8 +114,7 @@ fn MeshSizes.seed_seen(m: MeshSizes, within: u64, mut seen: Set<u64>) {
     }
 }
 
-/// Pre-patch `[count, 1, 1]` indirect mesh argument spans for `wanted` in one
-/// coalesced transfer batch before a render pass opens.
+/// Batched before the render pass opens, so draws need not interrupt it.
 fn Card.prepare_mesh_sizes(
     mut c: Card,
     wanted: [u64]
@@ -170,9 +163,8 @@ fn Card.prepare_mesh_sizes(
     prep_res?
 }
 
-/// A deferred `Op.Upload` (`nvnCommandBufferUpdateUniformBuffer`) whose bytes
-/// live in a host-written `Gpu.operands` slice for in-pass UBO reads until
-/// flushed to real guest VRAM at pass end or before any BDA/non-UBO observer.
+/// Deferred uniform upload. In-pass UBO reads use `operand` until it is flushed to `target`
+/// at pass end or before any pointer or non-UBO access.
 @derive(Copy)
 struct PendingUpload {
     guest_addr: u64
@@ -198,19 +190,16 @@ struct Card {
     space: graphics.Space
     textures: graphics.Textures
     tables: graphics.Descriptors
-    /// The game's textures by the numbers it knows them by.
     known: Map<u64, Known>
-    /// Direct-mapped cache of `known` entries keyed by `texture` (0 = empty).
+    /// Key 0 means empty.
     known_cache: Vec<(u64, Known)>
-    /// Tables by address, for textures and for samplers.
+    /// Keyed by (address, is_sampler).
     pools: Map<(u64, bool), u64>
-    /// Bumped whenever `pools` changes.
     pools_revision: u64
-    /// Goes up when a texture goes away, so that nobody keeps one.
+    /// Bumped when a texture is released or remapped, invalidating cached lookups.
     revision: u64
     verdicts: Verdicts
     mesh_sizes: MeshSizes
-    /// Deferred in-pass uniform-buffer uploads not yet copied to real guest VRAM.
     pending_uploads: Vec<PendingUpload>
     uploads_rev: u64
     uploads_lo: u64
@@ -218,17 +207,15 @@ struct Card {
     uploads_guest_lo: u64
     uploads_guest_hi: u64
     priv upload_copies: Vec<(gpu.Span, gpu.Span)>
-    /// Where it did so in this frame, as far as it was told to.
+    /// (place, bytes) written by GPU buffer operations this frame.
     written: Vec<(u64, u64)>
-    /// Pools of bare addresses.
     priv bare: Vec<graphics.PoolSpec>
-    /// Textures in those pools, and where shaders see them.
+    /// Descriptor slots of textures in virtual pools, rebound when mappings change.
     priv floating: Map<u64, Vec<Showing>>
-    /// Only the next initialization can claim this released (name, image).
+    /// (guest handle, image) released just now. Only the next texture creation may claim it.
     priv just_dropped: Option<(u64, u64)>
 }
 
-/// The texture and sampler tables a queue has bound.
 @derive(Copy, Eq)
 struct Tables {
     textures: Option<u64>
@@ -281,8 +268,6 @@ fn Known.look(k: Known, view: [u8; 16]) -> graphics.Look {
     graphics.Look.read(view, k.desc, k.swizzle, k.stencil)
 }
 
-/// Evict finalized descriptor-slot orphans whose backing guest memory is being
-/// overwritten or reallocated so dead textures never trigger redundant decodes.
 fn Card.evict_orphans(
     mut c: Card,
     place: u64,
@@ -299,7 +284,6 @@ fn Card.evict_orphans(
     c.revision += 1
 }
 
-/// The card is writing a range of the game's memory from outside its images.
 fn Card.wrote(mut c: Card, s: gpu.Span) {
     c.textures.memory_wrote(s.place, s.bytes)
     c.textures.gpu_wrote(s.place, s.bytes, c.gpu.upcoming())
@@ -362,8 +346,6 @@ fn Card.find_pending_upload(c: Card, addr: u64, bytes: u64) -> UploadLookup {
     .None
 }
 
-/// Flush all deferred in-pass `Op.Upload`s into real guest VRAM in one
-/// coalesced batch transfer.
 fn Card.flush_uploads(
     mut c: Card
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
@@ -389,10 +371,6 @@ fn Card.flush_uploads(
     c.uploads_rev += 1
 }
 
-/// Defer a small aligned `Op.Upload` (`nvnCommandBufferUpdateUniformBuffer`)
-/// into `Gpu.operands` so in-pass non-BDA draws can read it directly without
-/// tearing down the render pass, flushing to real guest VRAM on pass exit or
-/// before any BDA/non-UBO observer.
 fn Card.defer_upload(
     mut c: Card,
     address: u64,
@@ -476,7 +454,6 @@ fn Card.drop_pool(
     c.space.remove(mut c.gpu, pool)?
 }
 
-/// The image of a texture, or `UNBACKED`.
 priv fn Card.open(
     mut c: Card,
     k: Known
@@ -495,8 +472,7 @@ priv fn Card.open(
     c.textures.open(mut c.gpu, graphics.TextureSpec { desc: k.desc, spans, hidden })?
 }
 
-/// The manager identified the copy before releasing the source. Require its
-/// exact generation and slot, and no deferred writers on either range.
+/// The guest's texture manager vouched for equal bytes before releasing the source.
 priv fn Card.try_relocate(
     mut c: Card,
     relocation: Option<nvn_api.TextureMove>,
@@ -567,7 +543,7 @@ fn Card.drop_texture(
     }
 }
 
-/// Part of a pool of bare addresses has other memory behind it.
+/// Remaps virtual pool ranges and reopens the textures over them.
 fn Card.place(
     mut c: Card,
     pieces: [nvn_api.Piece]

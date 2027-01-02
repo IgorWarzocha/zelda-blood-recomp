@@ -1,8 +1,5 @@
 namespace guest_lift
 
-// Full function emission & statement lowering for standalone entries and proved procedures.
-// Mirrors `lifter/src/native/{emit,lower,calls,procedure,indirect_thunk,routes}.rs`.
-
 pub struct EmitEnv {
     pub all_entries: [u64]
     pub verify: bool
@@ -629,7 +626,6 @@ fn emit_core_body(
     let resumable = has_proc || !controls.setjmp.is_empty()
     let func = s.declare_core_fn(core_pc, resumable)
 
-    // Compute union of used Cpu fields and packed vector registers across all insns & patch alts.
     let fields = insns_used_fields(insns)
     let packed_regs = collect_packed_regs(insns)
     for pi in 0..patches.len() {
@@ -678,7 +674,6 @@ fn emit_core_body(
         conservative.dirty = dirty
     }
 
-    // Create basic blocks for every instruction and external exit edge.
     let block_map: Map<u64, u64> = Map.new()
     let edge_map: Map<u64, u64> = Map.new()
     let ext_targets: Vec<u64> = []
@@ -709,7 +704,6 @@ fn emit_core_body(
         }
     }
 
-    // Guarded seam blocks for procedures.
     let guarded_map: Map<u64, u64> = Map.new()
     if has_proc {
         for i in 0..proc.seam_targets.len() {
@@ -717,7 +711,6 @@ fn emit_core_body(
         }
     }
 
-    // Spill blocks on CFG edges that owe dirty writes.
     let spill_map: Map<SpillEdge, u64> = Map.new()
     let spill_bbs: Vec<u64> = Vec.with_capacity(wb.spill_src.len())
     if !eager {
@@ -739,7 +732,6 @@ fn emit_core_body(
         entire_slot = e.entry_alloca(s, s.ty_i64, 8u32)
     }
 
-    // Emit function entry dispatch.
     let initial_bb = block_map.lookup(insns[0].addr) ?? 0u64
     if has_proc {
         let sel = llvm_sys.LlvmRaw.get_param(func, 2u32)
@@ -766,11 +758,9 @@ fn emit_core_body(
         let _ = llvm_sys.LlvmRaw.br(s.b, initial_bb)
     }
 
-    // Build patch index map by PC.
     let patch_map: Map<u64, u64> = Map.new()
     for pi in 0..patches.len() { patch_map.insert(patches[pi].pc, pi) }
 
-    // Emit each instruction basic block.
     for i in 0..insns.len() {
         let insn = insns[i]
         let pc = insn.addr
@@ -818,7 +808,6 @@ fn emit_core_body(
         }
     }
 
-    // Emit spill blocks.
     if !eager {
         for i in 0..wb.spill_src.len() {
             llvm_sys.LlvmRaw.position_at_end(s.b, spill_bbs[i])
@@ -836,7 +825,6 @@ fn emit_core_body(
 
     let allow_tail_bind = !resumable || has_proc
 
-    // Emit guarded seam blocks for procedures.
     if has_proc {
         for i in 0..proc.seam_targets.len() {
             let tgt = proc.seam_targets[i]
@@ -859,7 +847,6 @@ fn emit_core_body(
         }
     }
 
-    // Emit external exit blocks.
     for i in 0..ext_targets.len() {
         let tgt = ext_targets[i]
         let bb = rt.edge_map.lookup(tgt) ?? 0u64
@@ -869,7 +856,6 @@ fn emit_core_body(
         emit_tail_exit(mut e, mut s, s.ci64(tgt), in_dirty, bpc)
     }
 
-    // Emit entire-entry dispatch block if used.
     if entire_bb != 0u64 {
         llvm_sys.LlvmRaw.position_at_end(s.b, entire_bb)
         let addr_v = llvm_sys.LlvmRaw.build_load(s.b, s.ty_i64, entire_slot, 8u32, llvm_sys.ORD_NOT_ATOMIC)

@@ -1,18 +1,5 @@
 namespace hazards
 
-// Exact byte unions and physical buffer hazard tracking for NVN direct Vulkan recording.
-//
-// Pattern A (flat caller-owned backing slices): zero Blood heap allocations,
-// zero cross-thread arena assumptions, 100% Send + Drop-safe on the Rust side.
-//
-// Mirrors every invariant of `nvn/src/hazards/AGENTS.md`:
-// - Exact `VkBuffer` handle (`u64`) and half-open byte intervals `[lo, hi)`.
-// - Exact holes, source/destination roles, and `(stages, access, write)` scopes.
-// - Per-destination-stage visibility tracking (never whole-buffer).
-// - Same-operation overlapping writes emit dependencies against prior history before
-//   replacing it, without discarding each other.
-
-// VkPipelineStageFlags2 transfer bits: COPY | CLEAR | BLIT | ALL_TRANSFER.
 const STAGE_COPY: u64 = 0x100000000
 const STAGE_CLEAR: u64 = 0x200000000
 const STAGE_BLIT: u64 = 0x400000000
@@ -25,21 +12,19 @@ pub const EMPTY_SLOT: u32 = std.u32.MAX
 pub const INIT_ROW_CAP: u32 = 4
 pub const INIT_IV_CAP: u32 = 8
 
-// Status codes returned as negative i64 when backing capacity must grow.
 pub const OK: i64 = 0
 pub const ERR_GROW_SLOTS: i64 = -1
 pub const ERR_GROW_BUFFERS: i64 = -2
 pub const ERR_GROW_SCOPES: i64 = -3
 pub const ERR_GROW_INTERVALS: i64 = -4
 
-/// Half-open byte interval `[lo, hi)`.
+/// Half-open `[lo, hi)`.
 @repr(C) @derive(Copy, Eq)
 pub struct Interval {
     pub lo: u64
     pub hi: u64
 }
 
-/// Flat C-ABI input describing one physical buffer span access.
 @repr(C) @derive(Copy)
 pub struct SpanScope {
     pub buffer: u64
@@ -53,7 +38,6 @@ pub struct SpanScope {
     pub _pad2: u32
 }
 
-/// Flat C-ABI output describing one emitted `VkBufferMemoryBarrier2`.
 @repr(C) @derive(Copy)
 pub struct Barrier {
     pub buffer: u64
@@ -65,7 +49,6 @@ pub struct Barrier {
     pub dst_access: u64
 }
 
-/// Flat header describing active bump cursors in caller-owned backing slices.
 @repr(C) @derive(Copy)
 pub struct State {
     pub buffer_count: u32
@@ -79,8 +62,6 @@ pub struct State {
     pub _pad2: u32
 }
 
-/// One active `VkBuffer` entry referencing contiguous slices in `scopes`,
-/// plus a compact 1-entry MRU reader interval cache (64B exact = 1 cache line).
 @repr(C) @derive(Copy)
 pub struct BufferEntry {
     pub handle: u64
@@ -99,7 +80,6 @@ pub struct BufferEntry {
     pub last_r_size: u32
 }
 
-/// One `(stages, access, write)` or `(stages)` row referencing contiguous `intervals`.
 @repr(C) @derive(Copy)
 pub struct ScopeRow {
     pub stages: u64
@@ -112,7 +92,6 @@ pub struct ScopeRow {
     pub _pad1: u16
 }
 
-/// Returns an empty initialized `State`.
 pub fn State.empty() -> State {
     State {
         buffer_count: 0
@@ -127,7 +106,6 @@ pub fn State.empty() -> State {
     }
 }
 
-/// Resets the hazard tracker in place without freeing caller backing buffers.
 pub fn reset(mut st: State, mut slots: [u32]) {
     if st.buffer_count > 0 {
         for slot in mut slots {
@@ -173,8 +151,6 @@ priv fn empty_buffer(handle: u64) -> BufferEntry {
         last_r_size: 0
     }
 }
-
-// --- Sorted disjoint interval operations over `intervals[base .. base + len)` ---
 
 @overflow(wrap)
 @inline(always)
@@ -232,7 +208,6 @@ priv fn iv_covers(intervals: [Interval], base: u64, len: u64, a: u64, b: u64) ->
     r.lo <= a && r.hi >= b
 }
 
-// Ensures `row` has room for at least 1 more interval; returns false if `intervals` arena is full.
 @overflow(wrap)
 @cold
 priv fn grow_iv_room(
@@ -269,7 +244,6 @@ priv fn ensure_iv_room(
     grow_iv_room(mut st, mut intervals, mut row)
 }
 
-// Inserts `[a_in, b_in)` into `row`'s sorted coalesced interval slice.
 @overflow(wrap)
 @inline(always)
 priv fn row_insert_iv(
@@ -360,7 +334,6 @@ priv fn row_insert_iv_slow(
     OK
 }
 
-// Removes `[a, b)` from `row`'s interval slice.
 @overflow(wrap)
 priv fn row_remove_iv(
     mut st: State,
@@ -421,8 +394,6 @@ priv fn row_remove_iv(
     OK
 }
 
-// Appends gaps of `[a_in, b)` not covered by `intervals[row_base .. row_base + row_len)`
-// into `scratch` starting at `out_len`. Returns new length or ERR_GROW_INTERVALS.
 @overflow(wrap)
 priv fn append_gaps(
     intervals: [Interval],
@@ -475,8 +446,6 @@ priv fn append_gaps(
     }
     cur_out.to_i64()
 }
-
-// --- Scope row arena helpers (writers, readers, visible lists per buffer) ---
 
 @overflow(wrap)
 @cold
@@ -610,8 +579,6 @@ priv fn discard_scope_list(
     OK
 }
 
-// --- Open-addressed flat hash table for VkBuffer handle lookup ---
-
 @overflow(wrap)
 @inline(always)
 priv fn find_or_insert_buffer(
@@ -673,7 +640,7 @@ priv fn find_or_insert_buffer_slow(
     idx.to_i64()
 }
 
-/// Rebuilds the open-addressed slot table after Rust grows `slots`.
+/// Call after growing `slots`. Its length must be a power of two.
 @overflow(wrap)
 pub fn rehash(st: State, mut slots: [u32], buffers: [BufferEntry]) {
     let n_slots = slots.len()
@@ -693,7 +660,6 @@ pub fn rehash(st: State, mut slots: [u32], buffers: [BufferEntry]) {
     }
 }
 
-// Small stack-allocated conflict coalescer used only inside cold conflict slow paths.
 @overflow(wrap)
 priv fn conflict_insert(mut scratch: [Interval], mut len: u64, a_in: u64, b_in: u64) -> i64 {
     if a_in >= b_in {
@@ -822,7 +788,7 @@ priv fn check_read_with_writers(
                         return rc
                     }
                 } else {
-                    // Partition `conflicts` (64 slots): 0..32 merged conflicts, 32..48 & 48..64 ping-pong gaps.
+                    // `conflicts` holds merged results in 0..32 and gap scratch in 32..48 and 48..64.
                     let cur_off: u64 = 32
                     let nxt_off: u64 = 48
                     conflicts[cur_off] = Interval { lo: ia, hi: ib }
@@ -1034,8 +1000,7 @@ priv fn record_reader_fast(
     rc
 }
 
-/// Processes a batch of read-only spans, writing emitted barriers to `out`.
-/// Returns total barrier count, or negative `ERR_GROW_*` if a backing arena needs growth.
+/// Returns the number of barriers written to `out`, or an `ERR_GROW_*` code.
 @overflow(wrap)
 pub fn read_only_batch(
     mut st: State,
@@ -1082,10 +1047,8 @@ pub fn read_only_batch(
     emitted.to_i64()
 }
 
-/// Processes a batch of read/write spans with exact `nvn::hazards::Hazards::access` ordering:
-/// 1. Check all spans against prior history and emit barriers.
-/// 2. Discard history and visibility for all write spans.
-/// 3. Install all read/write spans into history.
+/// One operation's spans. All are checked against prior history, then writes discard it,
+/// then all are recorded, so overlapping writes in a batch keep each other.
 @overflow(wrap)
 pub fn access_batch(
     mut st: State,
@@ -1151,7 +1114,6 @@ pub fn access_batch(
         if rc4 < 0 { return rc4 }
         return emitted.to_i64()
     }
-    // Phase 1: check against prior history.
     let any_write = false
     for i in 0..n {
         let s = spans[i]
@@ -1188,7 +1150,6 @@ pub fn access_batch(
             }
         }
     }
-    // Phase 2: discard prior history and visibility for all write spans.
     if any_write {
         for i in 0..n {
             let s = spans[i]
@@ -1218,7 +1179,6 @@ pub fn access_batch(
             }
         }
     }
-    // Phase 3: install all current spans.
     for i in 0..n {
         let s = spans[i]
         if s.len == 0 {
@@ -1251,7 +1211,7 @@ pub fn access_batch(
     emitted.to_i64()
 }
 
-/// Marks pure transfer writes visible to `dst_stages` across all active buffers.
+/// Applies only to buffers whose writes are all pure transfers.
 @overflow(wrap)
 pub fn mark_transfer_writes_visible(
     mut st: State,

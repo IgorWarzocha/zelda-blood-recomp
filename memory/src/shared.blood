@@ -1,13 +1,8 @@
 namespace memory
 
-// The file behind the game's memory, and reading and writing through it.
-
-/// Unit of DMA-BUF residency, shared with the sparse guest buffers.
-/// 8 MiB keeps cold-page udmabuf export + Vulkan import well under a single
-/// 16.6 ms frame. The renderer packs many chunks into one import later.
+/// Chunk size for GPU imports, shared with gpu/src/guest_memory.blood.
 pub const EXPORT_BYTES: u64 = 8u64 << 20
 
-/// Host page protection level.
 @derive(Copy, Eq, Show)
 pub enum Protect {
     None
@@ -15,7 +10,7 @@ pub enum Protect {
     ReadWrite
 }
 
-/// Access to guest memory that other guest threads may be using.
+/// Accesses guest memory that other threads may be using.
 pub shareable service GuestIo {
     fn read_bytes(mapping: platform.MemMapping, offset: u64, mut dst: [u8]) -> () fails { platform.Error }
     fn write_bytes(mapping: platform.MemMapping, offset: u64, src: [u8]) -> () fails { platform.Error }
@@ -85,10 +80,6 @@ pub layer GuestIo.Live: GuestIo needs { os_asm.OsAsmRaw } {
     }
 }
 
-// ============================================================================
-// SharedBacking, pin leases, export leases, HostImportLease, CanonicalView
-// ============================================================================
-
 @derive(Copy)
 priv struct PinRecord {
     id: u64
@@ -103,8 +94,7 @@ priv struct SharedPinTable {
     released: Vec<u64>
 }
 
-/// Shared `memfd` backing with a permanently RW canonical mapping.
-/// Linear: must be closed with `SharedBacking.close`.
+/// canonical stays read-write whatever the guest mapping allows.
 pub linear struct SharedBacking {
     priv fd: platform.MemFd
     priv canonical: platform.MemMapping
@@ -121,7 +111,7 @@ pub fn SharedBacking.new(len: u64) -> SharedBacking needs { platform.OsMem } fai
         .Err(_) => fail HostFail.new(0, len)
     }
     errdefer platform.OsMem.memfd_close_quiet(move fd)
-    // The graphics driver shares only files that cannot shrink.
+    // udmabuf only accepts files sealed against shrinking.
     match try { platform.OsMem.memfd_resize(fd, len)?; platform.OsMem.memfd_seal_size(fd)? } {
         .Ok(_) => {}
         .Err(_) => fail HostFail.new(0, len)
@@ -178,8 +168,7 @@ pub fn SharedBacking.pinned_overlap(sb: SharedBacking, offset: u64, len: u64) ->
     }
 }
 
-/// A freed DMA-BUF may have materialised holes as well as pages since
-/// decommitted. Only the address-space owner knows which are still reserved.
+/// Frees uncommitted pages left behind in released exports.
 fn SharedBacking.reclaim(sb: SharedBacking, state: PageStates) needs { platform.OsMem } {
     std.sync.Shared.with_mutex(sb.table) { mut table =>
         for index in table.released {
@@ -196,9 +185,8 @@ fn SharedBacking.reclaim(sb: SharedBacking, state: PageStates) needs { platform.
     }
 }
 
-/// Remove backing pages from both mappings. DONTNEED alone only drops PTEs.
-/// Hold the export lock through removal so an importer cannot pin the old
-/// pages between our test and the punch. Already exported pages stay put.
+/// Punch holes, since DONTNEED keeps shared pages. Hold the lock through removal so no export
+/// starts in between. Exported chunks are zeroed in place.
 pub fn SharedBacking.discard(sb: SharedBacking, offset: u64, len: u64) -> () needs { platform.OsMem, GuestIo } fails { HostFail } {
     if len == 0 {
         return
@@ -213,7 +201,7 @@ pub fn SharedBacking.discard(sb: SharedBacking, offset: u64, len: u64) -> () nee
         let chunk = pos / EXPORT_BYTES
         let next = std.num.min(end, (chunk + 1) * EXPORT_BYTES)
         let removed = std.sync.Shared.with_mutex(sb.table) { table =>
-            // Linux rounds the end up. Never remove bytes outside a partial discard.
+            // MADV_REMOVE rounds the end up to a whole page.
             (pos | next) & PAGE_MASK == 0 && !table.exports[chunk]
                 && (try platform.OsMem.advise(sb.canonical, pos, next - pos, .Remove)).is_ok()
         }

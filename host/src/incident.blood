@@ -1,13 +1,8 @@
 namespace host
 
-// What to know about a guest thread that the host could not carry on, in a
-// file for whoever looks into it.
-
-/// Reports kept in a profile.
 priv const MOST_REPORTS: u64 = 20
 priv const MOST_FRAMES: u64 = 64
 
-/// Where in the game's modules an address is.
 fn Host.place(h: Host, address: u64) -> str {
     for m in h.modules {
         if address >= m.base && address - m.base < m.size {
@@ -17,8 +12,6 @@ fn Host.place(h: Host, address: u64) -> str {
     hex(address)
 }
 
-/// Write down where the thread is, once in a run: what fails afterwards only
-/// follows from it.
 fn Host.report(h: Host, t: Thread, detail: str) needs { memory.GuestIo, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     if h.reported.swap(true, .SeqCst) { return }
     let cpu = t.lane.state.cpu
@@ -62,7 +55,7 @@ priv fn word_at(bytes: [u8], at: u64) -> u64 {
     word
 }
 
-/// Names are times, so the first ones are the oldest.
+/// Names are timestamps, so sorting puts the oldest first.
 priv fn prune(directory: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let names: Vec<str> = []
     for e in std.sys.Fs.list(directory)? { names.push(e.name.clone()) }

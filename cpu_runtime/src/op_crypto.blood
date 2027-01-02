@@ -1,6 +1,5 @@
 namespace cpu_runtime
 
-// CRC32, CRC32C, AES, and SHA-1/SHA-256 instruction decode and execution.
 // Ported from `lifter/src/runtime/crypto.rs` (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
 
 @derive(Copy, Eq)

@@ -1,7 +1,5 @@
 namespace guest_lift
 
-// Parallel sharded LLVM x86-64 object & shim emission for a guest module.
-
 pub const SHARD_ENTRIES: u64 = 512u64
 pub const HUGE_FN_BYTES: u64 = 4096u64
 pub const TIER_FAST_BYTES: u64 = 16384u64
@@ -212,7 +210,6 @@ pub fn emit_module_llvm_with_hot(
     }
     let want_hot = !hot_pcs.is_empty() && opt_level != 0
 
-    // Prove procedures first so their fragment entries are emitted as unified procedures.
     let procs: Vec<ProvedProcedure> = []
     let proc_members: Set<u64> = Set.new()
     for i in 0..mod_.procedures.len() {
@@ -240,7 +237,6 @@ pub fn emit_module_llvm_with_hot(
         }
     }
 
-    // Pre-scan proven indirect import thunks and closed return-only leaves across standalone entries.
     let thunks: Map<u64, IndirectThunk> = Map.new()
     let graph = CallGraph.new()
     let empty_ctrl = Continuations.empty()
@@ -269,7 +265,7 @@ pub fn emit_module_llvm_with_hot(
         }
     }
 
-    // Build sorted union of entries across ALL modules in the manifest so cross-module calls bind directly.
+    // Includes every module so cross-module calls bind directly.
     let all_entries_vec: Vec<u64> = []
     for mi in 0..manifest.modules.len() {
         let me = manifest.modules[mi].entries.view_of()
@@ -279,8 +275,7 @@ pub fn emit_module_llvm_with_hot(
     }
     sort_dedup_u64(mut all_entries_vec)
 
-    // Bundle profiled hot functions with the closed leaf helpers they directly call
-    // into one -O2 LLVM module so LLVM inlines across guest call boundaries.
+    // One -O2 module for hot functions and their closed leaf callees lets LLVM inline across them.
     let hot_cluster_indices: Vec<u64> = []
     let hot_cluster_members: Set<u64> = Set.new()
     if want_hot {
@@ -328,11 +323,7 @@ pub fn emit_module_llvm_with_hot(
     }
     let hot_cluster_count = hot_cluster_indices.len()
 
-    // Partition standalone entries (excluding procedure and hot-cluster members) into shards.
-    // Isolate huge (>= 4 KiB) and remaining hot entries into single-entry shards, and sort by
-    // quadratic instruction weight (LPT) so monster functions and the hot cluster start at t=0.
-    // Cold functions >= 16 KiB use the fast tier (mem2reg + CodeGenLevelNone) to
-    // avoid LLVM's quadratic single-core -O1 tail.
+    // Huge functions get their own shard, heaviest first. The largest cold ones skip optimisation to avoid LLVM's quadratic tail.
     let shards: Vec<ShardWork> = []
     let next_id: u64 = 0u64
     if !hot_cluster_indices.is_empty() {

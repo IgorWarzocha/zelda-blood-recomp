@@ -1,15 +1,8 @@
 namespace gpu
 
-// The game's memory, read and written by the card where it lies.
-//
-// The game's memory is one sealed memfd. The card sees it through a few large
-// sparse buffers that overlap by half, because a driver's largest buffer is
-// smaller than the game's memory. Any range up to `REACH` lies whole in one of
-// them, so a place in the game's memory is a buffer and an offset worked out
-// with arithmetic. Imports live through the last pool and queued user,
-// then through unbinding every sparse window covering them.
+// Sparse windows overlap by half because guest memory exceeds the driver's largest buffer.
+// Any range up to `REACH` lies whole in one window.
 
-/// Memory is shared in pieces this large, at multiples of it.
 pub const SHARED_BYTES: u64 = memory.EXPORT_BYTES
 priv const STRIDE: u64 = 2 << 30
 /// The largest range that always lies in one buffer.
@@ -29,24 +22,20 @@ pub struct GuestMemory {
     priv file: memory.BackingFile
     pub bytes: u64
     priv windows: Vec<Window>
-    /// Imported memory for each bound chunk, or zero.
+    /// Import per bound chunk, or 0.
     priv chunks: Vec<u64>
     priv imports: Imports
-    /// Chunks one import may hold here.
     priv limit: u64
     priv imported_bytes: u64
     priv retired: Vec<Retired>
     priv bound: Timeline
     priv merge: Merge
-    /// Looks since the imports last changed.
     priv quiet: u64
-    /// Nothing is left to merge.
     priv settled: bool
     priv jobs: Option<std.sync.Sink<ImportJob>>
     priv desk: std.sync.Shared<std.sync.Mutex<ImportDesk>>
 }
 
-/// What the game may do with any memory.
 pub const GUEST_USAGE: u32 = vulkan_sys.VK_BUFFER_USAGE_TRANSFER_SRC_BIT
     | vulkan_sys.VK_BUFFER_USAGE_TRANSFER_DST_BIT
     | vulkan_sys.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
@@ -95,15 +84,14 @@ pub fn GuestMemory.new(
     m
 }
 
-/// A transfer across a stride and a shader starting in the next window
-/// can reach the same imported pages through two buffer addresses.
+/// Overlapping windows alias the same pages at different addresses.
 priv fn window_info(graphics: u32, compute: Option<u32>, mut a: vulkan_sys.CallArena) -> vulkan_sys.VkBufferCreateInfo needs { vulkan_sys.VulkanMemory } {
     let info = vulkan_sys.VkBufferCreateInfo.empty()
     info.flags = vulkan_sys.VK_BUFFER_CREATE_SPARSE_BINDING_BIT
         | vulkan_sys.VK_BUFFER_CREATE_SPARSE_RESIDENCY_BIT
         | vulkan_sys.VK_BUFFER_CREATE_SPARSE_ALIASED_BIT
     info.usage = GUEST_USAGE
-    // Async ASTC reads the source directly, alongside graphics queue users.
+    // Async ASTC decoding reads alongside the graphics queue.
     if compute is .Some(other) && other != graphics {
         info.sharing_mode = vulkan_sys.VK_SHARING_MODE_CONCURRENT
         info.queue_family_index_count = 2
@@ -136,7 +124,6 @@ priv fn GuestMemory.open_windows(
     }
 }
 
-/// Hand freeing and merging imports to `run_importer`.
 pub fn GuestMemory.attach_importer(
     mut m: GuestMemory,
     move sink: std.sync.Sink<ImportJob>
@@ -184,7 +171,6 @@ priv fn GuestMemory.await_release(
     }
 }
 
-/// Import chunks no import holds, as few imports as will do.
 priv fn GuestMemory.import(
     mut m: GuestMemory,
     g: Gpu,
@@ -217,7 +203,7 @@ priv fn GuestMemory.import(
     }
 }
 
-/// The timeline wait for the latest sparse binding submission, if any.
+/// Other queues reading guest memory must wait on this.
 pub fn GuestMemory.bound_wait(m: GuestMemory) -> Option<Wait> {
     if m.bound.signaled > 0 {
         .Some(Wait { semaphore: m.bound.semaphore, value: m.bound.signaled })
@@ -226,8 +212,7 @@ pub fn GuestMemory.bound_wait(m: GuestMemory) -> Option<Wait> {
     }
 }
 
-/// Binding and unbinding must cover exactly the same bytes in every alias.
-/// `within` is where the chunk starts in the import `raw`.
+/// Binding and unbinding must cover exactly the same bytes.
 priv fn window_binding(base: u64, end: u64, start: u64, raw: u64, within: u64) -> Option<vulkan_sys.VkSparseMemoryBind> {
     let low = std.num.max(start, base)
     let high = std.num.min(start + SHARED_BYTES, end)
@@ -252,10 +237,6 @@ test "sparse unbind covers the clipped tail and its full alias" {
     assert(window_binding(2 * STRIDE, 2 * STRIDE + WINDOW_BYTES, start, 0, 0).is_none())
 }
 
-/// Bind chunks to what `m.chunks` says, in every window that covers them,
-/// without blocking the CPU. The graphics queue waits on `m.bound` before its
-/// next submission; any other queue reading guest memory waits on
-/// `GuestMemory.bound_wait`.
 priv fn GuestMemory.bind(
     mut m: GuestMemory,
     mut g: Gpu,
@@ -321,8 +302,6 @@ priv fn GuestMemory.disturbed(mut m: GuestMemory) {
     m.settled = false
 }
 
-/// Make the given chunk indices usable by the card in one sparse-bind batch.
-/// The backing stays pinned until the sparse unbind completes.
 pub fn GuestMemory.share_chunks(
     mut m: GuestMemory,
     mut g: Gpu,
@@ -360,7 +339,6 @@ pub fn GuestMemory.share_chunks(
     }
     m.disturbed()
     if g.stats_enabled {
-        // The two overlapping windows share one physical import.
         for index in fresh {
             m.imported_bytes += chunk_bytes(m.bytes, index)
         }
@@ -368,7 +346,7 @@ pub fn GuestMemory.share_chunks(
     }
 }
 
-/// Whether a merge under way holds this chunk. It cannot be unbound meanwhile.
+/// True for any chunk of an import being merged; such chunks must not be unbound.
 pub fn GuestMemory.is_merging(m: GuestMemory, index: u64) -> bool {
     if m.merge.chunks.is_empty() || m.imports.owner[index] == 0 { return false }
     for c in m.merge.chunks {
@@ -432,9 +410,7 @@ priv fn GuestMemory.release_through(mut m: GuestMemory, g: Gpu, done: u64)
     m.retired = kept
 }
 
-/// Fold small imports into large ones. Call before submitting. Once the card
-/// has passed `busy_until`, little is left on it and waiting is cheap. Whoever reads guest memory from another queue must
-/// learn `bound_wait` afterwards.
+/// Call before submitting. Other queues reading guest memory need the new `bound_wait` afterwards.
 pub fn GuestMemory.tidy(mut m: GuestMemory, mut g: Gpu, busy_until: u64)
     needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
     if m.merge.chunks.is_empty() {
@@ -459,8 +435,7 @@ pub fn GuestMemory.tidy(mut m: GuestMemory, mut g: Gpu, busy_until: u64)
         m.disturbed()
         return
     }
-    // Replacing a binding unmaps it first, and RADV does so before it waits
-    // for any semaphore. Nothing submitted may still be using these chunks.
+    // RADV unmaps a replaced binding before waiting on any semaphore, so the GPU must be idle.
     m.merge.waited += 1
     g.collect()?
     if !g.is_quiet(g.completed >= busy_until || m.merge.waited > MERGE_PATIENCE)? { return }
@@ -479,7 +454,6 @@ pub fn GuestMemory.tidy(mut m: GuestMemory, mut g: Gpu, busy_until: u64)
 priv fn GuestMemory.start_merge(mut m: GuestMemory) {
     m.quiet += 1
     let least = if m.quiet >= MERGE_QUIET { MERGE_FEW } else { MERGE_MANY }
-    // Looking costs a walk over every import.
     if m.quiet % 16 != 1 && m.quiet < MERGE_QUIET { return }
     let picked = m.imports.loose(m.chunks, m.limit, least)
     if picked.is_empty() {
@@ -495,7 +469,6 @@ priv fn GuestMemory.start_merge(mut m: GuestMemory) {
     m.settled = true
 }
 
-/// Whether the card can already use all of a range.
 @inline
 pub fn GuestMemory.shared(m: GuestMemory, at: u64, bytes: u64) -> bool {
     if bytes == 0 || at >= m.bytes || bytes > m.bytes - at {
@@ -514,7 +487,6 @@ pub fn GuestMemory.shared(m: GuestMemory, at: u64, bytes: u64) -> bool {
     true
 }
 
-/// A contiguous guest-offset run inside one imported chunk and one sparse window.
 @derive(Copy)
 pub struct SharedRun {
     pub lo: u64
@@ -524,7 +496,6 @@ pub struct SharedRun {
     pub address: u64
 }
 
-/// The already-shared chunk/window run covering `at`, if any.
 @inline(always)
 pub fn GuestMemory.shared_run(m: GuestMemory, at: u64) -> Option<SharedRun> {
     if at >= m.bytes {
@@ -546,7 +517,6 @@ pub fn GuestMemory.shared_run(m: GuestMemory, at: u64) -> Option<SharedRun> {
     .Some(SharedRun { lo, hi, buffer: window.raw, offset, address: window.address + offset })
 }
 
-/// Where a shared range is for the card, without re-checking after sharing.
 @inline(always)
 pub fn GuestMemory.span_if_shared(m: GuestMemory, at: u64, bytes: u64) -> Option<Span> {
     if bytes == 0 || bytes > REACH || at >= m.bytes || bytes > m.bytes - at {
@@ -571,18 +541,15 @@ pub fn GuestMemory.span_if_shared(m: GuestMemory, at: u64, bytes: u64) -> Option
     .Some(Span { place: GUEST_PLACE | at, bytes, buffer: window.raw, offset, address: window.address + offset })
 }
 
-/// The next offset at which the game has touched its memory, if any.
 pub fn GuestMemory.next_touched(m: GuestMemory, at: u64) -> Option<u64> needs { vulkan_sys.Udmabuf } {
     let found = vulkan_sys.Udmabuf.next_data(m.file.descriptor, at)
     if found < m.bytes { .Some(found) } else { .None }
 }
 
-/// Where a shared range is for the card.
 pub fn GuestMemory.span(m: GuestMemory, at: u64, bytes: u64) -> Span fails { Error } {
     m.span_if_shared(at, bytes) ?? fail .Memory
 }
 
-/// The card must be finished with all of it.
 pub fn GuestMemory.close(move m: GuestMemory, g: Gpu) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
     if m.bound.signaled > 0 {
         let a = vulkan_sys.CallArena.new()

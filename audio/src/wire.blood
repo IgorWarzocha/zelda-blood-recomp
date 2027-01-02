@@ -1,11 +1,5 @@
 namespace audio
 
-// Fields of the records the game sends and gets, and sums that may not fit.
-
-// ============================================================================
-// Checked integer helpers
-// ============================================================================
-
 pub fn checked_add_u64(a: u64, b: u64) -> Option<u64> {
     if a > std.u64.MAX - b {
         .None
@@ -28,10 +22,6 @@ pub fn checked_mul_u64(a: u64, b: u64) -> Option<u64> {
 pub fn saturating_sub_u64(a: u64, b: u64) -> u64 {
     if a > b { a - b } else { 0 }
 }
-
-// ============================================================================
-// Little-endian & big-endian byte readers / writers
-// ============================================================================
 
 pub fn u8_at(bytes: [u8], at: u64) -> u8 fails { Error } {
     if at >= bytes.len() {

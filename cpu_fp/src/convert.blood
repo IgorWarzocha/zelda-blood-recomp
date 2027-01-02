@@ -1,9 +1,7 @@
 namespace cpu_fp
 
-// Precision conversions between half, single, and double precision.
 // Ported from `cpu/src/convert.rs` (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
 
-/// `simd_rnd_shift`. `rm` is FPCR.RMode. `sh <= 0` returns `m`; `sh >= 64` keeps only a sticky bump.
 @overflow(wrap)
 pub fn simd_rnd_shift(m: u64, sh: i32, rm: i32, neg: bool) -> u64 {
     if sh <= 0i32 {
@@ -33,7 +31,6 @@ pub fn simd_rnd_shift(m: u64, sh: i32, rm: i32, neg: bool) -> u64 {
     q
 }
 
-/// `simd_d2h`. `bits` is the IEEE-754 binary64 encoding.
 @overflow(wrap)
 pub fn simd_d2h(fpcr: u64, bits: u64) -> u16 {
     let ahp = (fpcr & FPCR_AHP) != 0u64
@@ -76,7 +73,6 @@ pub fn simd_d2h(fpcr: u64, bits: u64) -> u16 {
     sign | rounded.to_u16()
 }
 
-/// `simd_s2h`.
 @overflow(wrap)
 pub fn simd_s2h(fpcr: u64, value: f32) -> u16 {
     let bits = fz_s(fpcr, value).to_bits()
@@ -90,12 +86,10 @@ pub fn simd_s2h(fpcr: u64, value: f32) -> u16 {
     simd_d2h(fpcr, wide)
 }
 
-/// `simd_dd2h`.
 pub fn simd_dd2h(fpcr: u64, value: f64) -> u16 {
     simd_d2h(fpcr, fz_d(fpcr, value).to_bits())
 }
 
-/// `simd_h2dbits`.
 @overflow(wrap)
 pub fn simd_h2dbits(fpcr: u64, half: u16) -> u64 {
     let sign = (half >> 15u16).to_u64() << 63u64
@@ -118,12 +112,10 @@ pub fn simd_h2dbits(fpcr: u64, half: u16) -> u64 {
     sign | (dexp << 52u64) | (frac << 42u64)
 }
 
-/// `simd_h2d`.
 pub fn simd_h2d(fpcr: u64, half: u16) -> f64 {
     std.f64.from_bits(simd_h2dbits(fpcr, half))
 }
 
-/// `simd_h2s`.
 @overflow(wrap)
 pub fn simd_h2s(fpcr: u64, half: u16) -> f32 {
     let bits = simd_h2dbits(fpcr, half)
@@ -134,7 +126,6 @@ pub fn simd_h2s(fpcr: u64, half: u16) -> f32 {
     std.f64.from_bits(bits).to_f32()
 }
 
-/// `simd_s2d`.
 @overflow(wrap)
 pub fn simd_s2d(fpcr: u64, value: f32) -> f64 {
     let bits = fz_s(fpcr, value).to_bits()
@@ -149,7 +140,6 @@ pub fn simd_s2d(fpcr: u64, value: f32) -> f64 {
     std.f32.from_bits(bits).to_f64()
 }
 
-/// `simd_d2s_odd`. Round to odd (independent of FPCR.RMode).
 @overflow(wrap)
 pub fn simd_d2s_odd(fpcr: u64, value_in: f64) -> f32 {
     let bits = fz_d(fpcr, value_in).to_bits()

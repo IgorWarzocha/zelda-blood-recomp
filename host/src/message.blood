@@ -1,7 +1,6 @@
 namespace host
 
-// Messages between the game and system services, as the SDK lays them out in
-// its 256-byte message buffer: HIPC framing around CMIF or TIPC commands.
+// HIPC framing around CMIF or TIPC commands.
 
 const MESSAGE_BYTES: u64 = 0x100
 const ADDRESS_LIMIT: u64 = 1 << 39
@@ -10,12 +9,10 @@ const MOST_LISTED: u64 = 8
 const CMIF_IN: u32 = 0x4943_4653
 const CMIF_OUT: u32 = 0x4f43_4653
 
-/// Results a service gives the game, rather than faults of the host.
 const BAD_HANDLE: u32 = 0xe401
 const INVALID_SIZE: u32 = 0xca01
 const INVALID_ADDRESS: u32 = 0xcc01
 
-/// Guest memory a request names.
 @derive(Copy)
 struct Span {
     address: u64
@@ -23,8 +20,7 @@ struct Span {
     index: u32
 }
 
-/// One request. The lists are the message's buffer classes: `x` and `c` go
-/// through the pointer buffer, `a` is read, `b` written, `w` both.
+/// HIPC buffers: x, c pointer; a input; b output; w exchange.
 struct Request {
     kind: Kind
     command: u32
@@ -35,7 +31,6 @@ struct Request {
     b: Vec<Span>
     w: Vec<Span>
     c: Vec<Span>
-    /// The command's own arguments.
     data: Vec<u8>
     domain: Option<DomainCall>
 }
@@ -45,15 +40,12 @@ enum Kind {
     Close
     Command
     Control
-    /// The newer framing without a CMIF header.
     Tipc
 }
 
-/// A request to one object of a session that holds several.
 @derive(Copy)
 struct DomainCall {
     object: u32
-    /// Close the object instead of calling it.
     close: bool
 }
 
@@ -62,7 +54,6 @@ struct Reply {
     data: Vec<u8>
     copies: Vec<u32>
     moves: Vec<u32>
-    /// Pointer buffers the service filled.
     filled: Vec<Span>
 }
 
@@ -92,7 +83,6 @@ fn listed(count: u32) -> u64 fails { Halt } {
     count
 }
 
-/// Read a request. `domain` says whether its session holds several objects.
 fn parse(bytes: [u8], domain: bool) -> Request fails { Halt } {
     let c = Cursor { at: 0 }
     let first = c.word(bytes)?
@@ -113,7 +103,7 @@ fn parse(bytes: [u8], domain: bool) -> Request fails { Halt } {
     if (second >> 31) != 0 {
         let special = c.word(bytes)?
         if (special & 1) != 0 {
-            c.at += 8 // The caller's process: there is only one.
+            c.at += 8  // Caller PID, ignored.
         }
         for _ in 0..listed(field(special, 1, 4))? { r.copies.push(c.word(bytes)?) }
         for _ in 0..listed(field(special, 5, 4))? { r.moves.push(c.word(bytes)?) }
@@ -151,7 +141,6 @@ fn parse(bytes: [u8], domain: bool) -> Request fails { Halt } {
             r.data = std.slice.to_vec(bytes[start..end])
         }
         _ => {
-            // CMIF starts on a 16-byte boundary of the message.
             c.at = (start + 15) & ~15
             let last = end
             if domain && kind == .Command {
@@ -196,8 +185,6 @@ fn described(mut c: Cursor, bytes: [u8], index: u64) -> Span fails { Halt } {
     )?
 }
 
-/// Argument words. Reading past the request's data is the host's mistake or a
-/// command it does not know well enough.
 fn Request.u32_at(r: Request, at: u64) -> u32 fails { Halt } {
     let .Some(value) = rt_module.read_u32_le(r.data, at) else {
         fail malformed("command ${r.command} has no argument at $at")
@@ -212,12 +199,10 @@ fn Request.u64_at(r: Request, at: u64) -> u64 fails { Halt } {
     value
 }
 
-/// The buffer to read: `a`, or `x` when `a` is empty.
 fn Request.input(r: Request, at: u64) -> Span {
     pick(r.a, r.x, at)
 }
 
-/// The buffer to fill: `b`, or `c` when `b` is empty.
 fn Request.output(r: Request, at: u64) -> Span {
     pick(r.b, r.c, at)
 }
@@ -228,7 +213,6 @@ fn pick(first: [Span], second: [Span], at: u64) -> Span {
     Span { address: 0, size: 0, index: 0 }
 }
 
-/// Tell the game which of its pointer buffers were filled.
 fn Reply.note_filled(mut rs: Reply, r: Request) {
     for i in 0..r.c.len() {
         if r.c[i].size != 0 && (i >= r.b.len() || r.b[i].size == 0) {
@@ -237,8 +221,7 @@ fn Reply.note_filled(mut rs: Reply, r: Request) {
     }
 }
 
-/// Lay out a reply. `objects` are the domain objects that stand in for moved
-/// session handles.
+/// `objects` are domain objects replacing moved handles.
 fn encode(rs: Reply, tipc: bool, objects: Option<Vec<u32>>) -> Vec<u8> fails { Halt } {
     let out: Vec<u8> = Vec.with_capacity(MESSAGE_BYTES)
     let special = rs.copies.len() != 0 || rs.moves.len() != 0
@@ -274,7 +257,7 @@ fn encode(rs: Reply, tipc: bool, objects: Option<Vec<u32>>) -> Vec<u8> fails { H
     if objects is .Some(ids) {
         for id in ids { out.push_u32_le(id) }
     }
-    // The SDK counts another 16 bytes for the alignment before CMIF.
+    // CMIF always reserves 16 bytes for alignment.
     let end = out.len() + if tipc { 0 } else { 16 }
     if end > MESSAGE_BYTES { fail malformed("reply of $end bytes") }
     let words = ((end - start) / 4).to_u32()

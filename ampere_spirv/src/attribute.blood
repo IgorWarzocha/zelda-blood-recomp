@@ -1,6 +1,5 @@
 namespace ampere_spirv
 
-/// Guest attribute byte. Position is `0x70`. User vec4s occupy `0x80..0x280`.
 @derive(Copy, Eq, Ord)
 pub enum AttributeSlot {
     Position { component: u8 }

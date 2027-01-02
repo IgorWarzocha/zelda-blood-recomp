@@ -1,53 +1,35 @@
 namespace host
 
-// What the player and this computer decide about a run.
-
 pub struct Settings {
-    /// The lifted game code.
     pub library: str
-    /// The game's programs and its files.
     pub exefs: str
     pub romfs: str
-    /// Where saves and this computer's other lasting files go.
     pub profile: str
-    /// The console's own fonts.
     pub fonts: str
-    /// AMD's FSR libraries.
+    /// AMD FSR libraries.
     pub sdk: str
-    /// The SDK's code for the game's language.
     pub language: u64
-    /// Keep the game running when its window is not in front.
     pub background: bool
-    /// The window's size in pixels.
     pub window: (i32, i32)
     pub fullscreen: bool
     pub picture: Picture
-    /// How strongly FSR sharpens, from 0 to 1.
     pub sharpness: f32
     pub controls: input.Options
-    /// Nothing the player holds or types reaches the game.
     pub no_input: bool
-    /// From 0 to 1.
     pub volume: f32
-    /// Nobody should hear the game.
     pub silent: bool
     pub movies_on_card: bool
-    /// For movies the processor decodes.
     pub movie_threads: i32
-    /// How long to run, or 0 for as long as the player likes.
+    /// 0 means unlimited.
     pub limit_ns: u64
-    /// Emit always-on lightweight telemetry, events.jsonl, and watch for live updates.
     pub live_events: bool
 }
 
-/// The size the game draws its world at, and the size it shows.
 @derive(Copy, Eq)
 pub struct Picture {
-    /// False leaves the game at its own sizes.
     pub patched: bool
     pub scene: (u32, u32)
     pub output: (u32, u32)
-    /// FSR makes the output out of the scene.
     pub upscaled: bool
 }
 
@@ -136,8 +118,7 @@ pub fn Settings.new(
     }
 }
 
-/// What FSR is to do when enabled (kept available on patched 1080p launches so
-/// turning FSR on live works without restarting).
+/// Available even with FSR off, so it can be enabled live.
 fn Settings.upscaler(s: Settings) -> Option<gpu.UpscalerSetup> {
     if !s.picture.patched { return .None }
     .Some(gpu.UpscalerSetup { directory: s.sdk.clone(), scene: s.picture.scene, output: s.picture.output, sharpness: s.sharpness })
@@ -150,7 +131,6 @@ fn this_locale() -> str needs { std.sys.Env } {
     "en-US"
 }
 
-/// The language the game has for a locale such as `pl_PL.UTF-8`.
 fn switch_language(locale: str) -> str {
     let parts = locale.replace("@", ".").split(".")[0].replace("_", "-").split("-")
     let language = parts[0]
@@ -171,7 +151,6 @@ fn switch_language(locale: str) -> str {
     }
 }
 
-/// The SDK's language code: the letters, first one lowest.
 fn language_code(language: str) -> u64 {
     let letters = std.bytes.of_str(language)
     let code: u64 = 0

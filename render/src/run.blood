@@ -1,24 +1,16 @@
 namespace render
 
-// Everything between the game's calls and the window: one thread that owns the
-// card, one that watches it and one that shows pictures.
-
 pub struct Setup {
-    /// The file behind the game's memory and its export tracker.
     pub memory: memory.BackingFile
-    /// Ticks of the game's clock in a second.
     pub clock_hz: u64
-    /// A directory for what to remember about shaders between runs.
+    /// Directory for shader state kept between runs.
     pub prepared: str
-    /// How FSR rebuilds the game's world, if it should.
     pub upscaler: Option<gpu.UpscalerSetup>
 }
 
-/// The file of how shaders were drawn with.
 const HABITS: str = "habits.bin"
 
-/// Serve the game on this thread until `work` closes. Whatever way it ends,
-/// nobody is left waiting on `f`.
+/// Blocks until `work` closes. Waiters on `f` are released on every exit.
 pub fn run(
     move g: gpu.Gpu,
     move presenter: Option<gpu.Presenter>,
@@ -91,7 +83,6 @@ pub fn run(
     closed?
 }
 
-/// Have the game's threads fail rather than wait for a card nobody serves.
 priv fn hang_up(f: nvn_api.Front, work: std.sync.Channel<nvn_api.Work>) {
     work.close()
     f.board.stop()

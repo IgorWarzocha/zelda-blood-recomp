@@ -1,9 +1,5 @@
 namespace rt_module
 
-// MOD0 dynamic parsing, DT_HASH/DT_GNU_HASH symbol counting, RELA/JMPREL/RELR
-// relocation application, symbol resolution, `nnMain` identity verification,
-// layout validation, and AArch64 `ADRP + LDR` `ctor_flag` extraction.
-
 const R_AARCH64_ABS64: u32 = 257
 const R_AARCH64_GLOB_DAT: u32 = 1025
 const R_AARCH64_JUMP_SLOT: u32 = 1026
@@ -76,7 +72,6 @@ pub struct RelocErr {
     pub _pad: u32
 }
 
-/// Owned raw-byte key for ELF symbol tables (supports arbitrary non-UTF-8 symbol bytes).
 pub struct SymKey {
     pub bytes: Vec<u8>
 }
@@ -116,7 +111,6 @@ pub fn Definitions.into_table(move d: Definitions) -> SymbolTable {
     SymbolTable { first: move d.first }
 }
 
-/// Validates module load order, uniqueness, alignment, size, 39-bit limit, and non-overlap.
 pub fn validate_layout(entries: [LayoutSpec], mut err: LayoutErr) -> i64 {
     let n = entries.len()
     if n == 0 {
@@ -228,8 +222,7 @@ priv fn gnu_count(image: [u8], gnu: u64) -> Option<u64> {
     }
 }
 
-/// Parses MOD0 + ELF64 PT_DYNAMIC tags and validates symbol/relocation table bounds.
-/// Returns `ELF_OK` (0) or negative `ELF_ERR_*` (`err_idx` holds failing symbol index on `ELF_ERR_SYMBOL_NAME`).
+/// `err_idx` is the failing symbol index on `ELF_ERR_SYMBOL_NAME`.
 pub fn parse_dynamic(image: [u8], mut out: DynamicInfo, mut err_idx: u64) -> i64 {
     let img_len = image.len()
     err_idx = 0
@@ -316,7 +309,6 @@ pub fn parse_dynamic(image: [u8], mut out: DynamicInfo, mut err_idx: u64) -> i64
         return ELF_ERR_DYNAMIC
     }
 
-    // Validate every symbol entry and its NUL-terminated name (SIMD scan).
     for i in 0..nsyms {
         let off = symtab + i * 24
         let .Some(name_off32) = read_u32_le(image, off) else { return ELF_ERR_DYNAMIC }
@@ -368,7 +360,6 @@ pub fn parse_dynamic(image: [u8], mut out: DynamicInfo, mut err_idx: u64) -> i64
     ELF_OK
 }
 
-/// Populates flat `SymEntry` rows from a validated `DynamicInfo`.
 @overflow(wrap)
 pub fn read_symbols(image: [u8], dyn_info: DynamicInfo, mut out: [SymEntry]) -> i64 {
     let n = dyn_info.nsyms
@@ -403,8 +394,7 @@ priv fn in_data(data_off: u64, size: u64, offset: u64) -> bool {
     size >= 8 && offset >= data_off && offset <= size - 8
 }
 
-/// Applies one RELA or JMPREL table using caller-resolved symbol addresses.
-/// `resolved_kind[sym]`: 0 = unresolved strong, 1 = address in `resolved[sym]`, 2 = weak (0).
+/// `resolved_kind`: 1 uses `resolved`, 2 is weak and resolves to 0, anything else is unresolved.
 @overflow(wrap)
 pub fn apply_rela_table(
     mut image: [u8],
@@ -520,7 +510,6 @@ priv fn write_relative_word(
     true
 }
 
-/// Applies compact RELR relative relocations.
 @overflow(wrap)
 pub fn apply_relr(
     mut image: [u8],
@@ -569,8 +558,7 @@ priv fn is_nnmain(image: [u8], sym: SymEntry) -> bool {
     o <= image.len() && image.len() - o >= 6 && image[o..(o + 6)].eq(b"nnMain")
 }
 
-/// Verifies every non-jump, non-RELATIVE relocation referencing `nnMain` holds `expected`.
-/// Returns count of checked references (>= 0), `-1` on read fault, or `-2` on mismatch.
+/// Returns the number of references checked, -1 on a read fault or -2 on a mismatch.
 @overflow(wrap)
 pub fn check_nnmain_identity(
     image: [u8],
@@ -609,8 +597,7 @@ pub fn check_nnmain_identity(
     refs
 }
 
-/// Extracts the constructor guard flag updated by `DT_INIT` (AArch64 `[PACIBSP] ... ADRP + LDR`).
-/// Returns `1` when found (`out_flag`), `0` when none, or `-1` if `init_off` is invalid.
+/// Finds the guard loaded by ADRP + LDR in `DT_INIT`. Returns 1 if found, 0 if not, -1 for a bad `init_off`.
 @overflow(wrap)
 pub fn ctor_flag(
     image: [u8],
@@ -655,9 +642,6 @@ pub fn ctor_flag(
     0
 }
 
-// --- High-level ELF dynamic parsing, symbol resolution, and relocation (`rt-module/src/elf.rs`) ---
-
-/// Parses MOD0 + dynamic section + symbol table from `image`.
 pub fn parse_elf(image: [u8], name: ModuleName) -> Dynamic fails { LoadError } {
     let info = DynamicInfo {
         symtab: 0,
@@ -697,7 +681,6 @@ pub fn parse_elf(image: [u8], name: ModuleName) -> Dynamic fails { LoadError } {
     Dynamic { info: move info, symbols: move symbols }
 }
 
-/// Collects first-seen guest definitions across all modules in Horizon load order.
 @overflow(wrap)
 pub fn collect_definitions(
     layout: [LayoutEntry],
@@ -802,7 +785,6 @@ priv fn map_reloc_err(
     .Relocation { name, table, index: err.index, offset: err.offset }
 }
 
-/// Applies RELA, JMPREL, and RELR tables to one module image.
 pub fn relocate_module(
     mut image: [u8],
     name: ModuleName,
@@ -862,7 +844,6 @@ pub fn relocate_module(
     }
 }
 
-/// Verifies `nnMain` is defined and every non-jump relocation naming it holds that guest address.
 pub fn check_identity(
     layout: [LayoutEntry],
     images: [NsoImage],

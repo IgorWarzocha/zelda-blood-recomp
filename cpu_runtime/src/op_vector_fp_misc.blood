@@ -1,6 +1,5 @@
 namespace cpu_runtime
 
-// AdvSIMD FP conversions, estimates, reductions, and unary operations.
 // Ported from `lifter/src/runtime/vector_fp_misc.rs` (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
 
 @derive(Copy, Eq)

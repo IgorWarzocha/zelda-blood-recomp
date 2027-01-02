@@ -1,19 +1,14 @@
 namespace render
 
-// Handing the game's finished world to FSR and its picture back to the game.
-//
-// Once a frame the game reads the world's colours while the depth is still
-// there, with its camera at hand; later it makes the picture out of those
-// colours. In between lies all that FSR needs.
+// Depth and camera are captured when the game first reads the scene colour. FSR runs when a later composite uses it.
 
-/// Where the shader that reads the world finds its colours and its camera.
+/// Binding slots in the shader that first reads the scene.
 priv const WORLD_TEXTURE: u64 = 10
 priv const CAMERA_BUFFER: u64 = 0
 priv const SLOT_BITS: u64 = 0xf_ffff
-/// Where a composite has the world's colours, among other things.
+/// Leading texture slots in which a composite may bind the scene.
 priv const COMPOSITE_TEXTURES: u64 = 2
 
-/// The world as the game finished drawing it.
 priv struct Caught {
     texture: u64
     camera: Option<gpu.Camera>
@@ -21,11 +16,8 @@ priv struct Caught {
 
 struct Scene {
     upscaler: gpu.Upscaler
-    /// This frame's world. It is only caught once.
     priv caught: Option<Caught>
-    /// FSR has made its picture of it.
     priv made: bool
-    /// It failed, and is left alone from now on.
     priv broken: bool
 }
 
@@ -33,8 +25,6 @@ fn Scene.new(move upscaler: gpu.Upscaler) -> Scene {
     Scene { upscaler, caught: .None, made: false, broken: false }
 }
 
-/// The frame is over. A world that never became a picture, or no world at all,
-/// ends the shot.
 fn Scene.end(mut s: Scene) {
     if !s.made {
         s.upscaler.cut()
@@ -43,13 +33,10 @@ fn Scene.end(mut s: Scene) {
     s.made = false
 }
 
-/// What a draw has to do with the world, if anything.
 fn World.part_of(w: World, pixels: Option<u64>) -> Option<shader.Part> {
     if w.fsr_active && w.scene is .Some(s) && !s.broken && pixels is .Some(f) { w.shaders.all[f].part } else { .None }
 }
 
-/// A draw is about to read the world for the first time: keep its depth and
-/// its camera.
 fn Lane.catch_world(
     q: Lane,
     mut w: World
@@ -110,9 +97,7 @@ priv fn Lane.find_world(
     }
     let camera_span = w.card.space.span(mut w.card.gpu, at.address, gpu.CAMERA_BYTES)?
     let camera: Option<gpu.Camera> = if w.gates.shut.is_some() {
-        // Recording ahead of an unsignalled event: camera.comp reads the exact
-        // GPU-ordered buffer for scene.comp, and FSR intrinsics reuse the last
-        // verified snapshot instead of touching live guest CPU memory.
+        // Behind a shut gate guest memory may be stale. The GPU reads the camera and FSR reuses the last intrinsics.
         if !u.has_camera() {
             return .None
         }
@@ -126,7 +111,6 @@ priv fn Lane.find_world(
     .Some(Caught { texture, camera })
 }
 
-/// The camera, which the game writes itself.
 priv fn World.camera_bytes(w: World, address: u64) -> Vec<u8> needs { std.Unsafe } fails { Fault } {
     let places = w.card.space.places(address, gpu.CAMERA_BYTES)
     if places.len() != 1 || places[0].1 != gpu.CAMERA_BYTES || places[0].0 & gpu.GUEST_PLACE == 0 {
@@ -151,8 +135,7 @@ priv fn World.camera_bytes(w: World, address: u64) -> Vec<u8> needs { std.Unsafe
     fail Fault { why: "a camera the game was still changing", value: address }
 }
 
-/// A draw is about to make the picture. Have it read FSR's world in place of
-/// the game's, and say which handles that replaces.
+/// Swaps in the FSR output and returns the original handles for `take_back`.
 fn Lane.lend_world(
     mut q: Lane,
     mut w: World
@@ -215,7 +198,6 @@ priv fn Lane.swap_world(
     .Some(old)
 }
 
-/// Give a composite its own handles back.
 fn Registers.take_back(mut q: Registers, old: [u64; 2]) {
     for i in 0..COMPOSITE_TEXTURES {
         q.bindings[FRAGMENT].textures[i] = old[i]

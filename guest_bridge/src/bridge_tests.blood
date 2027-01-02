@@ -1,8 +1,5 @@
 namespace guest_bridge
 
-// Unit tests for ABI layouts, binary search, host-window classification,
-// fast-path leaf admission & dispatch, MXCSR sync, jumps, scene projection, and fibers.
-
 test "abi struct sizes and critical field offsets" {
     assert(std.mem.size_of<cpu.Cpu>() == 1024)
     assert(std.mem.align_of<cpu.Cpu>() == 16)
@@ -85,12 +82,12 @@ test "mxcsr capture, reset, sync, and restore" {
         let orig = fp_capture()
         let c_addr = BridgeSys.alloc_zero(1024)
         defer BridgeSys.free_raw(c_addr)
-        BridgeSys.write_u64(c_addr + CPU_FPCR, 0x0100_0000) // FZ = 1
+        BridgeSys.write_u64(c_addr + CPU_FPCR, 0x0100_0000)
         fp_reset(c_addr)
         let with_fz = fp_capture()
         assert((with_fz & 0x8040) == 0x8040)
 
-        BridgeSys.write_u64(c_addr + CPU_FPCR, 0) // FZ = 0
+        BridgeSys.write_u64(c_addr + CPU_FPCR, 0)
         fp_sync(c_addr)
         let without_fz = fp_capture()
         assert((without_fz & 0x8040) == 0)
@@ -216,8 +213,7 @@ test "scene projection phase validation and Halton cycling" {
         let kind_obj = mem + 768
         let kind_val: u64 = 0x12345678
 
-        // l0=magic(7), l1=0, l2=8, l3=256(companion off), l4=48(flag off),
-        // l5=56(kind ptr off), l6=0(kind tag off), l7=64(proj mat off)
+        // Layout: magic 7, then offsets for magic 0, view 8, companion 256, flag 48, kind pointer 56, kind tag 0, projection 64.
         BridgeSys.write_u32(layout, 7u32 | (0u32 << 16))
         BridgeSys.write_u32(layout + 4, 8u32 | (256u32 << 16))
         BridgeSys.write_u32(layout + 8, 48u32 | (56u32 << 16))
@@ -230,7 +226,6 @@ test "scene projection phase validation and Halton cycling" {
         BridgeSys.write_u64(companion + 56, kind_obj)
         BridgeSys.write_u64(kind_obj, kind_val)
 
-        // Valid symmetric perspective matrix: P[0,0]=1.0, P[1,1]=1.0, P[2,2]=-1.0, P[2,3]=-1.0, P[3,2]=-1.0
         let p_view = view + 64
         let p_comp = companion + 64
         BridgeSys.write_u32(p_view + 0 * 4, 0x3f800000)
@@ -245,7 +240,6 @@ test "scene projection phase validation and Halton cycling" {
         assert(ph0 == 0xb9f2b9d600000000)
         assert(ph1 == 0x39f2b9d639cccccd)
 
-        // Corrupt P[3,2] != -1.0 -> rejected (0).
         BridgeSys.write_u32(p_view + 14 * 4, 0x3f800000)
         BridgeSys.write_u32(p_comp + 14 * 4, 0x3f800000)
         assert(scene_projection_phase_core(mgr, view, kind_val, layout) == 0)
@@ -259,7 +253,6 @@ test "fiber lifecycle: new, claim, status, release, finalize" {
         let spec = BridgeSys.alloc_zero(40)
         defer BridgeSys.free_raw(spec)
 
-        // Invalid spec (entry == 0) faults cleanly.
         BridgeSys.write_u64(spec, 0x1000)
         BridgeSys.write_u64(spec + 8, 0)
         BridgeSys.write_u64(spec + 24, 0x2000)
@@ -267,7 +260,6 @@ test "fiber lifecycle: new, claim, status, release, finalize" {
         assert(fiber_new_core(spec, reply) == 0)
         assert(BridgeSys.read_u32(reply + 8) == 2)
 
-        // Valid spec allocates, claims, releases, finalizes.
         BridgeSys.write_u64(spec, 0x12340000)
         BridgeSys.write_u64(spec + 8, 0x7100005000)
         BridgeSys.write_u64(spec + 16, 0x42)

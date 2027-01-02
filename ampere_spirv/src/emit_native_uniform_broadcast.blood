@@ -59,8 +59,6 @@ fn Prefix.alu(this: Prefix, op: Alu, a: Operand, b: Operand, c: Operand) -> bool
     predicates && this.operand(a) && this.operand(b) && this.operand(c)
 }
 
-/// Unpredicated `R2UR` publishes one value to every lane. A uniform source
-/// makes that value each lane's own register.
 fn Prefix.r2ur(mut this: Prefix, mut found: Vec<u32>, index: u32, word: Word, guard: Guard) -> bool {
     let dest = word.bits(16, 8).to_u8()
     let source = word.bits(24, 8).to_u8()

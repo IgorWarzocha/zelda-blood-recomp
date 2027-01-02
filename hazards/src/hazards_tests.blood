@@ -1,8 +1,5 @@
 namespace hazards
 
-// Tests for `hazards`: interval math, RAW/WAR/WAW barriers, visibility supersets,
-// pure transfer visibility, reset reuse, and zero-heap-alloc steady-state verification.
-
 const ST_VERT: u64 = 0x80u64
 const ST_FRAG: u64 = 0x100u64
 const ST_COMPUTE: u64 = 0x800u64
@@ -105,12 +102,10 @@ test "read-after-write barrier and visibility deduplication" {
     let intervals = make_intervals(512u64)
     let out = [empty_barrier(); 8]
 
-    // Write [100, 200) on compute.
     let w = [mk_span(42u64, 100u64, 100u64, ST_COMPUTE, AC_SHADER_WRITE, 1u8)]
     let n0 = access_batch(mut st, mut slots, mut buffers, mut scopes, mut intervals, w, mut out)
     assert(n0 == 0i64)
 
-    // Read [120, 160) on vertex -> emits RAW barrier [120, 160).
     let r1 = [mk_span(42u64, 120u64, 40u64, ST_VERT, AC_VERTEX_READ, 0u8)]
     let n1 = read_only_batch(mut st, mut slots, mut buffers, mut scopes, mut intervals, r1, mut out)
     assert(n1 == 1i64)
@@ -122,18 +117,15 @@ test "read-after-write barrier and visibility deduplication" {
     assert(out[0u64].dst_stages == ST_VERT)
     assert(out[0u64].dst_access == AC_MEMORY_READ)
 
-    // Second identical read on vertex -> already visible, zero barriers.
     let n2 = read_only_batch(mut st, mut slots, mut buffers, mut scopes, mut intervals, r1, mut out)
     assert(n2 == 0i64)
 
-    // Read overlapping [100, 180) -> emits only uncovered gaps [100, 120) and [160, 180).
     let r2 = [mk_span(42u64, 100u64, 80u64, ST_VERT, AC_VERTEX_READ, 0u8)]
     let n3 = read_only_batch(mut st, mut slots, mut buffers, mut scopes, mut intervals, r2, mut out)
     assert(n3 == 2i64)
     assert(out[0u64].offset == 100u64 && out[0u64].size == 20u64)
     assert(out[1u64].offset == 160u64 && out[1u64].size == 20u64)
 
-    // Read [120, 160) on different stage (fragment) -> still needs barrier.
     let r3 = [mk_span(42u64, 120u64, 40u64, ST_FRAG, AC_INDEX_READ, 0u8)]
     let n4 = read_only_batch(mut st, mut slots, mut buffers, mut scopes, mut intervals, r3, mut out)
     assert(n4 == 1i64)
@@ -148,7 +140,6 @@ test "same-operation overlapping writes preserve both" {
     let intervals = make_intervals(512u64)
     let out = [empty_barrier(); 8]
 
-    // Two overlapping writes in one batch.
     let w = [
         mk_span(7u64, 0u64, 100u64, ST_COMPUTE, AC_SHADER_WRITE, 1u8),
         mk_span(7u64, 50u64, 100u64, ST_COPY, AC_TRANSFER_WRITE, 1u8)
@@ -156,7 +147,6 @@ test "same-operation overlapping writes preserve both" {
     let n0 = access_batch(mut st, mut slots, mut buffers, mut scopes, mut intervals, w, mut out)
     assert(n0 == 0i64)
 
-    // Read across [0, 150) must depend on BOTH write scopes.
     let r = [mk_span(7u64, 0u64, 150u64, ST_VERT, AC_VERTEX_READ, 0u8)]
     let n1 = read_only_batch(mut st, mut slots, mut buffers, mut scopes, mut intervals, r, mut out)
     assert(n1 == 1i64)
@@ -173,24 +163,19 @@ test "write invalidates prior visibility and mark_transfer_writes_visible works"
     let intervals = make_intervals(512u64)
     let out = [empty_barrier(); 8]
 
-    // Pure transfer write [0, 64).
     let w = [mk_span(99u64, 0u64, 64u64, ST_COPY, AC_TRANSFER_WRITE, 1u8)]
     assert(access_batch(mut st, mut slots, mut buffers, mut scopes, mut intervals, w, mut out) == 0i64)
 
-    // Mark visible to vertex + fragment.
     assert(mark_transfer_writes_visible(mut st, mut buffers, mut scopes, mut intervals, ST_VERT | ST_FRAG) == OK)
 
-    // Read on vertex sees no barrier.
     let rv = [mk_span(99u64, 0u64, 64u64, ST_VERT, AC_VERTEX_READ, 0u8)]
     assert(read_only_batch(mut st, mut slots, mut buffers, mut scopes, mut intervals, rv, mut out) == 0i64)
 
-    // Overwrite [16, 48) -> invalidates visibility on [16, 48) only, emitting WAW/WAR on [16, 48).
     let w2 = [mk_span(99u64, 16u64, 32u64, ST_COMPUTE, AC_SHADER_WRITE, 1u8)]
     let nw = access_batch(mut st, mut slots, mut buffers, mut scopes, mut intervals, w2, mut out)
     assert(nw == 1i64)
     assert(out[0u64].offset == 16u64 && out[0u64].size == 32u64)
 
-    // Re-read [0, 64) on vertex -> only [16, 48) needs a new barrier.
     let nr = read_only_batch(mut st, mut slots, mut buffers, mut scopes, mut intervals, rv, mut out)
     assert(nr == 1i64)
     assert(out[0u64].offset == 16u64 && out[0u64].size == 32u64)

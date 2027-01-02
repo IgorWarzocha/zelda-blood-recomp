@@ -1,9 +1,6 @@
 namespace guest_bridge
 
-// Machine/OS/TLS primitives provided by `csrc/bridge_sys.c`.
-
 pub shareable extern service BridgeSys {
-    // TLS
     fn current_frame() -> u64 = "zg_br_current_frame"
     fn set_current_frame(frame: u64) = "zg_br_set_current_frame"
     fn base_frame() -> u64 = "zg_br_base_frame"
@@ -15,14 +12,12 @@ pub shareable extern service BridgeSys {
     fn base_sp() -> u64 = "zg_br_base_sp"
     fn code_cache_addr() -> u64 = "zg_br_code_cache_addr"
 
-    // MXCSR
     fn stmxcsr() -> u32 = "zg_br_stmxcsr"
     fn ldmxcsr(v: u32) = "zg_br_ldmxcsr"
     fn fp_restore(saved: u32) = "zg_br_fp_restore"
     fn fp_reset(cpu_addr: u64) = "zg_br_fp_reset"
     fn fp_sync(cpu_addr: u64) = "zg_br_fp_sync"
 
-    // Clock & OS
     fn monotonic_ns(mut out_ns: u64) -> i32 = "zg_br_monotonic_ns"
     fn fiber_alloc(
         fiber_bytes: u64,
@@ -36,7 +31,6 @@ pub shareable extern service BridgeSys {
     fn stack_entry_addr() -> u64 = "zg_br_stack_entry_addr"
     fn prepare_host_call_addr() -> u64 = "zg_br_prepare_host_call_addr"
 
-    // Atomics
     fn atomic_load_u32_relaxed(addr: u64) -> u32 = "zg_br_atomic_load_u32_relaxed"
     fn atomic_load_u32_acquire(addr: u64) -> u32 = "zg_br_atomic_load_u32_acquire"
     fn atomic_store_u32_release(addr: u64, val: u32) = "zg_br_atomic_store_u32_release"
@@ -45,7 +39,6 @@ pub shareable extern service BridgeSys {
     fn atomic_cas_u32_acq_rel(addr: u64, expected: u32, desired: u32) -> u32 = "zg_br_atomic_cas_u32_acq_rel"
     fn scene_seq_next() -> u32 = "zg_br_scene_seq_next"
 
-    // Image metadata & raw memory
     fn image_descriptor() -> u64 = "zg_br_image_descriptor"
     fn image_patch_table() -> u64 = "zg_br_image_patch_table"
     fn image_entries() -> u64 = "zg_br_image_entries"
@@ -69,7 +62,6 @@ pub shareable extern service BridgeSys {
     fn muldiv_u64(a: u64, b: u64, d: u64) -> u64 = "zg_br_muldiv_u64"
     fn abort() = "zg_br_abort"
 
-    // Indirect host function-pointer dispatchers
     fn callback_step(frame_addr: u64, cpu_addr: u64, tag: u32, a: u64, b: u64, mut out_val: u64) -> i32 = "zg_br_callback_step"
     fn call_callback(fn_addr: u64, ctx: u64, cpu: u64, tag: u32, a: u64, b: u64, reply: u64) = "zg_br_call_callback"
     fn call_callback_counters(fn_addr: u64, ctx: u64, cpu: u64, snapshot: Counters, reply: u64) = "zg_br_call_callback_counters"
@@ -82,6 +74,5 @@ pub shareable extern service BridgeSys {
     fn call_tick_hz(fn_addr: u64) -> u32 = "zg_br_call_tick_hz"
     fn call_pacga(fn_addr: u64, data: u64, modifier: u64) -> u64 = "zg_br_call_pacga"
 
-    // Hot table address
     fn hot_table() -> u64 = "zg_br_hot_table"
 }

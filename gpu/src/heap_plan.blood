@@ -1,18 +1,12 @@
 namespace gpu
 
-// How a pipeline's bindings find their descriptors in the shared heap.
-//
-// Runtime arrays index the heap directly. A fixed binding goes through a list
-// of byte offsets whose address is in push data, after the stage roots.
+// Runtime arrays index the heap directly; fixed bindings go through a list of byte offsets addressed from push data.
 
-/// One binding as one stage declares it.
 @derive(Copy)
 pub struct HeapRow {
-    /// A single `VK_SHADER_STAGE_*` bit.
     pub stage: u32
     pub binding: u32
     pub kind: u32
-    /// An unsized array.
     pub runtime: bool
 }
 
@@ -26,24 +20,19 @@ priv struct Slot {
 }
 
 pub struct HeapPlan {
-    /// Mappings for each stage, by its bit number.
+    /// Indexed by stage bit number.
     pub mappings: Vec<Vec<vulkan_sys.VkDescriptorSetAndBindingMappingEXT>>
     pub stages: u32
     slots: Vec<Slot>
-    /// Bytes of push data the shaders use for themselves.
     root_bytes: u32
-    /// Push data words after those.
     push_words: u64
-    /// Each group of stages keeps its lists at a fixed place, so pipelines that
-    /// share a stage agree on it.
+    /// Fixed push ranges per stage group, so pipelines sharing a stage agree.
     pub stage_windows: bool
     pub has_indirect: bool
 }
 
-/// Fixed descriptors placed for one plan.
 pub struct HeapBinding {
     cells: Vec<u32>
-    /// Address of each binding's list.
     roots: Vec<u64>
     root_bytes: u32
 }
@@ -51,7 +40,7 @@ pub struct HeapBinding {
 priv const WINDOW_SLOTS: [u32; 3] = [12, 8, 4]
 priv const WINDOW_START: [u32; 3] = [64, 160, 224]
 
-/// Fragment, pre-raster or task; none when stages from two groups share it.
+/// `VkSpirvResourceTypeFlagsEXT` bits.
 priv fn window(users: u32) -> Option<u64> {
     let before_raster = vulkan_sys.VK_SHADER_STAGE_VERTEX_BIT
         | vulkan_sys.VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT
@@ -69,7 +58,6 @@ priv fn window(users: u32) -> Option<u64> {
     }
 }
 
-/// The SPIR-V resource kinds a descriptor type can back.
 priv fn resource_mask(kind: u32) -> u32 fails { Error } {
     match kind {
         vulkan_sys.VK_DESCRIPTOR_TYPE_SAMPLER => 1
@@ -111,8 +99,6 @@ priv fn collect(rows: [HeapRow]) -> Vec<Slot> fails { Error } {
     slots
 }
 
-/// Lists start after `root_bytes` of push data, a multiple of eight. Pipelines
-/// that draw use `ROOT_BYTES`.
 pub fn HeapPlan.new(h: vulkan_sys.VkPhysicalDeviceDescriptorHeapPropertiesEXT, rows: [HeapRow], root_bytes: u32) -> HeapPlan fails { Error } {
     if root_bytes % RECORD_BYTES != 0 {
         fail .Mismatch
@@ -170,7 +156,7 @@ pub fn HeapPlan.new(h: vulkan_sys.VkPhysicalDeviceDescriptorHeapPropertiesEXT, r
             m.source_data.words[0] = origin | (stride << 32)
         } else {
             has_indirect = true
-            // The list holds byte offsets, so an index is worth one byte.
+            // Stride of 1, because the list holds byte offsets.
             m.source = vulkan_sys.VK_DESCRIPTOR_MAPPING_SOURCE_HEAP_WITH_INDIRECT_INDEX_ARRAY_EXT
             m.source_data.words[0] = s.push.to_u64() << 32
             m.source_data.words[1] = 1 << 32
@@ -194,8 +180,6 @@ pub fn HeapPlan.new(h: vulkan_sys.VkPhysicalDeviceDescriptorHeapPropertiesEXT, r
     }
 }
 
-/// Where in push data the address of a fixed binding's list belongs, or none
-/// when shaders index the heap for it.
 pub fn HeapPlan.list_at(p: HeapPlan, binding: u32) -> Option<u32> {
     for s in p.slots {
         if s.binding == binding && !s.direct {
@@ -205,14 +189,12 @@ pub fn HeapPlan.list_at(p: HeapPlan, binding: u32) -> Option<u32> {
     .None
 }
 
-/// One descriptor for an element of a fixed binding.
 pub struct FixedDescriptor {
     pub binding: u32
     pub element: u32
     pub descriptor: Descriptor
 }
 
-/// Place the descriptors of a plan's fixed bindings.
 pub fn HeapPlan.place(
     p: HeapPlan,
     mut h: DescriptorHeap,
@@ -270,14 +252,12 @@ priv fn HeapBinding.fill(
     }
 }
 
-/// Every command buffer that used it must be finished.
 pub fn HeapBinding.release(move b: HeapBinding, mut h: DescriptorHeap) {
     for cell in b.cells {
         h.give_cell(cell)
     }
 }
 
-/// Set the list addresses, after the stage roots.
 pub fn HeapBinding.push(
     b: HeapBinding,
     command: u64,

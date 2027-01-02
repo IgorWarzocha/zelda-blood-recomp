@@ -210,7 +210,7 @@ fn Gen.alu(mut g: Gen, op: Alu, a: Operand, b: Operand, c: Operand, scale: u32, 
     value
 }
 
-/// Mesa's fmulz shape. FTZ operands are flushed by the caller or module mode.
+/// Shape Mesa recognizes as fmulz. Any flushing is left to the caller.
 fn Gen.dnz_product(mut g: Gen, a: u32, b: u32, product: u32) -> u32 {
     let a = g.module.ext(g.float_ty, g.glsl, 4, [a])
     let b = g.module.ext(g.float_ty, g.glsl, 4, [b])
@@ -220,8 +220,7 @@ fn Gen.dnz_product(mut g: Gen, a: u32, b: u32, product: u32) -> u32 {
     g.module.select(g.float_ty, is_zero, zero, product)
 }
 
-/// FFMA.DNZ. The fast shape is `Fma(b == 0 ? 0 : a, a == 0 ? 0 : b, c + 0)`.
-/// `c + 0` turns a -0 addend into +0, so a zero factor yields +0 + c.
+/// c + 0 turns -0 into +0, so a zero factor yields +0 + c.
 fn Gen.dnz_fma(mut g: Gen, a: u32, b: u32, c: u32) -> u32 {
     let zero = g.fconst(0)
     let addend = g.module.result(OP_F_ADD, g.float_ty, [c, zero])
@@ -232,8 +231,6 @@ fn Gen.dnz_fma(mut g: Gen, a: u32, b: u32, c: u32) -> u32 {
     g.module.ext(g.float_ty, g.glsl, 50, [factor_a, factor_b, addend])
 }
 
-/// Integer classification also works when host float comparisons flush inputs.
-/// Keep the sign of zero and leave normal numbers, infinities and NaNs intact.
 fn Gen.flush_f32(mut g: Gen, value: u32) -> u32 {
     if g.module.word_literal(g.float_ty, value) is .Some(bits) {
         return if (bits & 0x7f80_0000) == 0 {

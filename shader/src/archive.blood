@@ -1,12 +1,8 @@
 namespace shader
 
-// Finds the shaders inside the game's files.
-
-/// The most a compressed file may unpack to.
 priv const LARGEST: u64 = 1024u64 * 1024 * 1024
 priv const NAMED: [u8; 8] = [66, 78, 83, 72, 0, 0, 0, 0] // "BNSH"
-/// Shaders of a program by the place they are listed at; these follow the
-/// ones every program has.
+/// First optional program slot.
 priv const EXTRA_SLOTS: u64 = 6
 
 priv fn bad(detail: str) -> Error {
@@ -39,7 +35,6 @@ priv fn part(data: [u8], at: u64, bytes: u64) -> [u8] fails { Error } {
     data[at..at + bytes]
 }
 
-/// Whether `data` starts with four letters, given as they read in memory.
 priv fn starts(data: [u8], letters: u32) -> bool {
     data.len() >= 4 && word(data, 0) == letters
 }
@@ -53,7 +48,6 @@ priv const NDSR: u32 = 0x5253_444e
 priv const NDVE: u32 = 0x4556_444e
 priv const GRSC: u32 = 0x6373_7267
 
-/// The dictionaries the game's files are packed with, by number.
 pub struct Dictionaries {
     priv all: Map<u32, std.compress.zstd.Dict>
 }
@@ -62,7 +56,6 @@ pub fn Dictionaries.none() -> Dictionaries {
     Dictionaries { all: Map.new() }
 }
 
-/// Read them from the file that holds them.
 pub fn Dictionaries.read(file: [u8]) -> Dictionaries fails { Error } {
     let out = Dictionaries.none()
     let data = unpack(file, out)?
@@ -98,7 +91,6 @@ priv fn unpack(file: [u8], known: Dictionaries) -> Vec<u8> fails { Error } {
     }
 }
 
-/// Where each file inside a SARC starts and ends.
 priv fn members(data: [u8]) -> Vec<(u64, u64)> fails { Error } {
     if !starts(data, SARC) || read16(data, 6)? != 0xfeff || read32(data, 8)? != data.len() {
         fail bad("not a SARC")
@@ -122,13 +114,12 @@ priv fn members(data: [u8]) -> Vec<(u64, u64)> fails { Error } {
     out
 }
 
-/// A shader, and the task shader that runs before it if there is one.
 pub struct Found {
     pub source: Source
     pub task: Option<Source>
 }
 
-/// Add every shader in `file` to `out`, once for each time it is there.
+/// Duplicates are kept.
 pub fn find_shaders(file: [u8], known: Dictionaries, mut out: Vec<Found>) fails { Error } {
     search(file, known, 0, mut out)?
 }
@@ -153,7 +144,6 @@ priv fn search(file: [u8], known: Dictionaries, depth: u32, mut out: Vec<Found>)
     }
 }
 
-/// Blocks of programs, anywhere in the file.
 priv fn named(data: [u8], mut out: Vec<Found>) fails { Error } {
     let at: u64 = 0
     while at < data.len() {
@@ -209,14 +199,13 @@ priv fn block(data: [u8], mut out: Vec<Found>) fails { Error } {
     }
 }
 
-/// The shader one descriptor of a block points at.
 priv fn described(data: [u8], at: u64) -> Option<Source> fails { Error } {
     let control = part(data, read64(data, at + 8)?, read32(data, at + 28)?)?
     let code = part(data, read64(data, at + 16)?, read32(data, at + 24)?)?
     native(control, code)
 }
 
-/// The shader, unless it is for the older card.
+/// None for non-native shaders.
 priv fn native(control: [u8], code: [u8]) -> Option<Source> {
     if is_native(control) && control.len() > 0x56 { .Some(Source.new(control, code)) } else { .None }
 }
@@ -228,7 +217,6 @@ priv fn Source.kind(s: Source) -> u8 {
     s.control[0x56]
 }
 
-/// A mesh shader is compiled together with the task shader before it.
 priv fn join(move task: Option<Source>, move mesh: Option<Source>, mut out: Vec<Found>) {
     match mesh {
         .Some(m) => {
@@ -248,8 +236,7 @@ priv fn join(move task: Option<Source>, move mesh: Option<Source>, mut out: Vec<
     }
 }
 
-/// A list of shaders that point back at their headers, with all code after it.
-/// A program's task shader comes right before its mesh shader.
+/// Scans for records pointing back at their headers. A task shader precedes its mesh shader.
 priv fn listed(data: [u8], mut out: Vec<Found>) fails { Error } {
     let codes = part(data, read32(data, 0x1c)?, read32(data, 0x18)?)?
     let end = read32(data, 0x1c)?
@@ -291,12 +278,11 @@ priv fn listed(data: [u8], mut out: Vec<Found>) fails { Error } {
     join(move task, .None, mut out)
 }
 
-/// One row of an NDSR table.
 priv fn row(data: [u8], at: u64) -> [u8] fails { Error } {
     part(data, read32(data, 0x14 + at * 8)?, read32(data, 0x18 + at * 8)? >> 4)?
 }
 
-/// Headers and code in turns, among rows of other things.
+/// Each header row is followed by its code row.
 priv fn rows(data: [u8], mut out: Vec<Found>) fails { Error } {
     let count = read32(data, 0xc)?
     check(data, 0x14, count * 8)?
@@ -308,7 +294,7 @@ priv fn rows(data: [u8], mut out: Vec<Found>) fails { Error } {
     }
 }
 
-/// The movie player's shaders: a table of rows, then an archive of its own.
+/// An NDSR table followed by a nested archive.
 priv fn movies(data: [u8], mut out: Vec<Found>) fails { Error } {
     let first = 0x18 + 8 * read32(data, 0x14)?
     let size = read32(data, 0xc)?

@@ -1,8 +1,6 @@
 namespace input
 
-// What the player set for their controller, keyboard and mouse.
-
-/// Every setting `Options.of` reads.
+/// Must list every setting Options.of reads.
 pub fn setting_names() -> Vec<str> {
     let names: Vec<str> = [
         "PAD_DEVICE", "PAD_LAYOUT", "PAD_GLYPHS", "STICK_DEADZONE", "MOUSE_SENS", "MOTION", "OPERATION_MODE", "RUMBLE_TRIGGERS",
@@ -16,16 +14,13 @@ pub fn setting_names() -> Vec<str> {
 
 pub struct Options {
     pub map: InputMap
-    /// The gamepad to start with.
     pub pad_device: str
     pub pad_layout: str
-    /// On-screen button prompt glyphs (`auto`, `xbox`, `nintendo`).
     pub pad_glyphs: str
-    /// The part of a stick's travel that does nothing.
+    /// Fraction of full deflection.
     pub dead_zone: f32
     pub mouse_speed: f32
     pub motion: bool
-    /// The game sees the console in the player's hands rather than docked.
     pub handheld: bool
     pub rumble_triggers: bool
     pub rumble_hd: bool
@@ -63,11 +58,8 @@ fn number(values: Map<str, str>, name: str, usual: f64, least: f64, most: f64) -
     std.f64.clamp(if std.f64.is_finite(value) { value } else { usual }, least, most).to_f32()
 }
 
-/// Remap table for the 10 button glyphs `[A, B, X, Y, L, R, ZL, ZR, Plus, Minus]`
-/// plus whether Xbox-style shoulder/trigger/system glyphs (`LB, RB, LT, RT, Menu, View`)
-/// should replace the Nintendo outlines.
-/// Entry `i` holds the target glyph index `0..9` matching the physical button
-/// bound to Switch action `i` on the player's controller.
+/// Slot order matches BUTTON_CODEPOINTS in fs/src/glyphs.blood. Returns the glyph to show for each
+/// slot and whether to use Xbox style.
 pub fn glyph_remap(options: Options, connected_east_is_a: Option<bool>) -> ([u8; 10], bool) {
     let identity: [u8; 10] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
     let glyph_mode = to_ascii_lower(options.pad_glyphs)
@@ -112,28 +104,20 @@ test "xbox_action layout and glyph_remap match Jump-A Attack-X Roll-B Cancel-Y" 
     let vals: Map<str, str> = Map.new()
     vals.insert("PAD_LAYOUT", "xbox_action")
     let opts = Options.of(vals)
-    // Xbox controller connected (east_is_a = false):
-    // Switch A (Roll) -> East (Xbox B = 1)
-    // Switch B (Cancel) -> North (Xbox Y = 3)
-    // Switch X (Jump) -> South (Xbox A = 0)
-    // Switch Y (Attack) -> West (Xbox X = 2)
     let (map, xbox_style) = glyph_remap(opts, .Some(false))
     assert map == [1u8, 3, 0, 2, 4, 5, 6, 7, 8, 9]
     assert xbox_style
 
-    // Nintendo positional layout on Xbox pad -> A<->B and X<->Y + Xbox shoulders/triggers
     let pos_vals: Map<str, str> = Map.new()
     pos_vals.insert("PAD_LAYOUT", "nintendo")
     let (pos_map, pos_xbox) = glyph_remap(Options.of(pos_vals), .Some(false))
     assert pos_map == [1u8, 0, 3, 2, 4, 5, 6, 7, 8, 9]
     assert pos_xbox
 
-    // Switch Pro controller (east_is_a = true) with auto -> identity + Nintendo style
     let (def_map, def_xbox) = glyph_remap(Options.of(Map.new()), .Some(true))
     assert def_map == [0u8, 1, 2, 3, 4, 5, 6, 7, 8, 9]
     assert !def_xbox
 
-    // Custom bind swapping L and ZL
     let cust: Map<str, str> = Map.new()
     cust.insert("PAD_LAYOUT", "xbox_action")
     cust.insert("BIND_L", "key:default, pad:zl")

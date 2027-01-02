@@ -1,8 +1,5 @@
 namespace guest_lift
 
-// Vector structure load/store decoder & scalar SIMD load/store decoder.
-// Reuses `cpu_runtime.decode_vector_memory`.
-
 @overflow(wrap)
 pub fn decode_vector_memory(pc: u64, word: u32) -> Option<Insn> {
     let .Some(kind) = cpu_runtime.decode_vector_memory(word) else { return .None }

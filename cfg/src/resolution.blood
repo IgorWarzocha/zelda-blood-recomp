@@ -1,8 +1,5 @@
 namespace cfg
 
-// Output and scene resolution: FFI math kernels and high-level `Resolution` state
-// matching `cfg/src/resolution.rs`.
-
 pub const RES_BASE_WIDTH: u32 = 1920
 pub const RES_BASE_HEIGHT: u32 = 1080
 pub const RES_SCENE_WIDTH: u32 = 1600
@@ -45,7 +42,6 @@ pub struct FrameSizes {
     pub scene: Extent
 }
 
-/// OoT renderer parameters use integer pixels rather than float page fields.
 @derive(Copy, Eq)
 pub struct SceneParams {
     pub page: u64
@@ -93,8 +89,6 @@ priv fn take_u32_at(s: [u8], start: u64, mut out_val: u32, mut out_next: u64) ->
     true
 }
 
-/// Parses an accepted `WxH` output resolution (even-rounded, 1280..=7680 x 720..=4320).
-/// Returns `1` on valid match, `0` otherwise.
 @overflow(wrap)
 pub fn parse_accepted_res(s: [u8], mut out_w: u32, mut out_h: u32) -> i32 {
     let w: u32 = 0
@@ -123,7 +117,6 @@ pub fn parse_accepted_res(s: [u8], mut out_w: u32, mut out_h: u32) -> i32 {
     }
 }
 
-/// Returns `1` iff `w / h` is within 1% of 16:9.
 pub fn is_16x9(w: u32, h: u32) -> u32 {
     if w == 0 || h == 0 {
         return 0
@@ -132,7 +125,6 @@ pub fn is_16x9(w: u32, h: u32) -> u32 {
     if rel >= 0.99 && rel <= 1.01 { 1 } else { 0 }
 }
 
-/// Computes scaled output and scene resolution (clamped at 4096 max scene dimension).
 pub fn decide_scaled(
     ow: u32,
     oh: u32,
@@ -160,8 +152,7 @@ pub fn decide_scaled(
     out.oot = 0
 }
 
-/// Computes OoT output and FSR-preset scene resolution.
-/// Returns `0` ok, `-1` invalid output resolution, `-2` FSR enabled without 1920x1080.
+/// Returns 0, -1 for an invalid resolution, -2 for FSR without 1920x1080.
 pub fn decide_oot(res_text: [u8], preset: i32, mut out: ResDecision) -> i32 {
     let is_game = res_text.eq(b"game")
     let is_1080 = res_text.eq(b"1920x1080")
@@ -193,7 +184,6 @@ pub fn decide_oot(res_text: [u8], preset: i32, mut out: ResDecision) -> i32 {
     0
 }
 
-/// Computes patch-page scene dimensions, aspect factor, and switch flags.
 pub fn publish_math(
     ow: u32,
     oh: u32,
@@ -219,7 +209,6 @@ pub fn publish_math(
     }
 }
 
-/// High-level output/scene resolution state and patch-page publisher (`cfg/src/resolution.rs`).
 pub struct Resolution {
     pub ow: u32
     pub oh: u32

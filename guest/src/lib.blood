@@ -1,23 +1,18 @@
 namespace guest
 
-// The game's memory. Its addresses are this process's addresses, so a plain
-// value is one load or store. Nothing here synchronises: words two threads
-// share go through the calls that say so.
+// Guest addresses are host addresses. Only the `_shared` calls synchronise.
 
-/// The value at `address`, laid out as C would.
 @inline
 pub fn load<T: std.Copy>(address: u64) -> T needs { std.Unsafe } {
     std.ffi.Ptr.from_raw<T>(address).read()
 }
 
-/// Puts `value` at `address`, laid out as C would.
 @inline
 pub fn store<T: std.Copy>(address: u64, move value: T) needs { std.Unsafe } {
     std.ffi.MutPtr.from_raw<T>(address).write(move value)
 }
 
-/// Like `load`, for a value of up to 8 aligned bytes another thread may be
-/// writing. Whatever that thread wrote before it can be read after this.
+/// Acquire load of an aligned value of at most 8 bytes.
 @inline
 pub fn load_shared<T: std.Copy>(address: u64) -> T needs { std.Unsafe } {
     let value = load<T>(address)
@@ -25,14 +20,12 @@ pub fn load_shared<T: std.Copy>(address: u64) -> T needs { std.Unsafe } {
     value
 }
 
-/// Like `store`, for a value another thread reads with `load_shared`.
 @inline
 pub fn store_shared<T: std.Copy>(address: u64, move value: T) needs { std.Unsafe } {
     std.sync.fence(.Release)
     store<T>(address, move value)
 }
 
-/// Fills `into` from `address`.
 pub fn read(address: u64, mut into: [u8]) needs { std.Unsafe } {
     let from = std.ffi.Ptr.from_raw<u8>(address)
     for i in 0..into.len() {
@@ -40,7 +33,6 @@ pub fn read(address: u64, mut into: [u8]) needs { std.Unsafe } {
     }
 }
 
-/// Copies `bytes` to `address`.
 pub fn write(address: u64, bytes: [u8]) needs { std.Unsafe } {
     let to = std.ffi.MutPtr.from_raw<u8>(address)
     for i in 0..bytes.len() {
@@ -48,7 +40,7 @@ pub fn write(address: u64, bytes: [u8]) needs { std.Unsafe } {
     }
 }
 
-/// Copies `bytes` between two places that don't overlap.
+/// The ranges must not overlap.
 pub fn copy(from: u64, to: u64, bytes: u64) needs { std.Unsafe } {
     let whole = bytes / 32
     for i in 0..whole {
@@ -76,7 +68,6 @@ test "differences anywhere in a block cannot cancel" {
     assert(!same_block(a, [0, 3, 3, 4]))
 }
 
-/// True when `bytes` at `a` and `b` are bit-for-bit identical.
 pub fn equal(a: u64, b: u64, bytes: u64) -> bool needs { std.Unsafe } {
     if a == b || bytes == 0 {
         return true

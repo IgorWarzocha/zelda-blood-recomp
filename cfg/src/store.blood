@@ -1,10 +1,5 @@
 namespace cfg
 
-// `cfg_save` and `cfg_save_to` (`cfg/src/store.rs`).
-// Nothing dirty is success and does not touch the file. A failed write leaves
-// the dirty and removed flags set and records `last_save_ok` as false.
-
-/// Saves dirty/removed settings to the configured `ini_path`.
 pub fn Settings.save(mut s: Settings) needs { std.sys.Fs } fails { Error } {
     let path = match s.ini_path {
         .Some(p) => p.clone()
@@ -16,7 +11,6 @@ pub fn Settings.save(mut s: Settings) needs { std.sys.Fs } fails { Error } {
     s.save_to(path)?
 }
 
-/// Saves dirty/removed settings to `path`, preserving existing comments and formatting.
 pub fn Settings.save_to(mut s: Settings, path: str) needs { std.sys.Fs } fails { Error } {
     let any_changed = for slot in s.slots {
         if slot.dirty || slot.removed {

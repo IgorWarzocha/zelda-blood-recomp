@@ -1,6 +1,5 @@
 namespace ampere_spirv
 
-/// Original NVN task/mesh control and paired task layout.
 pub struct MeshInfo {
     pub task: bool
     pub paired_task: bool

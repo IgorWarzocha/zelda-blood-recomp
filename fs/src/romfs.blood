@@ -1,13 +1,10 @@
 namespace fs
 
-// Read-only game RomFS: `TOTKRFS1` index, overlays, mount-relative paths,
-// file handles, and directory listings.
-
 priv const DIRECTORY_PREFIX_CAP: u64 = 4096
 priv const INDEX_SIZE_LIMIT: u64 = 128 * 1024 * 1024
 priv const INDEX_FILE_COUNT_LIMIT: u64 = 1_000_000
 
-/// One row of the RomFS index. Layout is 24 bytes, matching `romfs.c`.
+/// name is an offset into the string table. len includes the NUL.
 @repr(C) @derive(Copy, Eq)
 pub struct IndexEntry {
     pub offset: u64
@@ -22,8 +19,6 @@ pub struct RawIndexEntry {
     pub size: u64
 }
 
-/// RomFS-relative path: non-empty, no leading `/`, no `\`, no empty, `.`, or `..` component.
-/// A trailing slash is a directory form. An empty component before that slash is rejected.
 pub fn relative_ok(path: str) -> bool {
     let n = path.len()
     if n == 0 || path.byte(0) == '/' {
@@ -51,7 +46,6 @@ pub fn relative_ok(path: str) -> bool {
     true
 }
 
-/// A RomFS mount name: one relative component, shorter than 32 bytes, no `:` or `/`.
 pub fn mount_name_ok(name: str) -> bool {
     name.len() < 32 && !name.contains(":") && !name.contains("/") && relative_ok(name)
 }
@@ -85,7 +79,6 @@ priv fn alias_len(aliases: [str], path: str) -> Option<u64> {
     .None
 }
 
-/// Normalize only mounted guest requests, bounded by the 4096-byte C path buffer.
 priv fn collapsed_request(aliases: [str], path: str) -> Option<str> {
     let .Some(alen) = alias_len(aliases, path) else { return .None }
     let .Some(body) = after_mount(path[0..alen], path) else { return .None }
@@ -110,7 +103,7 @@ priv fn file_relative(aliases: [str], path: str) -> Option<str> {
     if relative_ok(rel) { .Some(rel) } else { .None }
 }
 
-/// `TOTKRFS1` index: sorted paths, then a string table.
+/// TOTKRFS1 index: rows sorted by path, followed by a string table.
 pub struct ImageIndex {
     priv bytes: Vec<u8>
     priv file_count: u64
@@ -363,7 +356,6 @@ priv struct LoadPlan {
     mods: Option<str>
 }
 
-/// Loaded or empty RomFS. File slot 0 is never issued.
 pub struct RomFs {
     priv index: Option<ImageIndex>
     priv image_fd: i32
@@ -537,7 +529,6 @@ pub fn RomFs.load(options: LoadOptions) -> RomFs needs { std.os.Libc, std.sys.Fs
     res
 }
 
-/// Open `dir/index.json` and `dir/romfs.bin`.
 pub fn RomFs.open_prepared(dir: str) -> RomFs needs { std.os.Libc, std.sys.Fs } fails { LoadError } {
     let listed = read_prepared_manifest(std.path.join(dir, "index.json"))?
     let image = std.path.join(dir, "romfs.bin")
@@ -556,7 +547,7 @@ pub fn RomFs.file_count(rom: RomFs) -> u64 {
     }
 }
 
-/// Path bytes, image offset, and size of one index row.
+/// Returns (path, image offset, size).
 pub fn RomFs.entry(rom: RomFs, index: u64) -> Option<(Vec<u8>, u64, u64)> {
     let .Some(img) = rom.index else { return .None }
     if index >= img.file_count() {
@@ -625,7 +616,6 @@ priv fn read_fd_range(fd: std.os.Fd, offset: u64, size: u64) -> Vec<u8> needs { 
     out
 }
 
-/// Read the raw bytes of an indexed RomFS file by mount-relative path.
 pub fn RomFs.read_relative(rom: RomFs, relative: str) -> Vec<u8> needs { std.os.Libc, std.sys.Fs } fails { LoadError } {
     let .Some(loc) = rom_locate(rom, relative) else { fail .OverlayMissing }
     if loc.has_overlay {
@@ -641,7 +631,6 @@ pub fn RomFs.read_relative(rom: RomFs, relative: str) -> Vec<u8> needs { std.os.
     }
 }
 
-/// Serve `host_path` in place of the existing RomFS file at `relative`.
 pub fn RomFs.override_file(mut rom: RomFs, relative: str, host_path: str) needs { std.sys.Fs } fails { LoadError } {
     if !relative_ok(relative) { fail .OverlayPath }
     let .Some(index) = rom.index else { fail .OverlayMissing }
@@ -783,8 +772,7 @@ pub fn RomFs.open(mut rom: RomFs, path: str, mode: OpenMode) -> Handle needs { s
     Handle.from_raw(ROMFS_FILE_BASE + slot)
 }
 
-/// Where a stretch of an open file can be read. The descriptor stays the file
-/// system's, and is good until the file is closed.
+/// The descriptor is borrowed from the file system and valid until the file is closed.
 @derive(Copy)
 pub struct Place {
     pub descriptor: i32
@@ -792,12 +780,11 @@ pub struct Place {
     pub size: u64
 }
 
-/// Whether `path` is on a mount of the game's files.
 pub fn RomFs.owns(rom: RomFs, path: str) -> bool {
     alias_len(rom.aliases, path).is_some()
 }
 
-/// Up to `size` bytes of a file from `offset` on; all of them are there.
+/// The returned range is clamped to the end of the file.
 pub fn RomFs.place(rom: RomFs, handle: Handle, offset: i64, size: u64) -> Place fails { CallError } {
     let slot = rom_file_slot(handle)?
     if slot >= rom.files.len() {
@@ -1069,7 +1056,6 @@ pub fn RomFs.close_directory(mut rom: RomFs, handle: Handle) fails { CallError }
     rom.free_dirs.push(slot.to_u32())
 }
 
-/// Close all open RomFS file descriptors and the image descriptor.
 pub fn RomFs.close_all(mut rom: RomFs) needs { std.os.Libc, std.sys.Fs } {
     for i in 0..rom.files.len() {
         let prev = try { rom.files.replace(i, .None)? } catch { NotFound => .None }

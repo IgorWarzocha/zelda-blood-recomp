@@ -1,11 +1,8 @@
 namespace nvn_api
 
-// The device: what it says about itself, and a few settings.
-
 const DEVICE: u32 = 0x0056_4544
 
-/// What the game's own version of the API answers for each property. They
-/// describe that machine, not this one.
+/// Values from the game's own driver, describing the console.
 const PROPERTIES: [i32; 95] = [
     231, 40, 14, 65536, 256, 8, 16, 4, 16, 32, 16, 4, 4, 4, 16, 32, 32, 256, 256, 4, 8,
     512, 256, 2, 256, 4096, 131072, 16, 1536, 1024, 64, 1536, 65535, 65535, 65535, 8,
@@ -33,12 +30,11 @@ fn property(raw: u64, to: u64) needs { std.Unsafe } fails { Stop } {
     guest.store<i32>(to, value)
 }
 
-/// Nanoseconds for a count of the game's 19.2 MHz clock.
+/// From 19.2 MHz ticks.
 fn nanoseconds(ticks: u64) -> u64 {
     ticks / 12 * 625 + ticks % 12 * 625 / 12
 }
 
-/// Which way up pictures are, and where depth begins.
 fn device_mode(f: Front, x: [u64; 2], at: u64) needs { std.Unsafe } fails { Stop } {
     if guest.load<u32>(x[0]) != DEVICE {
         fail .Fault { why: "not a device", value: x[0] }

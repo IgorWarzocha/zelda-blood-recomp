@@ -1,17 +1,11 @@
 namespace gpu
 
-// The open device: recording commands, and keeping what they use until the GPU
-// is done.
-
 priv const PAGE_BYTES: u64 = 4 * 1024 * 1024
-/// Upload this much before handing it over, so the GPU can start.
 priv const PREFIX_BYTES: u64 = 64 * 1024 * 1024
 priv const UPLOAD_ALIGNMENT: u64 = 256
-/// Finished upload pages kept for reuse.
 priv const SPARE_PAGES: u64 = 32
 priv const WINDOW_HEAP_BYTES: u64 = 64 * 1024
 
-/// Something to let go of once the commands using it have run.
 pub enum Garbage {
     Buffer { buffer: Buffer }
     Image { image: Image }
@@ -22,9 +16,7 @@ pub enum Garbage {
     BorderColor { index: u32 }
 }
 
-/// Commands recorded together, and what they hold on to.
 priv struct Body {
-    /// Zero when nothing is being recorded.
     command: u64
     value: u64
     copies: Vec<Buffer>
@@ -36,12 +28,9 @@ priv fn Body.none() -> Body {
     Body { command: 0, value: 0, copies: [], operands: [], garbage: [] }
 }
 
-/// Pages the processor fills in order for the commands being recorded.
 priv struct Uploads {
-    /// In the card's own memory, for what shaders read again and again.
     on_card: bool
     open: Vec<Buffer>
-    /// Bytes used of the last one.
     used: u64
     spare: Vec<Buffer>
 }
@@ -103,20 +92,15 @@ priv fn Uploads.close(u: Uploads, device: Device, allocator: Allocator) needs { 
 
 pub struct Gpu {
     pub device: Device
-    /// Where its commands go.
     pub queue: u64
-    /// Closing it closes the device.
     owner: bool
     pub allocator: Allocator
     pub heap: DescriptorHeap
     pub timeline: Timeline
-    /// The GPU has finished everything up to here.
     pub completed: u64
-    /// True when `ZELDA_GPU_STATS` is enabled at startup.
     pub stats_enabled: bool
-    /// True when `ZELDA_GPU_SHADER_STATS` is enabled at startup.
     pub shader_stats_enabled: bool
-    /// What the next submission must wait for.
+    /// Waits for the next submission.
     first: Vec<Wait>
     pool: u64
     idle: Vec<u64>
@@ -133,12 +117,11 @@ pub struct Gpu {
     submit_batches: Vec<(u64, u64)>
 }
 
-/// Bytes ready for the GPU to copy from.
+/// Valid only until the commands it was staged for finish.
 @derive(Copy)
 pub struct Staged {
     pub buffer: u64
     pub offset: u64
-    /// Where shaders see them.
     pub address: u64
 }
 
@@ -161,8 +144,7 @@ pub fn Gpu.open(
     Gpu.start(move device, queue, true, allocator, move heap, stats_enabled, shader_stats_enabled)?
 }
 
-/// A second recorder on the same device for the window's own thread. It must be
-/// closed first.
+/// Must be closed before `g`.
 pub fn Gpu.window_peer(
     g: Gpu
 ) -> Gpu needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
@@ -213,8 +195,6 @@ priv fn Gpu.start(
     }
 }
 
-/// The command buffer being recorded, started if there is none. The descriptor
-/// heap stays bound throughout.
 pub fn Gpu.command(mut g: Gpu) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
     if g.open.command != 0 {
         return g.open.command
@@ -233,7 +213,6 @@ pub fn Gpu.command(mut g: Gpu) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.V
     let command = g.idle[g.idle.len() - 1]
     let begin = vulkan_sys.VkCommandBufferBeginInfo.empty()
     begin.flags = vulkan_sys.VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT
-    // Beginning also resets what a finished buffer recorded before.
     succeed(vulkan_sys.VulkanRaw.begin_command_buffer(command, begin.put(mut g.arena)), "vkBeginCommandBuffer")?
     g.idle.pop() ?? 0
     g.heap.bind(command, mut g.arena)
@@ -245,8 +224,7 @@ pub fn Gpu.command(mut g: Gpu) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.V
     command
 }
 
-/// Whether so much is waiting to be uploaded that it is worth submitting now.
-/// Nothing here submits by itself: only the caller knows no pass is open.
+/// `Gpu` never submits by itself, since only the caller knows whether a pass is open.
 pub fn Gpu.is_heavy(g: Gpu) -> bool {
     let held: u64 = 0
     for p in g.copies.open {
@@ -255,31 +233,24 @@ pub fn Gpu.is_heavy(g: Gpu) -> bool {
     held >= PREFIX_BYTES
 }
 
-/// The value of the last commands the queue has been given.
 pub fn Gpu.submitted(g: Gpu) -> u64 {
     if g.sealed.len() == 0 { g.timeline.signaled } else { g.sealed[0].value - 1 }
 }
 
-/// Hold the next submission back until something else is done.
 pub fn Gpu.start_after(mut g: Gpu, wait: Wait) {
     g.first.push(wait)
 }
 
-/// The value the commands being recorded will complete at.
 pub fn Gpu.upcoming(g: Gpu) -> u64 {
     g.timeline.signaled + 1
 }
 
-/// Copy bytes somewhere the GPU can copy them from until the current commands
-/// finish.
 pub fn Gpu.stage(mut g: Gpu, bytes: [u8]) -> Staged needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
     let (page, offset) = g.room(false, bytes.len())?
     page.write(offset, bytes)?
     Staged { buffer: page.raw, offset, address: page.address + offset }
 }
 
-/// Copy words into the card's own memory for shaders to read until the current
-/// commands finish.
 pub fn Gpu.put_operands(mut g: Gpu, words: [u32]) -> Staged needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
     let bytes = words.len() * 4
     if g.open.command != 0 {
@@ -295,9 +266,6 @@ pub fn Gpu.put_operands(mut g: Gpu, words: [u32]) -> Staged needs { vulkan_sys.V
     Staged { buffer: page.raw, offset, address: page.address + offset }
 }
 
-/// Copy raw bytes into the card's own operand memory (host-coherent,
-/// device-local, `SHADER_DEVICE_ADDRESS | TRANSFER_SRC`) for the current
-/// submission.
 pub fn Gpu.put_operand_bytes(mut g: Gpu, bytes: [u8]) -> Staged needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
     let n = bytes.len()
     if g.open.command != 0 {
@@ -313,7 +281,6 @@ pub fn Gpu.put_operand_bytes(mut g: Gpu, bytes: [u8]) -> Staged needs { vulkan_s
     Staged { buffer: page.raw, offset, address: page.address + offset }
 }
 
-/// Space for `bytes` in an upload page of the commands being recorded.
 priv fn Gpu.room(mut g: Gpu, on_card: bool, bytes: u64) -> (Buffer, u64) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
     if on_card && g.open.command != 0 {
         let offset = align(g.op_used, UPLOAD_ALIGNMENT)
@@ -342,7 +309,6 @@ priv fn Gpu.room(mut g: Gpu, on_card: bool, bytes: u64) -> (Buffer, u64) needs {
     (page, offset)
 }
 
-/// Copy words somewhere shaders can read them, and say where.
 fn Gpu.stage_words(mut g: Gpu, words: [u64]) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
     let bytes = words.len() * 8
     if g.open.command != 0 {
@@ -358,14 +324,12 @@ fn Gpu.stage_words(mut g: Gpu, words: [u64]) -> u64 needs { vulkan_sys.VulkanRaw
     page.address + offset
 }
 
-/// Let go of something when the commands recorded so far have finished.
 pub fn Gpu.retire(mut g: Gpu, move garbage: Garbage) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
     g.command()?
     g.open.garbage.push(garbage)
 }
 
-/// Finish the open commands without submitting them. They complete at the
-/// value returned.
+/// Ends the open commands without submitting them.
 pub fn Gpu.seal(mut g: Gpu) -> u64 needs { vulkan_sys.VulkanRaw, std.sys.Stdio } fails { Error } {
     if g.open.command == 0 {
         return g.timeline.signaled
@@ -381,15 +345,13 @@ pub fn Gpu.seal(mut g: Gpu) -> u64 needs { vulkan_sys.VulkanRaw, std.sys.Stdio }
     g.timeline.signaled
 }
 
-/// Submit everything recorded and return the value it completes at. `ready` is
-/// signalled too, for presentation.
 pub fn Gpu.submit(mut g: Gpu, waits: [Wait], ready: Option<u64>) -> u64 needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
     let value = g.seal()?
     g.hand_over(waits, ready)?
     value
 }
 
-/// Submit what has been sealed and nothing of what is being recorded.
+/// Submits only sealed commands.
 pub fn Gpu.hand_over(mut g: Gpu, waits: [Wait], ready: Option<u64>) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { Error } {
     if g.sealed.len() == 0 {
         return
@@ -407,7 +369,6 @@ pub fn Gpu.hand_over(mut g: Gpu, waits: [Wait], ready: Option<u64>) needs { vulk
     std.mem.replace(mut g.sealed, []).drain_with { move body => g.running.push_back(move body) }
 }
 
-/// Let go of whatever finished commands were using.
 pub fn Gpu.collect(mut g: Gpu) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } fails { Error } {
     if g.running.is_empty() {
         return
@@ -441,15 +402,12 @@ priv fn Garbage.release(
     }
 }
 
-/// Wait for the GPU to reach `value`.
 pub fn Gpu.wait(mut g: Gpu, value: u64) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } fails { Error } {
     if value > g.completed {
         g.timeline.wait(mut g.arena, g.device, value)?
     }
 }
 
-/// Whether everything submitted, here and on the queues this one waits for,
-/// has finished. With `wait` it blocks until that is so.
 fn Gpu.is_quiet(mut g: Gpu, wait: bool) -> bool needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } fails { Error } {
     let last = g.submitted()
     if wait { g.wait(last)? }
@@ -466,7 +424,7 @@ fn Gpu.is_quiet(mut g: Gpu, wait: bool) -> bool needs { vulkan_sys.VulkanRaw, vu
     true
 }
 
-/// Everything submitted must have finished. Commands never submitted are dropped.
+/// Everything submitted must have finished.
 pub fn Gpu.close(move g: Gpu) needs { vulkan_sys.VulkanRaw, vma_sys.Vma } {
     let Gpu { device, owner, allocator, heap, timeline, pool, running: bodies, sealed, open, copies, operands, .. } = g
     sealed.drain_with { move body => bodies.push_back(move body) }
@@ -497,7 +455,6 @@ test "running body deque preserves FIFO order across bulk append, wraparound and
     let next_val: u64 = 1
     let expected: u64 = 1
 
-    // Push batches, pop partial prefixes, and grow past initial capacity.
     for round in 0..12u64 {
         let batch = if round == 6 { 12u64 } else { 3u64 }
         for _ in 0..batch {
@@ -522,7 +479,6 @@ test "running body deque preserves FIFO order across bulk append, wraparound and
         }
     }
 
-    // Drain remaining items in strict FIFO order.
     while running.pop_front() is .Some(body) {
         assert(body.value == expected)
         assert(body.command == expected * 10)

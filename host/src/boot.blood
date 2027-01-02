@@ -1,11 +1,7 @@
 namespace host
 
-// From the game's files to its first instruction.
-
-/// The SDK's startup function, which calls the game's `nnMain`.
 const START: str = "_ZN2nn4init5StartEmmPFvvES2_S2_"
 
-/// How a play session ended.
 @derive(Copy, Eq)
 pub enum RunEnd {
     Finished
@@ -13,7 +9,6 @@ pub enum RunEnd {
     Restart
 }
 
-/// Run the game to its end. Fails with what went wrong, if something did.
 pub fn play(
     settings: Settings,
     move store: player.Store,
@@ -120,8 +115,6 @@ fn play_on(
     if restart { .Restart } else if late { .TimedOut } else { .Finished }
 }
 
-/// The card with everything on it that the game needs, or nothing if the
-/// player closed the window meanwhile.
 fn open_card(mut screen: Screen, settings: Settings) -> Option<Card> needs {
     std.os.Libc, AllocatorStats,
     player.FontRaw, sdl_sys.Sdl3, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, vma_sys.Vma,
@@ -152,7 +145,6 @@ struct Game {
     functions: Map<str, u64>
 }
 
-/// Read the game's modules and link them to each other and to the host.
 fn load(native: lifted.Library, exefs: str) -> Game needs { std.sys.Fs } fails { Halt } {
     let layout: Vec<rt_module.LayoutEntry> = []
     for m in native.modules {
@@ -231,7 +223,6 @@ fn entry_of(symbols: rt_module.SymbolTable, name: str) -> u64 fails { Halt } {
     address.get()
 }
 
-/// Settle which variants of the lifted code run and what the host answers.
 fn choose_code(native: lifted.Library, functions: u64, picture: Picture) needs { lifted.LiftedRaw, std.sys.Env } fails { Halt } {
     let want_jitter = picture.upscaled && std.sys.Env.var("ZELDA_FSR_PROJECTION_JITTER") != .Some("0")
     let flags: Vec<bool> = []
@@ -256,11 +247,9 @@ fn choose_code(native: lifted.Library, functions: u64, picture: Picture) needs {
     lifted.answer(answers)
 }
 
-/// The changes to the game that let it draw at the sizes it is told.
 const LARGER_PICTURE: str = "oot_native1080"
 
-/// The page after the game's main program that tells the changed code how
-/// large to draw.
+/// Layout read by the `LARGER_PICTURE` patch.
 fn size_page(offset: u32, picture: Picture) -> Vec<u8> {
     let page = std.bytes.Bytes.new()
     for _ in 0..offset { page.push_byte(0) }
@@ -270,7 +259,6 @@ fn size_page(offset: u32, picture: Picture) -> Vec<u8> {
     page.into_vec()
 }
 
-/// Guest memory with the game's modules in place.
 fn lay_out(native: lifted.Library, modules: [rt_module.LoadedModule], picture: Picture) -> memory.AddressSpace needs {
     memory.GuestIo, platform.OsMem
 } fails { Halt } {
@@ -307,7 +295,6 @@ fn lay_out(native: lifted.Library, modules: [rt_module.LoadedModule], picture: P
     space
 }
 
-/// Back the main thread's stack; gives the stack region.
 fn add_stack(mut space: memory.AddressSpace) -> (u64, u64) needs { platform.OsMem } fails { memory.Error } {
     let stack = space.layout()?.stack
     let base = stack.base.get()

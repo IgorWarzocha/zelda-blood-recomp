@@ -1,9 +1,7 @@
 namespace kernel
 
-// Direct lock priority donations observed once for one scheduling decision.
-// Uses a zero-allocation inline table for <= 16 candidates (the common case)
-// and falls back to maps with a 64-level `PriorityBitset` above that.
-// Mirrors `kernel/src/priorities.rs`.
+// Direct lock donations, read afresh for each scheduling decision because guest code can change
+// lock owners at any time.
 
 priv const INLINE_CAP: u64 = 16
 
@@ -85,9 +83,8 @@ priv fn Kernel.priorities_inline(k: Kernel, ids: [ThreadId]) -> Priorities needs
         handle_arr[len] = handle
         len += 1u64
 
-        // A closed running thread can retain a numeric handle reused by
-        // another live thread. Preserve donation to both original records.
-        // Each handle tracks the worst candidate, not just one thread id.
+        // A closed live thread can share its handle with a newer one. Keep the worst value so both
+        // receive donations.
         let found_owner = false
         for j in 0..owner_len {
             if owner_handles[j] == handle {
@@ -273,8 +270,6 @@ priv fn Kernel.priorities_map(k: Kernel, ids: [ThreadId]) -> Priorities needs { 
         }
     }
 
-    // No transitive donation and no persistent cache: native guest lock stores
-    // may change ownership before the next scheduling operation.
     Priorities {
         inline: false
         len: 0u64

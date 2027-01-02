@@ -1,8 +1,5 @@
 namespace ampere_spirv
 
-// Helpers the translated generator relies on.
-
-/// The value of an option the caller has already proved present.
 fn required<T>(move value: Option<T>) -> T {
     match move value {
         .Some(found) => found
@@ -10,7 +7,6 @@ fn required<T>(move value: Option<T>) -> T {
     }
 }
 
-/// A state the ported control flow cannot reach.
 fn impossible<T>() -> T {
     assert false
     impossible()
@@ -47,7 +43,6 @@ fn checked_mul(a: u32, b: u32) -> Option<u32> {
     if product > std.u32.MAX.to_u64() { .None } else { .Some(product.to_u32()) }
 }
 
-/// Optional image operands, encoded in ascending mask-bit order.
 @derive(Copy)
 struct ImageOperands {
     mask: u32
@@ -91,7 +86,6 @@ fn ImageOperands.words(o: ImageOperands) -> Vec<u32> {
     out
 }
 
-/// Optional memory operands, encoded in ascending mask-bit order.
 @derive(Copy)
 struct MemoryAccess {
     mask: u32
@@ -172,12 +166,10 @@ fn Module.fneg(mut m: Module, ty: u32, a: u32) -> u32 {
     m.result(OP_F_NEGATE, ty, [a])
 }
 
-/// Signed 24-bit immediate offset in the top of the second instruction word.
 fn immediate_offset(word: Word) -> i32 {
     word.word(1).to_i32() >> 8
 }
 
-/// Operand words, or nothing when no operand was set.
 fn operand_words(o: ImageOperands) -> Vec<u32> {
     if o.mask == 0 { [] } else { o.words() }
 }
@@ -207,7 +199,6 @@ fn ImageOperands.set_sample(mut o: ImageOperands, value: u32) {
     o.sample = value
 }
 
-/// Which sampler descriptors the shader's sampled images need.
 @derive(Copy, Eq)
 enum SamplerNumeric {
     Float
@@ -230,7 +221,7 @@ fn SamplerNumeric.for_images(images: [ImageBinding]) -> SamplerNumeric {
     if !integer { .Float } else if float { .Mixed } else { .Integer }
 }
 
-/// Descriptors behind `logical` guest samplers; mixed shaders interleave two.
+/// Mixed shaders interleave two descriptors per sampler.
 fn SamplerNumeric.physical_count(this: SamplerNumeric, logical: u32) -> u32 {
     if this is .Mixed { logical.saturating_mul(2) } else { logical }
 }
@@ -251,7 +242,6 @@ fn Module.native_image_type(
     ])
 }
 
-/// Constant-bank operand of a half-precision instruction.
 fn cbuf_operand(word: Word) -> Option<Val> {
     let byte = word.bits(38, 16)
     let bank = word.bits(54, 5)
@@ -282,7 +272,6 @@ fn MemoryAccess.set_non_private(mut a: MemoryAccess) {
     a.mask |= ACCESS_NON_PRIVATE
 }
 
-/// Operand words, or nothing when no operand was set.
 fn MemoryAccess.optional_words(a: MemoryAccess) -> Vec<u32> {
     if a.mask == 0 { [] } else { a.words() }
 }

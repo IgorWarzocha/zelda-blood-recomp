@@ -1,12 +1,5 @@
 namespace cpu_runtime
 
-// Focused unit tests for `cpu_runtime`:
-// - Exact `Cpu` field byte offsets (matching `cpu/src/state.rs`) and `FpValueSlot` ABI
-// - Zero-allocation `@budget(max_heap_allocs: 0)` hot paths
-// - Directed rounding (`FPCR.RMode`), FTZ (`FPCR.FZ` + `flush_tiny`), NaN propagation, `fp_value`
-// - AdvSIMD saturation, narrowing, widening, polynomial, shift, permute, table, dot, structure load/store
-// - Crypto (`CRC32`, `AES`, `SHA`) and Exclusives (`LDXR`/`STXR`, `LDXP`/`STXP` 128-bit, `CAS`/`CASP`)
-
 priv shareable extern service TestAddrRaw {
     fn cpu_addr(c: cpu.Cpu) -> u64 = "zcpu_ptr_addr"
     fn slot_addr(s: FpValueSlot) -> u64 = "zcpu_ptr_addr"
@@ -91,29 +84,26 @@ test "FP directed rounding (RMode 0..3), FTZ flush_tiny, and NaN/special cases" 
         assert(op_s_fpcr(2u64 << 22u64, cpu_fp.FOP_SUB, -1.0f32, eps, 0.0f32).to_bits() == 0xbf80_0001u32)
         assert(op_s_fpcr(1u64 << 22u64, cpu_fp.FOP_SUB, -1.0f32, eps, 0.0f32).to_bits() == 0xbf80_0000u32)
 
-        // FMA directed rounding (f64): 1.0 * 1.0 + 2^-60 -> +inf adds 1 ulp
+        // 2^-60 added to 1.0 * 1.0
         let eps64 = std.f64.from_bits(0x3c30_0000_0000_0000u64)
         assert(op_d_fpcr(0u64, cpu_fp.FOP_MADD, eps64, 1.0f64, 1.0f64).to_bits() == 0x3ff0_0000_0000_0000u64)
         assert(op_d_fpcr(1u64 << 22u64, cpu_fp.FOP_MADD, eps64, 1.0f64, 1.0f64).to_bits() == 0x3ff0_0000_0000_0001u64)
 
-        // FTZ flush_tiny boundary: exact product < min_normal, rounds to min_normal in nearest, flushes to +0.0 with FZ
+        // The exact product is just below the smallest normal and rounds up to it without FZ.
         let x = std.f32.from_bits(0x1fff_ffffu32)
         let y = std.f32.from_bits(0x2000_0000u32)
         assert(op_s_fpcr(cpu_fp.FPCR_FZ, cpu_fp.FOP_MUL, x, y, 0.0f32).to_bits() == 0u32)
         assert(op_s_fpcr(0u64, cpu_fp.FOP_MUL, x, y, 0.0f32).to_bits() == cpu_fp.F32_MIN_NORMAL)
 
-        // Directed rounding for simd_d2s and fromint_{s,d}_fpcr (including MSB-set u64!)
         let exact_1_plus_tiny = std.f64.from_bits(0x3ff0_0000_0000_0001u64)
         assert(simd_d2s(0u64, exact_1_plus_tiny).to_bits() == 0x3f80_0000u32)
         assert(simd_d2s(1u64 << 22u64, exact_1_plus_tiny).to_bits() == 0x3f80_0001u32)
         assert(fromint_s_fpcr(0u64, 0x0100_0001u64, 32i32, true, 0u32).to_bits() == 0x4b80_0000u32)
         assert(fromint_s_fpcr(1u64 << 22u64, 0x0100_0001u64, 32i32, true, 0u32).to_bits() == 0x4b80_0001u32)
-        // High-bit u64: (1<<63) + 1 -> in RMode=1 (+inf) rounds up by 1 f64 ulp; in RMode=3 (RZ) truncates to 2^63
         let big_u = (1u64 << 63u64) | 1u64
         assert(fromint_d_fpcr(3u64 << 22u64, big_u, 64i32, true, 0u32).to_bits() == 0x43e0_0000_0000_0000u64)
         assert(fromint_d_fpcr(1u64 << 22u64, big_u, 64i32, true, 0u32).to_bits() == 0x43e0_0000_0000_0001u64)
 
-        // Special AArch64 FP ops
         let inf = std.f32.from_bits(0x7f80_0000u32)
         let ninf = std.f32.from_bits(0xff80_0000u32)
         assert(op_s_fpcr(0u64, cpu_fp.FOP_MULX, 0.0f32, ninf, 0.0f32) == -2.0f32)
@@ -146,7 +136,6 @@ test "fp_value v2 handles 4-lane canonical NaN rescue, sNaN priority, estimates,
         assert(slot.words[6] == (qnan | (five << 32u64)))
         assert(slot.words[7] == (0u64 | (qnan << 32u64)))
 
-        // sNaN in operand b takes precedence over canonical qNaN in operand a
         let snan = 0x7f80_0007u64
         let slot2 = FpValueSlot {
             words: [
@@ -160,7 +149,7 @@ test "fp_value v2 handles 4-lane canonical NaN rescue, sNaN priority, estimates,
         run_fp_value_zero_alloc(cpu_fp.FPCR_FZ, 4u32 << 9u32, mut slot2)
         assert((slot2.words[6] & 0xffff_ffffu64) == 0x7fc0_0007u64)
 
-        // INT_CAST: 2-lane f64 from signed 64-bit int with fbits=2
+        // Two f64 lanes from signed 64-bit integers with 2 fraction bits.
         let ic_recipe = 0x80u32 | 0x10u32 | 0x100u32 | (2u32 << 9u32) | (2u32 << 12u32)
         let slot3 = FpValueSlot {
             words: [(-8i64).to_u64(), 12u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
@@ -180,22 +169,18 @@ test "AdvSIMD integer saturation, SQDMULH, narrowing, shifts, dot, and tbl" {
         assert(lop(LOP_SQADD, 3u32, 0x7fff_ffff_ffff_ffffu64, 1u64, 0u64) == 0x7fff_ffff_ffff_ffffu64)
         assert(lop(LOP_UQADD, 3u32, std.u64.MAX, 1u64, 0u64) == std.u64.MAX)
 
-        // SQDMULH / SQRDMULH saturation & rounding
         assert(lop(LOP_SQDMULH, 1u32, 0x8000u64, 0x8000u64, 0u64) == 0x7fffu64)
         assert(lop(LOP_SQRDMULH, 1u32, 0x8000u64, 0x8000u64, 0u64) == 0x7fffu64)
         assert(lop(LOP_SQRDMULH, 1u32, 0x4000u64, 0x4000u64, 0u64) == 0x2000u64)
 
-        // QSHL negative shift count (right shift) & huge positive shift (saturates)
         assert((lop(LOP_QSHL, 0u32, 0x80u64, 0xffu64, 0u64) & 0xffu64) == 0xc0u64)
         assert(lop(LOP_QSHL, 0u32, 1u64, 10u64, 0u64) == 127u64)
         assert(lop(LOP_QSHL | LOP_U, 0u32, 1u64, 10u64, 0u64) == 255u64)
 
-        // QRSHRUN narrowing
         assert(lop(LOP_QRSHRUN, 0u32, 0xff00u64, 1u64, 0u64) == 0u64)
         assert(lop(LOP_QRSHRUN, 0u32, 0x0003u64, 1u64, 0u64) == 2u64)
         assert(lop(LOP_QRSHRUN, 0u32, 0x0400u64, 1u64, 0u64) == 255u64)
 
-        // SDOT via sl_dot (SSE2)
         let c = cpu.Cpu.new()
         c.v[1] = cpu.VReg.from_parts(0x0102_0304_ffff_ffffu64, 0u64)
         c.v[2] = cpu.VReg.from_parts(0x0202_0202_0102_0304u64, 0u64)
@@ -205,7 +190,6 @@ test "AdvSIMD integer saturation, SQDMULH, narrowing, shifts, dot, and tbl" {
         assert(cpu.lane_get(c.v[0], 2u32, 1u32) == 30u64)
         assert(c.v[0].hi == 0u64)
 
-        // TBL & TBX
         c.v[4] = cpu.VReg.from_parts(0x0706_0504_0302_0100u64, 0x0f0e_0d0c_0b0a_0908u64)
         c.v[5] = cpu.VReg.from_parts(0xff_00_0f_01_00_00_00_00u64, 0u64)
         c.v[6] = cpu.VReg.from_parts(0xaa_bb_cc_dd_ee_ff_11_22u64, 0u64)
@@ -220,13 +204,13 @@ test "guest_cpu_op executes scalar FP, vector copy/FP/memory, crypto, and exclus
     provide { CpuHwRaw, TestAddrRaw } {
         let c = cpu.Cpu.new()
 
-        // 1. Scalar FP: FADD S0, S1, S2 (0x1e222820)
+        // FADD S0, S1, S2
         c.fp_set_s(1u64, 1.5f32)
         c.fp_set_s(2u64, 2.25f32)
         run_cpu_op_zero_alloc(mut c, OP_SCALAR_FP, 0x1e22_2820u32)
         assert(c.vsf32(0u64) == 3.75f32)
 
-        // 2. Crypto: CRC32X W0, W1, X2 (0x9ac24c20) + CRC32B W0, W0, W3 (0x1ac34000)
+        // CRC32X W0, W1, X2 then CRC32B W0, W0, W3
         c.x[1] = 0xffff_ffffu64
         c.x[2] = 0x3837_3635_3433_3231u64
         run_cpu_op_zero_alloc(mut c, OP_CRYPTO, 0x9ac2_4c20u32)
@@ -234,14 +218,14 @@ test "guest_cpu_op executes scalar FP, vector copy/FP/memory, crypto, and exclus
         run_cpu_op_zero_alloc(mut c, OP_CRYPTO, 0x1ac3_4000u32)
         assert((c.x[0].to_u32() ^ 0xffff_ffffu32) == 0xcbf4_3926u32)
 
-        // 3. Vector Copy: EXT V0.16B, V1.16B, V2.16B, #4 (0x6e022020)
+        // EXT V0.16B, V1.16B, V2.16B, #4
         c.v[1] = cpu.VReg.from_parts(0x0706_0504_0302_0100u64, 0x0f0e_0d0c_0b0a_0908u64)
         c.v[2] = cpu.VReg.from_parts(0x1716_1514_1312_1110u64, 0x1f1e_1d1c_1b1a_1918u64)
         run_cpu_op_zero_alloc(mut c, OP_VECTOR_COPY, 0x6e02_2020u32)
         assert(c.v[0].lo == 0x0b0a_0908_0706_0504u64)
         assert(c.v[0].hi == 0x1312_1110_0f0e_0d0cu64)
 
-        // 4. Vector FP: FADD V0.4S, V1.4S, V2.4S (0x4e22d420)
+        // FADD V0.4S, V1.4S, V2.4S
         let f1 = 1.5f32.to_bits().to_u64()
         let f2 = 2.5f32.to_bits().to_u64()
         let f4 = 4.0f32.to_bits().to_u64()
@@ -251,7 +235,6 @@ test "guest_cpu_op executes scalar FP, vector copy/FP/memory, crypto, and exclus
         assert(c.v[0].lo == (f4 | (f4 << 32u64)))
         assert(c.v[0].hi == (f4 | (f4 << 32u64)))
 
-        // 5. Vector Memory & Exclusives against a 16-byte aligned buffer
         let buf: Vec<cpu.VReg> = [
             cpu.VReg.from_parts(0x1122_3344_5566_7788u64, 0x99aa_bbcc_ddee_ff00u64),
             cpu.VReg.from_parts(0x0102_0304_0506_0708u64, 0x090a_0b0c_0d0e_0f10u64),
@@ -262,20 +245,17 @@ test "guest_cpu_op executes scalar FP, vector copy/FP/memory, crypto, and exclus
         defer keep_vregs(buf)
         assert((addr & 15u64) == 0u64)
 
-        // LD2 {V10.2D, V11.2D}, [X5], #32 -> 0x4cdf8cb0? Let's encode LD2 {v10.2d, v11.2d}, [x5], #32:
-        // Q=1(30), 0x0c80_0000 | (1<<30) | (1<<23 post-idx) | (1<<22 load) | (31<<16 xm=#imm) | (8<<12 opc=LD2) | (3<<10 sz=D) | (5<<5 rn) | 10
+        // LD2 {V10.2D, V11.2D}, [X5], #32
         let ld2_word: u32 = 0x0c00_0000u32 | (1u32 << 30u32) | (1u32 << 23u32) | (1u32 << 22u32)
             | (31u32 << 16u32) | (8u32 << 12u32) | (3u32 << 10u32) | (5u32 << 5u32) | 10u32
         c.x[5] = addr
         run_cpu_op_zero_alloc(mut c, OP_VECTOR_MEMORY, ld2_word)
-        // Interleaved 2D: v10 gets [buf[0].lo, buf[1].lo], v11 gets [buf[0].hi, buf[1].hi], x5 += 32
         assert(c.v[10].lo == 0x1122_3344_5566_7788u64)
         assert(c.v[10].hi == 0x0102_0304_0506_0708u64)
         assert(c.v[11].lo == 0x99aa_bbcc_ddee_ff00u64)
         assert(c.v[11].hi == 0x090a_0b0c_0d0e_0f10u64)
         assert(c.x[5] == addr + 32u64)
 
-        // 6. Exclusives: LDXP X1, X2, [X5] -> size=3, pair=1, load=1, rs=31, rt2=2, rn=5, rt=1
         let ldxp_word: u32 = 0x0800_0000u32 | (3u32 << 30u32) | (1u32 << 22u32) | (1u32 << 21u32)
             | (31u32 << 16u32) | (2u32 << 10u32) | (5u32 << 5u32) | 1u32
         c.x[5] = addr
@@ -284,7 +264,6 @@ test "guest_cpu_op executes scalar FP, vector copy/FP/memory, crypto, and exclus
         assert(c.x[2] == 0x99aa_bbcc_ddee_ff00u64)
         assert(c.excl_addr == addr)
 
-        // STXP on WRONG address must return 1 AND NOT clear excl_addr!
         let stxp_word: u32 = 0x0800_0000u32 | (3u32 << 30u32) | (1u32 << 21u32)
             | (6u32 << 16u32) | (4u32 << 10u32) | (5u32 << 5u32) | 3u32
         c.x[3] = 0xaaaa_bbbb_cccc_ddddu64
@@ -294,7 +273,6 @@ test "guest_cpu_op executes scalar FP, vector copy/FP/memory, crypto, and exclus
         assert(c.x[6] == 1u64)
         assert(c.excl_addr == addr)
 
-        // STXP on RIGHT address must succeed (status=0) and update memory atomically!
         c.x[5] = addr
         run_cpu_op_zero_alloc(mut c, OP_EXCLUSIVE, stxp_word)
         assert(c.x[6] == 0u64)
@@ -302,7 +280,6 @@ test "guest_cpu_op executes scalar FP, vector copy/FP/memory, crypto, and exclus
         assert(CpuHwRaw.ld64(addr) == 0xaaaa_bbbb_cccc_ddddu64)
         assert(CpuHwRaw.ld64(addr + 8u64) == 0xeeee_ffff_0000_1111u64)
 
-        // CASP X8, X9, X10, X11, [X5]: size=1(wide 128-bit), pair=1, ordered=0, rt2=31, rs=8, rt=10, rn=5
         let casp_word: u32 = 0x0800_0000u32 | (1u32 << 30u32) | (1u32 << 21u32)
             | (8u32 << 16u32) | (31u32 << 10u32) | (5u32 << 5u32) | 10u32
         c.x[8] = 0xaaaa_bbbb_cccc_ddddu64
@@ -315,7 +292,6 @@ test "guest_cpu_op executes scalar FP, vector copy/FP/memory, crypto, and exclus
         assert(CpuHwRaw.ld64(addr) == 0x1234_5678_9abc_def0u64)
         assert(CpuHwRaw.ld64(addr + 8u64) == 0xfedc_ba98_7654_3210u64)
 
-        // Failing CASP observes current value into X8:X9
         c.x[8] = 0u64
         c.x[9] = 0u64
         run_cpu_op_zero_alloc(mut c, OP_EXCLUSIVE, casp_word)

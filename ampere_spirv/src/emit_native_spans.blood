@@ -1,7 +1,6 @@
 namespace ampere_spirv
 
-/// Translate a guest VA through the 2-level page table. A miss or permission
-/// failure reports an observable guest fault and returns zero.
+/// Returns zero on a miss or permission failure.
 fn Gen.native_resolve(mut g: Gen, guest: u32, bytes: u32, access: u32, site: u32) -> u32 {
     g.native_find_span(guest, bytes, access, site, true)
 }

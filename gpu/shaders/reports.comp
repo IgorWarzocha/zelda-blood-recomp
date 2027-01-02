@@ -1,4 +1,3 @@
-// Materialize the original ordered observations at their existing physical cut.
 #version 450
 #extension GL_EXT_buffer_reference : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
@@ -15,8 +14,7 @@ layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer Epo
 layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer Table {
     uint64_t words[];
 };
-// Different original operands can address the same physical word. Volatile
-// accesses and the per-step memory barrier preserve that original alias order.
+// Operands may alias, so accesses stay volatile and ordered.
 layout(buffer_reference, std430, buffer_reference_align = 8) buffer Value {
     coherent volatile uint64_t word;
 };
@@ -50,8 +48,7 @@ void report(uint at, uint64_t total) {
 }
 #endif
 
-// A phase after a reset has no counter input. Only its final publisher
-// also reads any carried total, before overwriting that same counter.
+// A post-reset phase needs no counter input; only the final publisher reads the carried prefix.
 uint64_t phase_rows(uint first, uint end, uint64_t total) {
     for (uint row = first; row < end; ++row) {
         uint at = row * 8;
@@ -86,7 +83,6 @@ void main() {
         cohort(directory);
         return;
     }
-    // Single-row multi-query reduction can parallelize across all 32 lanes.
     if (p.count == 1u) {
         uint kind = uint(p.table.words[0]);
         uint64_t counter = p.table.words[1];

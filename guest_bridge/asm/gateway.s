@@ -1,6 +1,5 @@
-# Guest/service gateways. Call a Blood helper, then return, follow a proven
-# tail target, restore a jump, or transfer the guest stack. The gateway
-# never migrates or abandons a Blood frame.
+# Jumps and stack swaps happen only after the helper returns.
+# bridge_hot offsets follow BRIDGE_HOT_TABLE in csrc/bridge_sys.c.
 
 .bss
 .p2align 3
@@ -10,7 +9,7 @@ bridge_hot:
     .space 264
 .size bridge_hot, 264
 
-# Compatibility for frozen generated chunks with FN_ENTER.
+# Referenced only by old generated code.
 .p2align 2
 .globl g_fnprof
 .hidden g_fnprof
@@ -179,7 +178,7 @@ tramp cg_guest_fp_value_v2, 240
 tramp rt_scene_projection_phase, 248
 tramp rt_guest_jump_link, 256
 
-# Native code calls this after publishing a write to Cpu.fpcr (offset 320).
+# Call after writing Cpu.fpcr at offset 320. Mirrors src/fp.blood.
 .globl cg_guest_fpcr_sync
 .hidden cg_guest_fpcr_sync
 .type cg_guest_fpcr_sync,@function
@@ -219,8 +218,7 @@ bridge_finish_action:
     movq %rdx, %rdi
     movq %rax, %rsi
     call .Lswap_stack
-    # This guest stack may now be running on another worker. Call a new
-    # Blood entry to observe the receiving worker's TLS and retire the old claim.
+    # This stack may resume on another worker, so reenter to pick up its TLS.
     movq (%rsp), %rdi
     call *bridge_hot+184(%rip)
     cmpq $2, %rdx
@@ -241,7 +239,7 @@ bridge_finish_action:
     movl $1, %esi
     jmp __wrap_longjmp
 .Lswitch_completed:
-    # A checkpoint-host switch reports the completed host call, not guest x0.
+    # Report the host call as completed instead of returning x0.
     movq %rdx, %rdi
     movq %rax, %rsi
     call .Lswap_stack
@@ -290,7 +288,7 @@ cg_enter_resolved:
     jmp .Lenter
 .size cg_enter_resolved, .-cg_enter_resolved
 
-# Frame is 256 bytes, offset 0 is stop: Jump ([u64; 8]).
+# Frame from src/frame.blood: 256 bytes with the jump buffer at offset 0.
 .type .Lenter,@function
 .Lenter:
     .cfi_startproc
@@ -342,8 +340,7 @@ cg_native_entry:
     .cfi_endproc
 .size cg_native_entry, .-cg_native_entry
 
-# Strict core result: 0 return, 1 unresolved tail, or a link-bound GuestFn.
-# Pop the completed core frame before following either kind of tail.
+# Core returns 0 to return, 1 for an unresolved tail, or a bound target.
 .globl cg_native_route_entry
 .hidden cg_native_route_entry
 .type cg_native_route_entry,@function
@@ -366,8 +363,7 @@ cg_native_route_entry:
     .cfi_endproc
 .size cg_native_route_entry, .-cg_native_route_entry
 
-# Save SysV callee-saved registers and the FP controls on the outgoing
-# stack. The return PC belongs to the incoming stack (or its initial entry).
+# fiber_new_core builds this frame layout by hand.
 .type .Lswap_stack,@function
 .Lswap_stack:
     pushq %rbp

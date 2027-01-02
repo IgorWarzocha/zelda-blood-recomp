@@ -1,8 +1,5 @@
 namespace guest_lift
 
-// Packed integer vector ALU, table lookups, widening/narrowing, shifts, and reductions.
-// Mirrors `lifter/src/native/vector_int_emit.rs`.
-
 pub fn lane_shuffle(s: LlvmShard, a: u64, b: u64, mask: [i32; 16], out_ty: u64) -> u64 needs { llvm_sys.LlvmRaw } {
     let ab = llvm_sys.LlvmRaw.bitcast(s.b, a, s.ty_v16i8)
     let bb = llvm_sys.LlvmRaw.bitcast(s.b, b, s.ty_v16i8)
@@ -12,8 +9,7 @@ pub fn lane_shuffle(s: LlvmShard, a: u64, b: u64, mask: [i32; 16], out_ty: u64) 
 }
 
 fn pshufb(s: LlvmShard, row: u64, keys: u64) -> u64 needs { llvm_sys.LlvmRaw } {
-    // x86 PSHUFB zeros a byte when bit 7 of its index is set, and masks low 4 bits otherwise.
-    // ARM TBL zeros a byte whenever the unsigned index >= 16.
+    // PSHUFB zeroes only when bit 7 is set, but TBL zeroes for any index >= 16.
     let ge16 = llvm_sys.LlvmRaw.icmp(s.b, llvm_sys.ICMP_UGE, keys, s.const_splat_int(s.ty_v16i8, 16u64))
     let hi_bit = llvm_sys.LlvmRaw.select(s.b, ge16, s.const_splat_int(s.ty_v16i8, 0x80u64), keys)
     let empty_ov: [u64; 0] = []
@@ -98,7 +94,6 @@ fn extend_low_lanes(s: LlvmShard, x: u64, to_ty: u64, unsigned: bool) -> u64 nee
         let n = llvm_sys.LlvmRaw.vec_len(to_ty)
         let mask: [i32; 8] = [0, 1, 2, 3, 4, 5, 6, 7]
         let mv = llvm_sys.LlvmRaw.const_vec_i32(s.ctx, mask)
-        // Only take `n` elements by slicing to correct length
         let lo = if n == 8u32 {
             llvm_sys.LlvmRaw.shuffle_vec(s.b, x, llvm_sys.LlvmRaw.undef(from_ty), mv)
         } else if n == 4u32 {
@@ -261,7 +256,6 @@ fn sat_shift_vec(s: LlvmShard, val: u64, amount: u8, in_u: bool, out_u: bool) ->
     let res = bit_select(s, over, upper_res, shifted)
     if out_u { return res }
     let min_bits: u64 = 0x8000_0000_0000_0000u64 >> (64u64 - width)
-    // Sign-extend minimum within lane width using arithmetic right shift on i64.
     let min_s = ((0x8000_0000_0000_0000u64.to_i64()) >> (64i64 - width.to_i64())).to_u64()
     let low_lim = (min_s.to_i64() >> amt.to_i64()).to_u64()
     let _ = min_bits

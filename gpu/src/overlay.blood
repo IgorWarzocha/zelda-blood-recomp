@@ -1,9 +1,6 @@
 namespace gpu
 
-// The player interface, drawn over the finished picture.
-
-/// Pixels as wide and high as they are meant to look, four bytes each, and
-/// where in the window they go. A new `version` means new pixels.
+/// Pixels are reused while `version` is unchanged.
 pub struct OverlayPixels {
     pub version: u64
     pub x: u32
@@ -13,11 +10,9 @@ pub struct OverlayPixels {
     pub rgba: Vec<u8>
 }
 
-/// What is on the card for the current window format.
 struct Overlay {
     plan: HeapPlan
     pipeline: u64
-    /// Format of the window it draws to.
     target: u32
     image: Image
     binding: HeapBinding
@@ -72,7 +67,6 @@ priv fn overlay_pipeline(
     create_graphics(g.device, plan, .None, recipe, [vertex, fragment], PipelineOptions {}, mut g.arena)?
 }
 
-/// Upload new pixels, or make everything again for another size or window.
 fn Overlay.prepare(
     move old: Option<Overlay>,
     mut g: Gpu,
@@ -145,7 +139,6 @@ priv fn Overlay.upload(
     o.image.order(command, COPY_WRITE, sampled, general, general, mut g.arena)
 }
 
-/// Draw over `view`, which must be laid out as a colour attachment.
 fn Overlay.draw(
     o: Overlay,
     mut g: Gpu,

@@ -1,11 +1,5 @@
 namespace ampere_spirv
 
-// Directed multiply, fused multiply-add, varying interpolation and wide
-// integer multiply. Mirrors Rust `emit/alu/directed_mul.rs`,
-// `emit/alu/fma_rtz.rs`, `emit/interpolation.rs` and
-// `emit/native/addressing.rs`.
-
-/// One factor split into its integer parts and classes.
 @derive(Copy)
 struct Factor {
     mantissa: u32
@@ -22,7 +16,6 @@ struct RoundedProduct {
     rounded: u32
 }
 
-/// Constants shared by both factors, allocated in declaration order.
 @derive(Copy)
 struct FloatFields {
     magnitude: u32
@@ -37,7 +30,7 @@ priv fn Gen.split_factor(mut g: Gen, bits: u32, fields: FloatFields, flush: bool
     let raw = g.module.result(OP_SHIFT_RIGHT_LOGICAL, g.uint_ty, [abs, fields.shift])
     let subnormal = g.module.result(OP_I_EQUAL, g.bool_ty, [raw, g.zero])
     let fraction = g.module.result(OP_BITWISE_AND, g.uint_ty, [abs, fields.fraction])
-    // With flushing, exponent-zero products are discarded by the caller.
+    // With flushing, subnormal factors count as zero and the caller discards the product.
     let implicit = if flush { fields.hidden } else { g.module.select(g.uint_ty, subnormal, g.zero, fields.hidden) }
     let mantissa = g.module.result(OP_BITWISE_OR, g.uint_ty, [fraction, implicit])
     let exponent = g.module.select(g.uint_ty, subnormal, g.one, raw)
@@ -47,7 +40,7 @@ priv fn Gen.split_factor(mut g: Gen, bits: u32, fields: FloatFields, flush: bool
     Factor { mantissa, exponent, zero, special, nan }
 }
 
-/// Whether the product rounds away from zero; zero when it never does.
+/// Zero ID when it never does.
 priv fn Gen.rounds_away(mut g: Gen, round: MultiplyRound, sign: u32) -> u32 {
     match round {
         .Down => g.module.result(OP_I_NOT_EQUAL, g.bool_ty, [sign, g.zero])
@@ -56,8 +49,6 @@ priv fn Gen.rounds_away(mut g: Gen, round: MultiplyRound, sign: u32) -> u32 {
     }
 }
 
-/// Exact 48-bit product through 32-bit halves, truncated to 24 bits. This is
-/// the flushing toward-zero form, which covers all observed directed FMULs.
 priv fn Gen.truncated_product(mut g: Gen, a: Factor, b: Factor, shift23: u32) -> RoundedProduct {
     let product = g.module.result(OP_U_MUL_EXTENDED, g.pair_ty, [a.mantissa, b.mantissa])
     let lo = g.module.extract(g.uint_ty, product, 0)
@@ -103,10 +94,8 @@ priv fn Gen.product_width(mut g: Gen, product: u32, high: u32, thirty_two: u32, 
     g.module.result(OP_I_ADD, g.uint_ty, [top_plus_one, extra])
 }
 
-/// For biased e = max(raw exponent, 1), |a*b| = product * 2^(ea+eb-300) and the
-/// normal biased exponent is ea+eb+width-174. Clamping it to 1 packs subnormals,
-/// whose quantum is 2^-149; the leading significand bit lets an integer add
-/// carry into the exponent.
+/// |a*b| = product * 2^(ea+eb-300); the biased exponent is ea+eb+width-174, clamped to 1 for subnormals.
+/// The kept leading bit carries into the exponent when added to the shifted offset.
 priv fn Gen.rounded_product(mut g: Gen, a: Factor, b: Factor, sign: u32, round: MultiplyRound, flush: bool) -> RoundedProduct {
     let wide_ty = g.native.uint64
     let ma = g.native_widen(a.mantissa)
@@ -125,8 +114,7 @@ priv fn Gen.rounded_product(mut g: Gen, a: Factor, b: Factor, sign: u32, round: 
     let subnormal_bias = g.uconst(151)
     let biased = g.module.result(OP_I_ADD, g.uint_ty, [offset, subnormal_bias])
     let distance = g.module.result(OP_I_SUB, g.uint_ty, [biased, sum])
-    // The product has at most 48 bits, so a clamped shift still yields a zero
-    // quotient and the correct remainder flag.
+    // The product has at most 48 bits, so clamping keeps the result exact.
     let limit = g.uconst(63)
     let shift = g.module.ext(g.uint_ty, g.glsl, GLSL_U_MIN, [distance, limit])
     let quotient = g.module.result(OP_SHIFT_RIGHT_LOGICAL, wide_ty, [product, shift])
@@ -192,7 +180,6 @@ fn Gen.directed_fmul(mut g: Gen, a: Operand, b: Operand, round: MultiplyRound, f
         return g.module.select(g.uint_ty, to_zero, g.zero, clamped)
     }
     let signed = g.module.result(OP_BITWISE_OR, g.uint_ty, [magnitude, sign])
-    // Integer classification avoids host float-control assumptions for NaN.
     g.module.select(g.uint_ty, nan, magnitude_mask, signed)
 }
 
@@ -208,8 +195,6 @@ fn Gen.fma_rtz(mut g: Gen, a: Operand, b: Operand, c: Operand) -> u32 fails { Er
     let (function, _) = required(g.fma_rtz_helper)
     g.module.call(g.uint_ty, function, [a_bits, b_bits, c_bits])
 }
-
-// --- Interpolation ---
 
 @derive(Copy)
 struct Qualifiers {
@@ -290,8 +275,7 @@ fn Gen.read_interpolated_attr(mut g: Gen, stage: Stage, address: u32, flat: bool
     if !(slot is .User { .. }) || g.interpolation_mode(slot) != 2 {
         return value
     }
-    // Vulkan supplies the divided varying; IPA.PASS exposes its numerator. The
-    // guest applies its own reciprocal-W multiplication afterwards.
+    // Vulkan supplies the divided varying; IPA.PASS expects the numerator, which the guest divides itself.
     let w_bits = g.read_attr(stage, 0x7c, true)?
     let reciprocal_w = g.bitcast(g.float_ty, w_bits)
     let varying = g.bitcast(g.float_ty, value)
@@ -299,9 +283,7 @@ fn Gen.read_interpolated_attr(mut g: Gen, stage: Stage, address: u32, flat: bool
     g.bitcast(g.uint_ty, product)
 }
 
-// --- Integer multiply-add ---
-
-/// IMAD sources: factor, addend and the addend's high word.
+/// [factor, addend, addend high word]
 priv fn Gen.imad_sources(mut g: Gen, word: Word, uniform: bool, pair: bool) -> [u32; 3] fails { Error } {
     let op = word.opcode()
     if uniform {
@@ -384,10 +366,7 @@ fn Gen.native_imad(mut g: Gen, word: Word) -> () fails { Error } {
     }
     let product = g.native_multiply_words(a, b, signed)
     let carry_live = carry_out < 7
-    // .X adds predicate bits 87-90 as a carry-in. WIDE adds it at bit 0 of the
-    // product plus the register pair; HI.X adds source 2 to the high half only.
-    // Splitting the carry-in into a second add would drop the first overflow,
-    // so a live carry-out is the OR of both carries.
+    // HI.X adds both source 2 and the carry-in to the high half.
     let (sum, carry) = g.native_add_words(product, if high && extended { [g.zero, c] } else { [c, sources[2]] }, carry_live)
     if extended {
         let predicate = g.native_address_predicate(word, uniform)

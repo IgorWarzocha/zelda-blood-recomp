@@ -1,14 +1,12 @@
 namespace sdl_sys
 
-// SDL3 subsystem init flags matching `<SDL3/SDL_init.h>`.
 pub const INIT_AUDIO: u32 = 0x0000_0010
 pub const INIT_VIDEO: u32 = 0x0000_0020
 pub const INIT_GAMEPAD: u32 = 0x0000_2000
-// SDL3 window flags matching `<SDL3/SDL_video.h>`.
 pub const WINDOW_INPUT_FOCUS: u64 = 0x0000_0200
 pub const WINDOW_DEFAULT_FLAGS: u64 = 0x1000_2020
 
-// Flat event kind tags matching `csrc/sdl3_shim.c`.
+// Values and record layouts are shared with `csrc/sdl3_shim.c`.
 pub const EVENT_NONE: u32 = 0
 pub const EVENT_QUIT: u32 = 1
 pub const EVENT_KEY_DOWN: u32 = 2
@@ -23,21 +21,18 @@ pub const EVENT_WINDOW_FOCUS_LOST: u32 = 10
 pub const EVENT_WINDOW_CLOSE_REQUESTED: u32 = 11
 pub const EVENT_GAMEPAD_ADDED: u32 = 12
 pub const EVENT_GAMEPAD_REMOVED: u32 = 13
-/// Recoverable SDL3 host failure.
 @derive(Show, Eq)
 pub struct Error {
     pub op: str
     pub message: str
 }
 
-/// Drawable pixel dimensions of a window.
 @repr(C) @derive(Copy, Eq, Show)
 pub struct PixelSize {
     pub width: i32
     pub height: i32
 }
 
-/// Configuration for creating an SDL3 window.
 @repr(C) @derive(Copy, Eq, Show)
 pub struct WindowConfig {
     pub width: i32 = 1280
@@ -45,7 +40,6 @@ pub struct WindowConfig {
     pub flags: u64 = WINDOW_DEFAULT_FLAGS
 }
 
-/// Flat C-ABI event record populated by `zsdl_poll_event`.
 @repr(C) @derive(Eq)
 pub struct ZsdlEvent {
     pub timestamp_ns: u64 = 0
@@ -74,55 +68,50 @@ pub struct ZsdlEvent {
     pub clicks: u8 = 0
 }
 
-/// Linear handle to a live SDL3 window. Must be consumed by `Sdl3.destroy_window`.
 pub linear struct WindowHandle {
     priv raw: u64
     priv id: u32
 }
 
-/// An open gamepad. It stays readable, as disconnected, until it is closed.
+/// Stays valid after disconnection until closed.
 @derive(Copy, Eq)
 pub struct Gamepad {
     raw: u64
 }
 
-/// What a gamepad is and can do.
 @repr(C) @derive(Copy)
 pub struct PadInfo {
-    /// Steam Input's handle, or 0 for the device itself.
+    /// Steam Input handle, or 0.
     pub steam: u64 = 0
     pub vendor: u32 = 0
-    /// SDL's labels of the south, east, west and north buttons, a byte each.
+    /// SDL button labels for south, east, west and north, one byte each from the low end.
     pub labels: u32 = 0
     pub rumbles: u32 = 0
-    /// A Pro Controller or Joy-Con.
     pub is_switch: u32 = 0
-    /// Has a gyroscope and an accelerometer.
+    /// Has both a gyroscope and an accelerometer.
     pub senses: u32 = 0
     pub id: u32 = 0
-    /// Has independent left/right impulse trigger motors.
+    /// Has trigger rumble.
     pub triggers: u32 = 0
     pub _pad: u32 = 0
 }
 
-/// What a gamepad's player does right now.
 @repr(C) @derive(Copy)
 pub struct PadState {
-    /// One bit for each of SDL's buttons.
+    /// One bit per SDL button.
     pub buttons: u32 = 0
     pub connected: u32 = 0
-    /// Left x and y, right x and y, left and right trigger.
+    /// Left x, left y, right x, right y, left trigger, right trigger.
     pub axes: [i32; 6] = [0, 0, 0, 0, 0, 0]
 }
 
-/// In SDL's axes: m/s² and rad/s.
+/// SDL axes, in m/s² and rad/s.
 @repr(C) @derive(Copy)
 pub struct PadMotion {
     pub acceleration: [f32; 3] = [0.0, 0.0, 0.0]
     pub rotation: [f32; 3] = [0.0, 0.0, 0.0]
 }
 
-/// Raw C-ABI bindings to `csrc/sdl3_shim.c`.
 pub extern service Sdl3Raw {
     fn init(flags: u32) -> i32 = "zsdl_init";
     fn quit() = "zsdl_quit";
@@ -155,8 +144,6 @@ pub extern service Sdl3Raw {
     fn hold_mouse(window: u64, on: i32) -> i32 = "zsdl_hold_mouse";
 }
 
-/// High-level SDL3 platform service for windowing, Vulkan surface creation,
-/// input events, gamepads, and audio streams.
 pub service Sdl3 {
     fn init(flags: u32) fails { Error };
     fn quit();
@@ -168,31 +155,27 @@ pub service Sdl3 {
     fn vulkan_create_surface(window: WindowHandle, vk_instance: u64) -> u64 fails { Error };
 
     fn poll_event() -> Option<ZsdlEvent>;
-    /// The next event, waiting at most `ms` milliseconds for one.
     fn wait_event(ms: i32) -> Option<ZsdlEvent> { Sdl3.poll_event() }
-    /// Set before the part of SDL it is about starts.
+    /// Set before the relevant SDL subsystem starts.
     fn set_hint(name: std.ffi.CStr, value: std.ffi.CStr) {}
     fn set_fullscreen(window: WindowHandle, on: bool) fails { Error } {}
     fn window_flags(window: WindowHandle) -> u64 { 0 }
-    /// Make the window this many pixels large, whatever the display's scale.
     fn set_window_pixels(window: WindowHandle, width: i32, height: i32) fails { Error } {}
 
-    /// The gamepads there are; nothing when SDL cannot tell.
     fn gamepads() -> Option<Vec<u32>>;
-    /// A gamepad's GUID, name and, while it is open, its serial number.
+    /// GUID, name and serial. The serial needs an open gamepad.
     fn gamepad_text(id: u32, gamepad: Option<Gamepad>) -> Vec<str>;
     fn open_gamepad(id: u32) -> Option<Gamepad>;
     fn close_gamepad(gamepad: Gamepad);
     fn gamepad_info(gamepad: Gamepad) -> PadInfo;
     fn gamepad_state(gamepad: Gamepad) -> PadState;
-    /// Turn the gyroscope and accelerometer on or off. Whether both did.
+    /// Toggles the gyroscope and accelerometer.
     fn gamepad_sense(gamepad: Gamepad, on: bool) -> bool;
     fn gamepad_motion(gamepad: Gamepad) -> Option<PadMotion>;
-    /// These three say whether the gamepad took it.
     fn gamepad_rumble(gamepad: Gamepad, low: u16, high: u16, ms: u32) -> bool;
     fn gamepad_rumble_triggers(gamepad: Gamepad, left: u16, right: u16, ms: u32) -> bool;
     fn gamepad_effect(gamepad: Gamepad, packet: [u8]) -> bool;
-    /// Keep the mouse in the window, hidden, and report only how far it moves.
+    /// Relative mouse mode.
     fn hold_mouse(window: WindowHandle, on: bool) -> bool;
 }
 
@@ -213,7 +196,6 @@ priv fn raw_fail(op: str) -> Error needs { Sdl3Raw } {
     Error { op: op.clone(), message: read_raw_error() }
 }
 
-/// Production SDL3 layer backed by `libSDL3` through `Sdl3Raw`.
 pub layer Sdl3.Live: Sdl3 needs { Sdl3Raw } {
     fn init(flags: u32) fails { Error } {
         if Sdl3Raw.init(flags) != 0 {

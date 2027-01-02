@@ -1,6 +1,5 @@
 namespace guest_lift
 
-// Data-processing immediate decoder (plain bitfields, no yaxpeax dependency).
 // Adapted from Kirikae 304a1093114f9ddbe268897e2ddb5576676d9b11 (MIT).
 
 @overflow(wrap)

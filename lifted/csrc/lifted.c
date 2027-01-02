@@ -1,8 +1,4 @@
-// The machine boundary between Blood and the lifted game library.
-//
-// Guest code runs on a stack of its own. When it needs the host, the bridge's
-// callback parks that stack and returns to whoever called zg_run, so the host
-// is an ordinary loop and never runs underneath guest frames.
+// Layouts shared with guest_bridge/src/abi.blood and src/lane.blood.
 
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -75,15 +71,13 @@ typedef struct {
     uint32_t version, count;
     const PatchSet *sets;
     uint64_t page;
-    uint32_t scene_set, scene_offset; // version 2
+    uint32_t scene_set, scene_offset;
 } PatchTable;
 
 _Static_assert(sizeof(Cpu) == 1024, "Cpu");
 _Static_assert(sizeof(Reply) == 272, "Reply");
 _Static_assert(offsetof(Call, reply) == 56 && sizeof(Call) == 352, "Call");
 _Static_assert(offsetof(Dispatch, prepare) == 104 && sizeof(Dispatch) == 120, "Dispatch");
-
-// ---- the one loaded library -------------------------------------------------
 
 static struct {
     void *handle;
@@ -124,7 +118,6 @@ static void say(uint8_t *out, size_t cap, const char *text) {
 
 static void watch_crashes(void);
 
-// 0, or -1 with a reason. epoch_ns is where guest time starts.
 int32_t zg_open(const char *path, uint64_t epoch_ns, uint8_t *why, size_t cap) {
     lib.handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (!lib.handle) {
@@ -160,7 +153,6 @@ int32_t zg_open(const char *path, uint64_t epoch_ns, uint8_t *why, size_t cap) {
     return 0;
 }
 
-// The descriptor and the patch table live as long as the process.
 uint64_t zg_describe(void) { return (uint64_t)lib.describe(); }
 uint64_t zg_patch_table(void) { return (uint64_t)lib.patch_table(); }
 int32_t zg_configure_patches(const uint8_t *on, size_t count) { return lib.configure_patches(on, count); }
@@ -170,28 +162,22 @@ size_t zg_text(uint64_t address, uint8_t *out, size_t cap) {
     memcpy(out, text, n);
     return n;
 }
-// The sorted guest addresses the host answers itself. Once, before any lane.
 void zg_answer(const uint64_t *addresses, size_t count) {
     lib.overrides = malloc(count * sizeof(uint64_t) + 1);
     memcpy(lib.overrides, addresses, count * sizeof(uint64_t));
     lib.override_count = count;
 }
-// Every guest thread stops at its next dispatch, spin, service call or poll.
 void zg_stop(uint32_t code) { atomic_store_explicit(&lib.stop, code ? code : 1, memory_order_relaxed); }
-
-// ---- lanes ------------------------------------------------------------------
 
 enum { FINISHED = 0, HOST_CALL = 1, CHECKPOINT = 7, FUSED = 9 };
 
 typedef struct {
-    Cpu cpu; // the registers the host sees; a fiber's are copied in and out
-    // The event the guest is parked on, and the answer it is waiting for.
+    Cpu cpu; // fiber registers are copied in and out
     uint64_t a, b;
     uint32_t tag;
     uint32_t depth;
     Reply reply;
-    // Private to this file.
-    Cpu *live; // null until something ran
+    Cpu *live;
     void *host_sp, *guest_sp;
     uint8_t *stack;
     size_t stack_bytes;
@@ -200,7 +186,7 @@ typedef struct {
 _Static_assert(offsetof(Lane, reply) == 1048 && offsetof(Lane, live) == 1320, "Lane");
 _Static_assert(sizeof(Lane) == 1360, "Lane");
 
-// The registers a call, a service call or a fault report can involve.
+// Scalar registers plus v0 to v7.
 enum { SHARED_BYTES = 512 + 8 * 16 };
 
 void zg_swap(void **save, void *load);
@@ -213,15 +199,14 @@ __asm__(
     "  pop %r15\n  pop %r14\n  pop %r13\n  pop %r12\n  pop %rbx\n  pop %rbp\n"
     "  ret\n"
     ".size zg_swap, .-zg_swap\n"
-    // First arrival on a new stretch of guest stack: r12 lane, r13 call.
+    // r12 lane, r13 call.
     ".p2align 4\n.hidden zg_begin\n.type zg_begin,@function\n"
     "zg_begin:\n"
     "  mov %r12, %rdi\n  mov %r13, %rsi\n  xor %ebp, %ebp\n  call zg_body\n  ud2\n"
     ".size zg_begin, .-zg_begin\n");
 extern char zg_begin[] __attribute__((visibility("hidden")));
 
-// What the thread itself left in `lane->cpu`, kept at the top of its stack
-// while a fiber's registers are there.
+// The thread's own registers, saved at the top of its stack while lane->cpu holds a fiber's.
 typedef struct {
     uint8_t registers[SHARED_BYTES];
     uint64_t kept;
@@ -231,7 +216,6 @@ static Aside *aside(Lane *lane) {
     return (Aside *)(lane->stack + lane->stack_bytes - sizeof(Aside));
 }
 
-// Park the guest on an event and come back with the host's reply.
 static void ask(Lane *lane, Cpu *cpu, uint32_t tag, uint64_t a, uint64_t b, Reply *out) {
     lane->tag = tag;
     lane->a = a;
@@ -265,7 +249,6 @@ static void callback(void *context, Cpu *cpu, uint32_t tag, uint64_t a, uint64_t
         ask(lane, cpu, tag, a, b, out);
         return;
     }
-    // A checkpoint and the host call behind it, as two plain events.
     Dispatch *dispatch = (Dispatch *)a;
     ask(lane, cpu, CHECKPOINT, 0, 0, out);
     if (out->kind != 0) return;
@@ -308,13 +291,12 @@ int32_t zg_lane_open(Lane *lane, uint64_t stack_bytes) {
 
 void zg_lane_close(Lane *lane) { munmap(lane->stack, lane->stack_bytes); }
 
-// Set up a call beneath whatever the guest is parked on. Returns the stack
-// position to give back to zg_end once the call has finished.
+// Pass the result to zg_end_call.
 uint64_t zg_begin_call(Lane *lane, uint64_t entry) {
     uintptr_t outer = (uintptr_t)lane->guest_sp;
     Call *call = (Call *)((outer - 256 - sizeof(Call)) & ~(uintptr_t)63);
     memset(call, 0, sizeof(*call));
-    // Only the outermost call may start on a lane that has moved since.
+    // The lane may have moved since the last outermost call.
     if (lane->depth == 0) lane->live = &lane->cpu;
     if (lane->live != &lane->cpu) memcpy(lane->live, &lane->cpu, SHARED_BYTES);
     call->cpu = lane->live;
@@ -326,7 +308,7 @@ uint64_t zg_begin_call(Lane *lane, uint64_t entry) {
     call->callback = callback;
     call->ticks = zg_ticks;
     call->tick_hz = tick_hz;
-    // r15 r14 r13 r12 rbx rbp, then where to go; zg_begin starts 16-aligned.
+    // zg_swap frame. The pad leaves rsp 8 mod 16 on entry to zg_begin.
     uint64_t *sp = (uint64_t *)call - 9;
     sp[0] = 0;
     sp[1] = 0;
@@ -346,24 +328,18 @@ void zg_end_call(Lane *lane, uint64_t outer) {
     lane->depth -= 1;
 }
 
-// The lane whose guest is on this host thread right now.
 static __thread Lane *volatile running;
 
-// Run the guest until it finishes or needs something.
 void zg_run(Lane *lane) {
     running = lane;
     zg_swap(&lane->host_sp, lane->guest_sp);
     running = NULL;
 }
 
-// ---- crashes ----------------------------------------------------------------
-
 static const int CRASHES[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE};
 static struct sigaction before[4];
 
-// Say what there is to know, then leave it to whoever handled it before. The
-// guest's registers may be a few instructions old: lifted code keeps some of
-// them to itself between calls. The host's frames name the guest function.
+// Guest registers may be stale, since lifted code holds them between calls.
 static void crashed(int number, siginfo_t *info, void *context) {
     static _Atomic uint32_t taken;
     int i = 0;
@@ -381,19 +357,17 @@ static void crashed(int number, siginfo_t *info, void *context) {
     }
     sigaction(number, &before[i], NULL);
     if (before[i].sa_flags & SA_SIGINFO) before[i].sa_sigaction(number, info, context);
-    // Otherwise the same instruction fails again and reaches the old handler.
+    // Otherwise the fault repeats and reaches the previous handler.
 }
 
 static void watch_crashes(void) {
-    // The first use loads a library, which a crash is no time for.
+    // The first backtrace loads a library, which is unsafe in a signal handler.
     void *frame[1];
     backtrace(frame, 1);
     struct sigaction action = {.sa_sigaction = crashed, .sa_flags = SA_SIGINFO | SA_ONSTACK};
     sigemptyset(&action.sa_mask);
     for (int i = 0; i < 4; i++) sigaction(CRASHES[i], &action, &before[i]);
 }
-
-// ---- fibers -----------------------------------------------------------------
 
 typedef struct {
     uint64_t address, entry, argument, stack, size;

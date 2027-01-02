@@ -1,47 +1,34 @@
 namespace gpu
 
-// The DMA-BUFs through which the card sees the game's memory.
-//
-// RADV lists every imported buffer in every submission, and the kernel walks
-// that list each time. So chunks are still imported one by one when first
-// needed, but a background thread later packs many of them into one import.
-// Both imports hold the very same pages of the memfd.
+// RADV lists every import in every submission, so small imports are later merged into large ones over the same memfd pages.
 
-/// Chunks one import holds at most: 256 MiB.
 const IMPORT_CHUNKS: u64 = 32
-/// What fits udmabuf's default limit of 64 MiB.
+/// Fits udmabuf's default 64 MiB limit.
 const IMPORT_FALLBACK: u64 = 8
-/// Imports worth folding together at once.
 const MERGE_MANY: u64 = 12
-/// Fewer will do once no new chunk has come for this many looks.
+/// Enough imports to merge once `MERGE_QUIET` calls pass without change.
 const MERGE_FEW: u64 = 4
 const MERGE_QUIET: u64 = 600
-/// Looks a finished merge waits for an idle card before it makes it idle.
+/// Calls a finished merge waits for an idle GPU before blocking.
 const MERGE_PATIENCE: u64 = 3000
 
 struct Import {
-    /// Zero when this entry is unused.
     raw: u64
-    /// In the order they lie in the import.
     chunks: Vec<u64>
-    /// How many of them are bound.
     live: u64
 }
 
-/// An import to free once `after` is reached, and the chunks whose export
-/// lease ends with it.
+/// `release` holds the chunks whose export lease ends with this import.
 struct Retired {
     raw: u64
     release: Vec<u64>
     after: u64
 }
 
-/// Which import holds each chunk.
 struct Imports {
     all: Vec<Import>
-    /// Entry of `all` plus one, or zero.
+    /// Index into `all` plus one, or 0.
     owner: Vec<u64>
-    /// Where the chunk starts inside its import.
     within: Vec<u64>
 }
 
@@ -49,7 +36,6 @@ fn Imports.new(count: u64) -> Imports {
     Imports { all: [], owner: Vec.filled(count, 0), within: Vec.filled(count, 0) }
 }
 
-/// Take in an import whose chunks are all bound.
 fn Imports.add(mut s: Imports, raw: u64, move chunks: Vec<u64>) {
     let at = s.all.len()
     for i in 0..s.all.len() {
@@ -66,7 +52,6 @@ fn Imports.add(mut s: Imports, raw: u64, move chunks: Vec<u64>) {
     if at == s.all.len() { s.all.push(move entry) } else { s.all[at] = move entry }
 }
 
-/// Bind a chunk its import still holds. Zero when none does.
 fn Imports.revive(mut s: Imports, chunk: u64) -> u64 {
     if s.owner[chunk] == 0 { return 0 }
     let at = s.owner[chunk] - 1
@@ -74,7 +59,6 @@ fn Imports.revive(mut s: Imports, chunk: u64) -> u64 {
     s.all[at].raw
 }
 
-/// Unbind a chunk. The last one out takes the import with it.
 fn Imports.drop(mut s: Imports, chunk: u64, after: u64) -> Option<Retired> {
     let at = s.owner[chunk] - 1
     s.all[at].live -= 1
@@ -100,8 +84,6 @@ priv fn Import.is_loose(e: Import, limit: u64) -> bool {
     e.raw != 0 && (e.live * 2 <= limit || e.live * 2 <= e.chunks.len())
 }
 
-/// The live chunks, in order, of loose imports that fit one import together.
-/// Empty when fewer than `least` imports qualify.
 fn Imports.loose(s: Imports, bound: [u64], limit: u64, least: u64) -> Vec<u64> {
     let picked: Vec<u64> = []
     let taken: u64 = 0
@@ -119,8 +101,7 @@ fn Imports.loose(s: Imports, bound: [u64], limit: u64, least: u64) -> Vec<u64> {
     picked
 }
 
-/// Move `chunks`, every live chunk of their imports, into the import `raw`.
-/// Returns the imports left behind.
+/// `chunks` must include every live chunk of their imports.
 fn Imports.merge(mut s: Imports, raw: u64, move chunks: Vec<u64>, after: u64) -> Vec<Retired> {
     let old: Vec<Retired> = []
     for c in chunks {
@@ -166,18 +147,17 @@ test "merging keeps live leases and ends dead ones" {
     assert(s.loose(bound, 4, 1).is_empty())
 }
 
-/// Work for the background thread.
 pub struct ImportJob {
-    /// The import to free, or zero to make one of `chunks`.
+    /// Import to free, or 0 to build one from `chunks`.
     raw: u64
     chunks: Vec<u64>
 }
 
 pub struct ImportDesk {
-    /// Chunks whose last import is being freed.
+    /// Chunks awaiting release of their last import.
     indices: Vec<u64>
     waiters: Vec<(u64, std.sync.Sink<()>)>
-    /// The import made for a merge: `Some(0)` when that failed.
+    /// `Some(0)` when the merge failed.
     made: Option<u64>
 }
 
@@ -195,7 +175,6 @@ fn chunk_bytes(total: u64, index: u64) -> u64 {
     std.num.min(SHARED_BYTES, total - index * SHARED_BYTES)
 }
 
-/// Imported memory must be coherent. Prefer types the processor reads quickly.
 priv fn import_kind(allocator: Allocator, allowed: u32) -> u32 fails { Error } {
     let types = allowed & allocator.system_types
     let cached = types & allocator.cached_types
@@ -208,7 +187,7 @@ priv fn import_kind(allocator: Allocator, allowed: u32) -> u32 fails { Error } {
     types.trailing_zeros()
 }
 
-/// One import of `chunks`, packed in the order given. Their leases are held.
+/// Export leases for `chunks` must already be held.
 fn import_chunks(
     device: u64,
     allocator: Allocator,
@@ -261,7 +240,7 @@ fn import_chunks(
         succeed(vulkan_sys.VulkanRaw.allocate_memory(device, info.put(mut a), 0, out), "vkAllocateMemory for the game's memory")?
         a.read_u64(out)
     } catch {
-        // Only a successful import takes the descriptor.
+        // Vulkan takes ownership of the fd only on success.
         e => {
             vulkan_sys.Udmabuf.close_fd(fd)
             fail e
@@ -269,13 +248,11 @@ fn import_chunks(
     }
 }
 
-/// Fewer chunks to try after `count` could not be imported together.
 fn fewer_chunks(count: u64) -> u64 {
     if count > IMPORT_FALLBACK { IMPORT_FALLBACK } else { 1 }
 }
 
-/// Frees retired imports and builds merged ones off the render thread. A
-/// chunk's lease ends only after its last import is freed.
+/// A chunk's lease ends only after its last import is freed.
 pub fn run_importer(
     device: Device,
     allocator: Allocator,
@@ -310,13 +287,11 @@ pub fn run_importer(
     }
 }
 
-/// A merge under way.
 struct Merge {
-    /// Empty when there is none.
     chunks: Vec<u64>
-    /// The finished import, or zero while it is being made.
+    /// 0 while still being built.
     raw: u64
     waited: u64
-    /// A chunk it left out is wanted again.
+    /// A chunk the merge left out was revived.
     stale: bool
 }

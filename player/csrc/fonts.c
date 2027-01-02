@@ -1,5 +1,3 @@
-// The interface's letters, drawn ahead of time (assets/NOTICE).
-
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -22,7 +20,6 @@ static const struct {
     size_t size;
 } fonts[] = {{small, sizeof small}, {medium, sizeof medium}, {large, sizeof large}, {huge, sizeof huge}};
 
-// Copies font `which` to `out`; gives its size.
 uint64_t zply_font(uint32_t which, uint8_t *out, size_t room) {
     if (which >= sizeof fonts / sizeof *fonts) return 0;
     if (fonts[which].size <= room) memcpy(out, fonts[which].data, fonts[which].size);

@@ -1,11 +1,5 @@
 namespace gpu
 
-// ASTC textures, which this card cannot read. They are decoded straight from
-// the game's tiled memory and kept as BC7, a quarter the size of plain colour.
-//
-// The game's memory always holds the texture itself, so any part can be
-// decoded again. Something that changes the image has to write there instead.
-
 @derive(Copy)
 priv struct Decode {
     image: u64
@@ -13,7 +7,6 @@ priv struct Decode {
     low: u64
     high: u64
     raw: u64
-    /// Where in scratch the colours go.
     pixels: u64
     blocks: Option<u64>
     words: [u32; 16]
@@ -34,17 +27,14 @@ pub struct AstcDecoder {
     scratch_gfx: [u64; 2]
     scratch_slot: u64
     used: u64
-    /// Scratch bytes recorded since the last submission (all / sync fallback).
     recorded: u64
     sync_recorded: u64
     arena: vulkan_sys.CallArena
     jobs: Vec<Decode>
-    /// Fresh images awaiting `UNDEFINED -> GENERAL` before their first copy.
     inits: Vec<ImageInit>
-    /// Images written by the most recent async batch (to order split mips and back-to-back updates).
+    /// Images written by the latest async batch, which the next must wait for if shared.
     prev_images: Vec<u64>
     prev_images_value: u64
-    /// Dedicated compute queue handle (zero when async offload is unavailable).
     compute_queue: u64
     async_pool: u64
     async_cbs: Vec<u64>
@@ -52,17 +42,14 @@ pub struct AstcDecoder {
     async_slot: u64
     async_timeline: Timeline
     async_completed: u64
-    /// Latest sparse-bind timeline wait for `GuestMemory`, waited GPU-side until complete.
     bound_wait: Option<Wait>
     bound_completed: u64
-    /// Every job currently in `d.jobs` is eligible for async compute.
     batch_async: bool
-    /// Latest graphics timeline value that non-blank images in `d.jobs` must wait for.
+    /// Graphics timeline value the queued async jobs must wait for.
     batch_dep_gfx: u64
-    /// Images that fell back to the graphics queue since the last submission.
+    /// Images decoded on the graphics queue since the last submission.
     gfx_images: Vec<u64>
-    /// In-flight graphics-queue writes to guest memory `(low, high, submit_val)`
-    /// so async compute orders behind overlapping GPU writes without global lockstep.
+    /// In-flight graphics writes to guest memory: (low, high, submission).
     gpu_writes: Vec<(u64, u64, u64)>
     stats_enabled: bool
     async_batches: u64
@@ -73,11 +60,9 @@ pub struct AstcDecoder {
 }
 
 priv const ASTC_SCRATCH: u64 = 64 << 20
-/// Decoded colours one job may take. With its blocks it always fits.
 priv const ASTC_PIECE: u64 = 32 << 20
 priv const ASYNC_SLOTS: u64 = 32
 
-/// Snapshot of ASTC decode activity counters for capture telemetry.
 @derive(Copy, Eq)
 pub struct AstcStats {
     pub async_batches: u64 = 0
@@ -95,10 +80,7 @@ pub fn AstcDecoder.stats(d: AstcDecoder) -> AstcStats {
     }
 }
 
-/// Unquantization lookup table for `astc_decode.comp` (298 u32s: byte offsets
-/// for weight rows QUANT_2..QUANT_32, colour rows QUANT_6..QUANT_256, and the
-/// packed unquantization bytes). Kept in a single readonly device buffer so the
-/// shader has zero per-thread Function scratch copies.
+/// Layout read by `astc_decode.comp`: byte offsets of 12 weight rows and 16 colour rows, then the packed bytes.
 priv const ASTC_TAB: [u32; 298] = [
     0x70, 0x72, 0x75, 0x79, 0x7e, 0x84, 0x8c, 0x96,
     0xa2, 0xb2, 0xc6, 0xde, 0x100, 0x106, 0x10e, 0x118,
@@ -144,7 +126,6 @@ pub fn is_astc(format: u32) -> bool {
     format >= vulkan_sys.VK_FORMAT_ASTC_4x4_UNORM_BLOCK && format <= vulkan_sys.VK_FORMAT_ASTC_12x12_SRGB_BLOCK
 }
 
-/// The format to give an image that holds a decoded ASTC texture.
 pub fn astc_target(device: Device, format: u32, usage: u32) -> u32 {
     let srgb = (format - vulkan_sys.VK_FORMAT_ASTC_4x4_UNORM_BLOCK) % 2 != 0
     let written = usage & (vulkan_sys.VK_IMAGE_USAGE_STORAGE_BIT | vulkan_sys.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) != 0
@@ -269,8 +250,6 @@ pub fn AstcDecoder.is_async(d: AstcDecoder) -> bool {
     d.compute_queue != 0
 }
 
-/// Record the latest `GuestMemory` sparse-bind timeline wait so async compute
-/// batches wait GPU-side until newly shared chunks are bound.
 pub fn AstcDecoder.set_bound_wait(mut d: AstcDecoder, wait: Option<Wait>) {
     d.bound_wait = wait
 }
@@ -283,8 +262,6 @@ pub fn AstcDecoder.sync_recorded_bytes(d: AstcDecoder) -> u64 {
     d.sync_recorded
 }
 
-/// Record a graphics-queue write to `place..place+bytes` at submission `upcoming`
-/// so async compute orders behind overlapping GPU writes without global lockstep.
 pub fn AstcDecoder.note_gpu_write(mut d: AstcDecoder, place: u64, bytes: u64, upcoming: u64) {
     if d.compute_queue == 0 || bytes == 0 || place < GUEST_PLACE {
         return
@@ -301,7 +278,6 @@ pub fn AstcDecoder.note_gpu_write(mut d: AstcDecoder, place: u64, bytes: u64, up
     d.gpu_writes.push((place, hi, upcoming))
 }
 
-/// Only the async path tracks graphics writes across submissions.
 pub fn AstcDecoder.unwritten(d: AstcDecoder, place: u64, bytes: u64) -> bool {
     if !d.is_async() { return false }
     for (lo, hi, _) in d.gpu_writes {
@@ -352,16 +328,12 @@ pub fn AstcDecoder.retire(
     }
 }
 
-/// Texels in both a 4x4 block and one this long.
 priv fn common(block: u32) -> u32 {
     if block % 4 == 0 { block } else if block % 2 == 0 { block * 2 } else { block * 4 }
 }
 
-/// Queue decoding part of the tiled texture that `memory` holds into `image`, made with `astc_target`.
-/// When `async_ok` is true and a dedicated compute queue exists, the batch may run asynchronously;
-/// `init` marks a whole fresh image whose `UNDEFINED -> GENERAL` transition was deferred to this batch,
-/// and `dep_gfx` is the latest submitted graphics timeline value that a non-blank image must wait for.
-/// Call `run` before recording anything that depends on it.
+/// `init` defers the fresh image's first layout transition to this batch.
+/// Call `run` before recording anything that depends on the result.
 pub fn AstcDecoder.add(
     mut d: AstcDecoder,
     mut g: Gpu,
@@ -402,7 +374,6 @@ pub fn AstcDecoder.add(
             d.inits.push(ImageInit { raw: image.raw, range: image.whole() })
         }
     }
-    // The blocks written back must be whole, whatever the size of those read.
     let area = part
     if packed {
         let right = std.num.max(image.width >> part.level, 1)
@@ -519,7 +490,6 @@ priv fn AstcDecoder.record_work(
     mut a: vulkan_sys.CallArena
 ) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory } {
     let compute = vulkan_sys.VK_PIPELINE_BIND_POINT_COMPUTE
-    // Scratch is reused from here on, so earlier users must be done with it.
     let scratch_prev = Use {
         stages: COMPUTE_BOTH.stages | COPY_READ.stages
         access: COMPUTE_BOTH.access | COPY_READ.access
@@ -529,7 +499,7 @@ priv fn AstcDecoder.record_work(
     for j in d.jobs {
         push_words(command, 0, j.words, mut a)
         push_addresses(command, 64, [j.raw, scratch.address + j.pixels, d.table.address], mut a)
-        // Small blocks share a group of 64.
+        // Must match `bpw` in `astc_decode.comp`.
         let shared_blocks = std.num.max(64 / (j.words[11] * j.words[12]), 1)
         vulkan_sys.VulkanRaw.cmd_dispatch(
             command, (j.words[13] + shared_blocks - 1) / shared_blocks,
@@ -679,7 +649,7 @@ priv fn AstcDecoder.run_async(
     }
 }
 
-/// Record every queued decode. No render pass may be open.
+/// No render pass may be open.
 pub fn AstcDecoder.run(
     mut d: AstcDecoder,
     mut g: Gpu,

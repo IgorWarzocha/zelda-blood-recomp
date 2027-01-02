@@ -1,5 +1,4 @@
 #version 450
-// CLASS 0 float, 1 unsigned, 2 signed. The attachment format selects the class.
 layout(push_constant) uniform ClearColor {
 #if CLASS == 1
     uvec4 value;

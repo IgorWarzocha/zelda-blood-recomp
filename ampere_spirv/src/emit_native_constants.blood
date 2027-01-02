@@ -118,9 +118,7 @@ fn Gen.native_cbuf_bounds(mut g: Gen, size: u32, byte: u32, bytes: u32) -> Bound
     Bounds { valid, aligned }
 }
 
-/// Called only after full read qualification failed. Compatibility zero is
-/// therefore an extent failure of a present, aligned user uniform; missing
-/// owners, empty descriptors and driver/source banks retain their fault.
+/// Only for failed reads: out-of-range reads of a present, aligned user bank yield zero.
 fn Gen.native_cbuf_zero_bound(mut g: Gen, bank: u32, size: u32, bounds: Bounds) -> u32 {
     let end = g.native.user_cbuf_end
     if (end <= 3 || bounds.aligned == g.false_id) {

@@ -1,17 +1,11 @@
 namespace input
 
-// Everything the player does, as one controller for the game.
-
-/// A stick held further than this counts as a direction in menus.
+/// Stick deflection that counts as a direction in menus.
 const DIRECTION: i32 = 16384
-/// The mouse turns the camera by how far it went over at least this long.
 const MOUSE_SLICE_NS: u64 = 4_000_000
 const MOUSE_STILL_NS: u64 = 100_000_000
-/// Holding the gamepad Share / Capture button this long toggles video recording;
-/// releasing sooner takes a screenshot.
 const CAPTURE_HOLD_NS: u64 = 400_000_000
 
-/// Host-level shortcut actions requested from gamepad chords or the Share button.
 @derive(Copy, Eq)
 pub struct Wishes {
     pub menu: bool = false
@@ -20,13 +14,11 @@ pub struct Wishes {
     pub toggle_recording: bool = false
 }
 
-/// Whether the game gets what the player does.
 @derive(Copy, Eq)
 enum Gate {
     Open
-    /// A menu has it.
     Shut
-    /// Open again once the player let go of everything.
+    /// Opens once every button is released.
     Opening
 }
 
@@ -34,13 +26,13 @@ pub struct Player {
     pub options: Options
     pub keys: Keys
     pub pad: Option<PadNow>
-    /// There is a gamepad with a gyroscope.
+    /// Whether a gyroscope is available.
     pub can_feel: bool
     pub motion: MotionFusion
     pub rumble: Rumble
     route: Route
     gate: Gate
-    /// Mouse buttons held since before the window had the mouse.
+    /// Mouse buttons already held when the window captured the mouse.
     stale: Vec<bool>
     camera: Stick
     camera_at: u64
@@ -78,8 +70,6 @@ pub fn Player.new(options: Options, move route: Route) -> Player {
     }
 }
 
-/// Update the live gamepad snapshot and detect Share/Capture tap (screenshot)
-/// vs hold (toggle video recording) on the window poll cadence.
 pub fn Player.set_pad(mut p: Player, move pad: Option<PadNow>, now: u64) {
     let held = match pad {
         .Some(current) => current.capture
@@ -112,7 +102,6 @@ pub fn Player.heed(mut p: Player, event: sdl_sys.ZsdlEvent) {
     p.keys.heed(event)
 }
 
-/// Whether the window should hold the mouse.
 pub fn Player.wants_mouse(p: Player) -> bool {
     p.keys.focused && p.keys.hold == .Playing && p.gate != .Shut && p.options.mouse_speed > 0.0
 }
@@ -122,7 +111,7 @@ pub fn Player.has_mouse(mut p: Player, held: bool) {
     p.keys.holds_mouse = held
     p.keys.moved = (0.0, 0.0)
     p.camera = Stick.neutral()
-    // The click that gave the window the mouse is not for the game.
+    // Hide the click that captured the mouse from the game.
     for key in MOUSE_KEYS { p.stale[key.to_u64()] = held && p.keys.is_down(key) }
 }
 
@@ -134,13 +123,11 @@ pub fn Player.feel(mut p: Player, felt: sdl_sys.PadMotion, now: u64) {
     p.motion.feed(axes.acc_g, axes.gyro_rad_s, now)
 }
 
-/// Give what the player does to a menu, or back to the game.
 pub fn Player.open_menu(mut p: Player, open: bool) {
     p.gate = if open { .Shut } else { .Opening }
     if !open { p.keys.hold = .Playing }
 }
 
-/// Host-level actions requested by gamepad chords or the Share button since the last poll.
 pub fn Player.take_wishes(mut p: Player) -> Wishes {
     let wishes = Wishes {
         menu: p.menu_asked,
@@ -155,7 +142,6 @@ pub fn Player.take_wishes(mut p: Player) -> Wishes {
     wishes
 }
 
-/// The controller as the game sees it.
 pub fn Player.sample(mut p: Player, now: u64, frames: u64) -> Sample needs { std.sys.Fs, std.sys.Stdio } {
     if p.route.owns() { return p.route.follow(now, frames) }
     let s = p.gather(now)
@@ -168,7 +154,6 @@ pub fn Player.sample(mut p: Player, now: u64, frames: u64) -> Sample needs { std
     }
 }
 
-/// The controller for a menu, where the sticks press directions.
 pub fn Player.sample_menu(mut p: Player, now: u64) -> Sample needs { std.sys.Fs } {
     if p.route.owns() { return Sample.neutral() }
     let s = p.gather(now)
@@ -176,14 +161,12 @@ pub fn Player.sample_menu(mut p: Player, now: u64) -> Sample needs { std.sys.Fs 
     s
 }
 
-/// Raw unremapped gamepad state for host menu navigation and interactive button
-/// rebinding: `(down_by_pad_id, left_stick, east_is_a)`.
+/// Returns (down by PadId, left stick, east_is_a).
 pub fn Player.raw_pad(p: Player) -> Option<(Vec<bool>, Stick, bool)> {
     let .Some(pad) = p.pad else { return .None }
     .Some((pad.down.clone(), pad_stick(pad.left.x, pad.left.y, p.options.dead_zone), pad.east_is_a))
 }
 
-/// Left, up, right and down, from the lowest bit.
 fn directions(s: Stick) -> u64 {
     let bits: u64 = 0
     if s.x < -DIRECTION { bits |= 1 }
@@ -213,7 +196,6 @@ fn Player.gather(mut p: Player, now: u64) -> Sample needs { std.sys.Fs } {
     s
 }
 
-/// The mouse's buttons count only while the window holds the mouse.
 fn Player.keys_for_game(mut p: Player) -> Vec<bool> {
     let down = p.keys.down.clone()
     for key in MOUSE_KEYS {
@@ -224,7 +206,6 @@ fn Player.keys_for_game(mut p: Player) -> Vec<bool> {
     down
 }
 
-/// The right stick for how the mouse moved.
 fn Player.look_around(mut p: Player, now: u64) -> Stick {
     if !p.keys.holds_mouse { return Stick.neutral() }
     let since = now.saturating_sub(p.camera_at)
@@ -244,7 +225,7 @@ fn reach(s: Stick) -> i64 {
     s.x.to_i64() * s.x.to_i64() + s.y.to_i64() * s.y.to_i64()
 }
 
-/// Set how a side of the controller vibrates: 0 is the left one.
+/// Side 0 is left.
 pub fn Player.vibrate(mut p: Player, side: u64, wanted: Vibration, now: u64) {
     p.rumble.set(side, wanted, now, p.options)
 }
@@ -279,13 +260,11 @@ test "gamepad Share tap triggers screenshot and Share hold toggles recording onc
             east_is_a: false,
             capture: false
         }
-        // Short tap (150ms) -> screenshot on release, no recording toggle.
         p.set_pad(.Some(pad_down.clone()), 1_000_000_000)
         assert p.take_wishes() == Wishes {}
         p.set_pad(.Some(pad_up.clone()), 1_150_000_000)
         assert p.take_wishes() == Wishes { screenshot: true }
 
-        // Long hold (450ms) -> recording toggle fires while held, release does not screenshot.
         p.set_pad(.Some(pad_down.clone()), 2_000_000_000)
         assert p.take_wishes() == Wishes {}
         p.set_pad(.Some(pad_down.clone()), 2_450_000_000)

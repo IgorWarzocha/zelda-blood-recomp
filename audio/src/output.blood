@@ -1,34 +1,27 @@
 namespace audio
 
-// Sound to the speakers, and the pace they set: the game mixes the next frame
-// when they are about to need it. Without speakers the clock sets the pace.
+// The speakers set the pace. Without them, or while they stall, the clock does.
 
 const SECOND_NS: u64 = 1_000_000_000
-/// Later than this, frames that were due are forgotten.
+/// Missed blocks older than this are dropped.
 const LATE_NS: u64 = 100_000_000
-/// How much sound should be waiting for the speakers, in milliseconds.
 const AHEAD_MS: u64 = 20
-/// Speakers that take nothing for this long do not set the pace.
+/// Minimum time without consumption before the speakers stop setting the pace.
 const STALL_NS: u64 = 50_000_000
 
 pub struct Output {
     sound: Option<sdl_sys.Sound>
     rate: u64
-    /// Frames of sound made at a time.
+    /// Frames per mix. period, target and queued are in frames too.
     block: i64
-    /// Frames the speakers take at a time.
     period: i64
-    /// Frames that should be waiting for them.
     target: i64
-    /// Frames that were waiting when last looked.
     queued: i64
-    /// When the speakers last took some.
     taken_at: u64
-    /// When the next block is due.
+    /// Nanosecond deadline for the next block.
     next: u64
 }
 
-/// `silent` is for a game nobody should hear.
 pub fn Output.open(rate: u64, block: u64, silent: bool, now: u64) -> Output needs { sdl_sys.SoundRaw, std.sys.Stdio } {
     let o = Output {
         sound: .None, rate, block: block.to_i64(), period: block.to_i64(), target: 0, queued: 0, taken_at: now, next: now
@@ -53,18 +46,17 @@ pub fn Output.close(o: Output) needs { sdl_sys.SoundRaw } {
 
 pub fn Output.play(mut o: Output, samples: [f32]) needs { sdl_sys.SoundRaw } {
     let .Some(sound) = o.sound else { return }
-    // Speakers that hang must not fill the memory.
+    // Cap the backlog at half a second if the speakers hang.
     if o.queued > o.rate.to_i64() / 2 { return }
     if sound.put(samples) { o.queued += samples.len().to_i64() / 2 }
 }
 
-/// Forget what is still waiting.
 pub fn Output.hush(mut o: Output) needs { sdl_sys.SoundRaw } {
     if o.sound is .Some(sound) { sound.clear() }
     o.queued = 0
 }
 
-/// How long until another block is due, 0 if it is due now.
+/// Nanoseconds until the next block is due, or 0 if it is due now.
 pub fn Output.wait(mut o: Output, now: u64, playing: bool) -> u64 needs { sdl_sys.SoundRaw } {
     let block_ns = o.block.to_u64() * SECOND_NS / o.rate
     let stretch = 1.0f64
@@ -79,7 +71,7 @@ pub fn Output.wait(mut o: Output, now: u64, playing: bool) -> u64 needs { sdl_sy
                 o.next = now + extra
                 return extra
             }
-            // Running dry: at the start, or after something held this up.
+            // Refill at once on start or after a holdup.
             if queued < std.num.max(o.target - o.period - 2 * o.block, 2 * o.block) {
                 o.next = now + block_ns
                 return 0

@@ -1,17 +1,14 @@
 namespace nvn_api
 
-// Textures: how the game describes them, where they lie, and views of them.
-
 @repr(C) @derive(Copy)
 priv struct TextureBuilder {
     device: u64
     shape: Shape
     pool: u64
     offset: u64
-    /// Whether a packaged layout was given, its 8 bytes, then the depth-stencil mode.
+    /// Present flag, 8 layout bytes, depth-stencil mode.
     packaged: [u8; 12]
     _gap: u32
-    /// Texels to start with, in the packaged layout.
     data: u64
 }
 
@@ -42,7 +39,6 @@ priv fn laid(d: guest_layout.TexDesc) -> guest_layout.Layout fails { Stop } {
     }
 }
 
-/// The four channel choices in `from`.
 priv fn choices(from: [u64]) -> [u8; 4] fails { Stop } {
     let out = [0u8; 4]
     for i in 0..4u64 {
@@ -101,7 +97,6 @@ fn packaged(at: u64, into: u64) -> u64 needs { std.Unsafe } {
     guest.load<u8>(at + 64).to_u64()
 }
 
-/// What the shape at `at` takes up. A builder and a texture both keep one.
 fn storage_size(at: u64) -> guest_layout.Layout needs { std.Unsafe } fails { Stop } {
     laid(guest.load<Shape>(at).desc())?
 }
@@ -114,7 +109,6 @@ fn get_swizzle(at: u64, to: [u64]) needs { std.Unsafe } {
     give_choices(to, guest.load<Shape>(at).swizzle())
 }
 
-/// How far into the texture shaped as at `at` the view at `view` begins.
 fn view_offset(at: u64, view: u64) -> u64 needs { std.Unsafe } fails { Stop } {
     let d = guest.load<Shape>(at).desc()
     let l = laid(d)?
@@ -136,10 +130,9 @@ priv fn geometry(d: guest_layout.TexDesc, l: guest_layout.Layout, level: u32, la
     }
 }
 
-// Only the known compactor publishes a pair of live allocations under its
-// lock. main+7bbe4c / +7bc680 copy, +777e20 accepts state 1, and +777f00
-// retires the old allocation after this callback. The saved x24 points to
-// the current list slot. Both allocations have a 16-byte header.
+// Only this compactor holds both allocations live under its lock (main+777e20 accepts
+// state 1, +777f00 retires the old one afterwards). Saved x24 points at the list slot.
+// Allocations have a 16-byte header.
 const MOVE_INIT: u64 = 0x70_0077_856c
 const MOVE_CALLER: u64 = 0x70_0077_7ed0
 
@@ -160,15 +153,14 @@ priv fn texture_move(
         || data != address || guest.load<u64>(c.x[29] + 8) != MOVE_CALLER {
         return .None
     }
-    // Finalize cleared the kind, but not the old generation or its extent.
+    // `drop_texture` clears only `kind`.
     let old = guest.load<Texture>(c.x[0])
     if old.kind != 0 || old.id == 0 || old.size != bytes { return .None }
     let item = guest.load<u64>(guest.load<u64>(c.x[29] + 32))
     if !matches_move(guest.load<[u64; 2]>(item), guest.load<u8>(item + 31), old.address, address, bytes) {
         return .None
     }
-    // The game re-registers x22 in slot w21 immediately after initialization.
-    // Check before returning to the guest, never against recycled worker bytes.
+    // The game re-registers x22 in slot w21 right after this. Must be checked before returning.
     let .Ok((table, slot)) = try table_slot(c.x[24] + 384, c.x[21]) else { return .None }
     let completed = f.graphics_done.load(.Acquire)
     if !guest.equal(old.address, address, bytes) { return .None }
@@ -202,10 +194,9 @@ fn make_texture(f: Front, mut c: cpu.Cpu) needs { std.Unsafe } fails { Stop } {
         tile_h: l.tile_h, tile_d: l.tile_d, address, pool: b.pool, offset: b.offset, id
     })
     if b.data != 0 {
-        // The pool may hide its memory from the game and still be made of it.
+        // CPU-inaccessible pools may still be guest memory.
         if pool_at(b.pool)?.address < CARD_BASE {
-            // The compactor already wrote this allocation and passed the
-            // destination as its own data. Still publish the write to aliases.
+            // The compactor already copied; still report the write for aliases.
             if relocation.is_none() { guest.copy(b.data, address, l.size) }
             f.send(.Wrote { address, bytes: l.size })?
         } else {
@@ -229,7 +220,6 @@ fn drop_texture(f: Front, c: cpu.Cpu) needs { std.Unsafe } fails { Stop } {
     f.send(.TextureGone { texture: id })?
 }
 
-/// Whether both are the same texels seen the same way.
 fn same_texture(a: u64, b: u64) -> bool needs { std.Unsafe } fails { Stop } {
     needed(a, 0)?
     needed(b, 0)?
@@ -242,8 +232,7 @@ fn same_texture(a: u64, b: u64) -> bool needs { std.Unsafe } fails { Stop } {
 
 const NO_VIEW: [u8; 16] = [0; 16]
 
-/// The view at `address` with everything it leaves unset at zero. The game
-/// makes views on its stack, where the rest is whatever was there before.
+/// Zero unset fields: the game builds views on uninitialised stack.
 fn view_at(address: u64) -> [u8; 16] needs { std.Unsafe } {
     if address == 0 {
         return NO_VIEW
@@ -275,7 +264,6 @@ fn view_at(address: u64) -> [u8; 16] needs { std.Unsafe } {
     v
 }
 
-/// The parts of a texture a view can choose, by the bit that says it does.
 @derive(Copy, Eq, Show)
 pub enum ViewPart { Levels, Layers, Format, Target, Swizzle, Stencil }
 
@@ -312,7 +300,6 @@ fn set_view(part: ViewPart, x: [u64; 5]) needs { std.Unsafe } fails { Stop } {
     guest.store<[u8; 16]>(x[0], v)
 }
 
-/// Writes what the view chooses where the arguments point, if it does.
 fn get_view(part: ViewPart, x: [u64; 5]) -> u64 needs { std.Unsafe } {
     let v = view_at(x[0])
     if v[0] & part.bit() == 0 {
@@ -335,8 +322,7 @@ fn get_view(part: ViewPart, x: [u64; 5]) -> u64 needs { std.Unsafe } {
     1
 }
 
-/// Texels as rows of bytes: how long a row is, how many to an image, how many
-/// images, and how far apart the game keeps them.
+/// `row` and `image` are byte strides.
 priv struct Rows {
     bytes: u64
     rows: u64
@@ -373,7 +359,6 @@ priv fn v_format(view: [u8; 16], whole: u32) -> u32 {
     if view[0] & 4 == 0 { whole } else { view[8].to_u32() | (view[9].to_u32() << 8) }
 }
 
-/// The game hands over texels from its own memory.
 fn write_texels(f: Front, x: [u64; 6], strided: bool) needs { std.Unsafe } fails { Stop } {
     let to = needed(x[0], x[1])?
     let texels = guest.load<Region>(x[2])
@@ -390,8 +375,7 @@ fn write_texels(f: Front, x: [u64; 6], strided: bool) needs { std.Unsafe } fails
     f.send(.TexelsIn { to, texels, bytes })?
 }
 
-/// Put texels where they lie in the game's memory, if it can see that. It may
-/// go on to say that this memory is what counts.
+/// The game may later flush this memory as authoritative.
 priv fn lay_texels(t: Texture, view: [u8; 16], b: Region, r: Rows, bytes: [u8]) needs { std.Unsafe } fails { Stop } {
     let base = pool_at(t.pool)?.reachable()
     if base == 0 { return }
@@ -422,7 +406,7 @@ priv fn lay_texels(t: Texture, view: [u8; 16], b: Region, r: Rows, bytes: [u8]) 
             let x = left
             let end = left + r.bytes
             while x < end {
-                // Sixteen bytes beside each other stay together.
+                // Block-linear layout keeps aligned 16-byte runs contiguous.
                 let next = std.num.min((x | 15) + 1, end)
                 let place = tiling.block_linear_offset(x.to_u32(), y, if deep { slice } else { 0 }, g.row_bytes, g.rows, g.tile_h, g.tile_d)
                 if place < 0 { fail .Fault { why: "texel outside its texture", value: t.id } }
@@ -434,7 +418,6 @@ priv fn lay_texels(t: Texture, view: [u8; 16], b: Region, r: Rows, bytes: [u8]) 
     }
 }
 
-/// The game wants texels in its own memory.
 fn read_texels(f: Front, x: [u64; 6], strided: bool) -> After needs { std.Unsafe } fails { Stop } {
     let from = needed(x[0], x[1])?
     let texels = guest.load<Region>(x[2])
@@ -446,8 +429,6 @@ fn read_texels(f: Front, x: [u64; 6], strided: bool) -> After needs { std.Unsafe
     .Wait { until, limit: std.u64.MAX, next: .Carry }
 }
 
-/// The game has written, or wants to read, texels where they lie. That covers
-/// the whole of every layer it names.
 fn settle_texels(f: Front, x: [u64; 3], toward: Toward) -> After needs { std.Unsafe } fails { Stop } {
     let which = needed(x[0], x[1])?
     let texels = guest.load<Region>(x[2])

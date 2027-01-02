@@ -11,7 +11,7 @@ layout(push_constant) uniform Params {
     uint x, y, z, row_bytes, rows, size, first_word, reverse, masks, aligned;
     Words packed, tight;
     Owned mask;
-    uint plane_row, plane_slice; // encoded ASTC plane, in words; zero for tight scratch
+    uint plane_row, plane_slice; // In words; zero for tight scratch.
 } p;
 
 #define packed_words p.packed.data
@@ -60,16 +60,14 @@ void main() {
             uint at = raw_address(first + b);
             if (!owns_span(at, 1)) continue;
             uint shift = (at % 4) * 8;
-            // Unique texel bytes are written once. Different lanes in the
-            // same uint must commute, and may contain unrelated live data.
+            // Other lanes may write other bytes of the same word.
             uint lane = (value >> (b * 8)) & 255u;
             atomicAnd(packed_words[at / 4], ~(255u << shift));
             if (lane != 0) atomicOr(packed_words[at / 4], lane << shift);
         }
         return;
     }
-    // A masked detile is seeded by the existing image. Retain non-authoritative
-    // bytes there, including when raw ownership splits a physical texel word.
+    // Masked copies start from the existing image contents.
     uint result = p.masks != 0 ? tight_words[storage] : 0u;
     for (uint b = 0; b < 4 && first + b < p.size; ++b) {
         uint at = raw_address(first + b);

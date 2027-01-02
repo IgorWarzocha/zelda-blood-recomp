@@ -1,8 +1,5 @@
 namespace guest_lift
 
-// Region reachability discovery, patch decoding, and procedure planning.
-// Mirrors `lifter/src/native/discover.rs`, `patch.rs`, `procedure.rs`, and `native-guest/procedures.rs`.
-
 @derive(Eq)
 pub struct CodeSpace {
     pub base: u64
@@ -315,7 +312,6 @@ pub fn prove_procedure(
         if a.addr < b.addr { .Less } else if a.addr > b.addr { .Greater } else { .Equal }
     }
 
-    // ADR-nominated local indirect candidates (matching procedure.rs:local_indirect_candidates)
     let reg_names: Vec<Vec<u64>> = Vec.with_capacity(32)
     for _ in 0u64..32 { reg_names.push([]) }
     for i in 0..all_insns.len() {

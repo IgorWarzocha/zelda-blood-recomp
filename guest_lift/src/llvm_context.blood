@@ -1,8 +1,5 @@
 namespace guest_lift
 
-// Per-shard LLVM context, module, cached types, alias scopes, imported bridge/runtime symbols,
-// and per-function register/compare alloca state.
-
 pub struct LlvmShard {
     pub ctx: u64
     pub mod_ref: u64
@@ -10,7 +7,6 @@ pub struct LlvmShard {
     pub alloca_b: u64
     pub tm: u64
 
-    // Cached LLVM types
     pub ty_i1: u64
     pub ty_i8: u64
     pub ty_i16: u64
@@ -28,27 +24,25 @@ pub struct LlvmShard {
     pub ty_v4f32: u64
     pub ty_v2f64: u64
 
-    // Common function types
-    pub ft_core1: u64       // i64 (ptr)
-    pub ft_core3: u64       // i64 (ptr, i64, i64)
-    pub ft_shim: u64        // void (ptr)
-    pub ft_dispatch: u64    // void (ptr)
-    pub ft_disp_bound: u64  // void (ptr, i64, i64)
-    pub ft_leaf_admit: u64  // i32 (i64)
-    pub ft_svc: u64         // void (ptr, i32, i64)
-    pub ft_cpu_op: u64      // void (ptr, i32, i32)
-    pub ft_fp_val: u64      // void (i64, i32, ptr)
-    pub ft_udf: u64         // void (ptr, i64)
-    pub ft_brk: u64         // void (ptr, i32, i64)
-    pub ft_ticks: u64       // i64 ()
-    pub ft_tick_hz: u64     // i32 ()
-    pub ft_pacga: u64       // i64 (i64, i64)
-    pub ft_fpcr_sync: u64   // void (ptr)
-    pub ft_longjmp: u64     // void (ptr)
-    pub ft_spin: u64        // void (ptr, i64)
-    pub ft_project: u64     // i64 (i64, i64, i64, ptr)
+    pub ft_core1: u64
+    pub ft_core3: u64
+    pub ft_shim: u64
+    pub ft_dispatch: u64
+    pub ft_disp_bound: u64
+    pub ft_leaf_admit: u64
+    pub ft_svc: u64
+    pub ft_cpu_op: u64
+    pub ft_fp_val: u64
+    pub ft_udf: u64
+    pub ft_brk: u64
+    pub ft_ticks: u64
+    pub ft_tick_hz: u64
+    pub ft_pacga: u64
+    pub ft_fpcr_sync: u64
+    pub ft_longjmp: u64
+    pub ft_spin: u64
+    pub ft_project: u64
 
-    // Metadata for Cpu vs RAM alias separation and cold branch hints
     pub md_scope_kind: u32
     pub md_noalias_kind: u32
     pub md_prof_kind: u32
@@ -57,7 +51,6 @@ pub struct LlvmShard {
     pub md_cold_true: u64
     pub md_cold_false: u64
 
-    // Imported bridge / runtime symbols (lazily created on first use)
     pub fn_dispatch: u64
     pub fn_disp_bound: u64
     pub fn_leaf_admit: u64
@@ -75,7 +68,6 @@ pub struct LlvmShard {
     pub fn_project: u64
     pub gv_patch_on: u64
 
-    // Cached external declarations for f_<pc> and local cg_core_<pc>
     pub extern_f: Map<u64, u64>
     pub local_core: Map<u64, u64>
 }
@@ -299,7 +291,7 @@ pub fn LlvmShard.declare_core_fn(mut s: LlvmShard, pc: u64, resumable: bool) -> 
             created
         }
     }
-    // External + hidden so the separate `.shims.NNNN.o` object and cross-shard closed calls link cleanly.
+    // External so the separate shim object and other shards can link to it.
     llvm_sys.LlvmRaw.set_linkage_external(f)
     llvm_sys.LlvmRaw.set_visibility_hidden(f)
     let sec = std.bytes.of_str(".text.$name")
@@ -425,23 +417,21 @@ pub fn LlvmShard.verify_and_emit(s: LlvmShard, passes: str, out_path: str, verif
     }
 }
 
-// Per-function emitter state holding entry-block allocas for resident Cpu fields.
-// LLVM SROA / mem2reg promotes all of these to SSA registers automatically.
 pub struct FnEmit {
     pub func: u64
     pub entry_bb: u64
     pub cpu: u64
     pub is_resumable: bool
     pub fields: CpuFields
-    pub slots: [u64; 128]      // entry-block `alloca i64` per Cpu 8-byte slot
-    pub cmp_slots: [u64; 3]    // entry-block `alloca i64` for CMP/CCMP/FCMP fast reuse
+    pub slots: [u64; 128]  // one alloca per 8 bytes of Cpu
+    pub cmp_slots: [u64; 3]  // operands of the last compare
     pub cmp_kind: CompareKind
-    pub fp_slot: u64           // entry-block `alloca [8 x i64], align 16` (lazy)
-    pub proj_slot: u64         // entry-block `alloca [8 x i16], align 2` (lazy)
-    pub phase_slot: u64        // entry-block `alloca i64` (lazy)
-    pub packed_mask: u32       // bitmask of vector regs currently owned in packed_slots
-    pub packed_regs: u32       // bitmask of vector regs that have packed ownership in this fn
-    pub packed_slots: [u64; 32] // entry-block `alloca <2 x i64>` for packed vector regs
+    pub fp_slot: u64
+    pub proj_slot: u64
+    pub phase_slot: u64
+    pub packed_mask: u32
+    pub packed_regs: u32  // bitmask of vector regs held in packed_slots
+    pub packed_slots: [u64; 32]
     pub bb_seq: u64
 }
 
@@ -521,7 +511,6 @@ pub fn FnEmit.is_packed(e: FnEmit, reg: u8) -> bool {
 }
 
 pub fn FnEmit.read_reg(e: FnEmit, s: LlvmShard, off: u64) -> u64 needs { llvm_sys.LlvmRaw } {
-    // Check if this offset belongs to a packed vector register.
     if off >= OFF_V && off < OFF_V + 512u64 {
         let reg = ((off - OFF_V) / 16u64).to_u8()
         if e.is_packed(reg) {

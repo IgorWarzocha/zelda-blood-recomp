@@ -1,7 +1,6 @@
 namespace ampere_spirv
 
-/// Emit one instruction or a native region. The caller supplies
-/// the contiguous instruction count within the same legal-entry region.
+/// available counts contiguous instructions with no other entry. Returns the count consumed.
 fn Gen.guest_instruction(mut g: Gen, p: Prepared, index: u64, available: u64) -> u64 fails { Error } {
     g.native.site = (index.to_u32()) * 16
     g.native.instruction = .Some(p.guest.words[index])
@@ -151,7 +150,7 @@ fn Gen.unconditional_inst(mut g: Gen, stage: Stage, inst: Inst) -> () fails { Er
         .Transpose { dest, src, guard } => g.transpose(dest, src, guard)?
         .Swz { dest, a, b, lanes, guard } => g.swz(dest, a, b, lanes, guard)?
         .Prmt { dest, a, c, selector, uniform, guard } => g.prmt(dest, a, c, selector, uniform, guard)?
-        // Memory and combined textures always arrive as native words.
+        // The decoder always yields these as native words.
         .Mem { .. } | .Atom { .. } | .Local { .. } | .Tex { .. } | .TexSize { .. } | .TexGrad { .. } | .Gather { .. } | .QueryLod { .. } | .Fetch { .. } =>
             fail .Mode { index: (g.native.site / 16).to_u64(), opcode: 0 }
         .R2p { src, mask, byte, guard } => g.r2p(src, mask, byte, guard)?

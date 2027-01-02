@@ -1,8 +1,5 @@
 namespace ampere_scan
 
-// Recompiles a shard written by `tools/shader_corpus` and compares every
-// fingerprint with Rust's. A fingerprint covers the SPIR-V words, ABI and stage.
-
 @derive(Copy)
 struct Tally {
     identical: u64
@@ -34,7 +31,6 @@ priv fn prepare(control: [u8], code: [u8], paired: bool, task: [u8]) -> ampere_s
     }
 }
 
-/// Blood's fingerprint, or the reason it refuses the shader.
 priv fn fingerprint(source: Result<ampere_spirv.PreparedSource, ampere_spirv.Error>, encoded: [u8]) -> ([u8; 32], str) {
     let spec = try {
         let reader = CodecReader.new()
@@ -52,7 +48,6 @@ priv fn fingerprint(source: Result<ampere_spirv.PreparedSource, ampere_spirv.Err
     }
 }
 
-/// Offsets of one shard record.
 @derive(Copy)
 struct Record {
     stored: u64

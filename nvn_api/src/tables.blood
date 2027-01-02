@@ -1,9 +1,6 @@
 namespace nvn_api
 
-// Tables of textures and samplers, the handles shaders find them by, and samplers.
-
 const SAMPLER: u32 = 0x0050_4d53
-/// A handle is a texture's slot, then a sampler's from this bit.
 const SAMPLER_SHIFT: u64 = 20
 const TEXTURE_SLOTS: u64 = 1 << 20
 const SAMPLER_SLOTS: u64 = 1 << 12
@@ -36,7 +33,6 @@ fn make_table(f: Front, mut c: cpu.Cpu, samplers: bool) needs { std.Unsafe } fai
     c.x[0] = if sound { 1 } else { 0 }
 }
 
-/// Where the table at `at` is for the card, and `raw` as one of its slots.
 fn table_slot(at: u64, raw: u64) -> (u64, u32) needs { std.Unsafe } fails { Stop } {
     let t = guest.load<Table>(at)
     if word(raw).to_u64() >= t.slots {
@@ -63,33 +59,29 @@ fn put_sampler(f: Front, x: [u64; 3], from_builder: bool) needs { std.Unsafe } f
     f.send(.SamplerSlot { address, slot, words })?
 }
 
-/// The handle for texture slot `texture` with sampler slot `sampler`.
 fn handle_of(texture: u64, sampler: u64) -> u64 fails { Stop } {
     count(texture, TEXTURE_SLOTS - 1)? | (count(sampler, SAMPLER_SLOTS - 1)? << SAMPLER_SHIFT.to_u32())
 }
 
-/// Half a handle, sign and all: -1 means none.
+/// -1 means none.
 fn signed_word(raw: u64) -> u64 {
     let low = raw & 0xffff_ffff
     if low >> 31 == 0 { low } else { low | 0xffff_ffff_0000_0000 }
 }
 
-/// A slot the game's texture manager filled, by the address of its entry.
 priv struct Managed {
     owner: u64
     address: u64
     slot: u32
 }
 
-// The game keeps its own list of texture slots and reuses one only once the
-// card is done with it. That is the moment a slot really ends, and nothing in
-// the graphics API says so, so these recognise the calls by where they return to.
+// The API has no slot release, so recognise the game's texture manager by return address.
 const FILL_X23: u64 = 0x70_0004_4b7c
 const FILL_X27: u64 = 0x70_0004_38c0
 const FILL_X27_AGAIN: u64 = 0x70_0004_501c
 const FILL_X19: u64 = 0x70_0004_6780
 const DROP: u64 = 0x70_0053_74d4
-/// Only the drain at the end of a frame has waited for the card.
+/// Only the end-of-frame drain has waited for the GPU.
 const DROP_CALLER: u64 = 0x70_0053_738c
 
 fn Front.note_managed(f: Front, c: cpu.Cpu, address: u64, slot: u32) needs { std.Unsafe } {

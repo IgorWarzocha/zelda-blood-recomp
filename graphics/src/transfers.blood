@@ -1,7 +1,6 @@
 namespace graphics
 
-// Copies the game asks for between its textures and plain rows of texels.
-// A texture the card holds decoded is copied where the game keeps it instead.
+// Copies involving decoded textures go through their guest memory.
 
 priv fn Texture.piece(t: Texture, r: gpu.Region) -> gpu.TileArea {
     gpu.TileArea {
@@ -19,7 +18,6 @@ priv fn Texture.piece(t: Texture, r: gpu.Region) -> gpu.TileArea {
     }
 }
 
-/// Whether a region is all of a level, and so all of a part.
 priv fn Texture.is_whole(t: Texture, r: gpu.Region) -> bool {
     r.x == 0 && r.y == 0 && r.z == 0 && r.width == halved(t.image.width, r.level)
         && r.height == halved(t.image.height, r.level) && r.depth == halved(t.image.depth, r.level)
@@ -30,8 +28,7 @@ priv fn parts_in(r: gpu.Region) -> Parts {
     Parts { level: r.level, levels: 1, layer: r.layer, layers: 1 }
 }
 
-/// Copy a region from or to rows in memory. The caller answers for memory
-/// being current before and for telling who else has it after.
+/// The caller must make `rows` memory current beforehand and report writes to it afterwards.
 pub fn Textures.copy_rows(
     mut t: Textures,
     mut g: gpu.Gpu,
@@ -79,9 +76,6 @@ pub fn Textures.copy_rows(
     }
 }
 
-/// Output texel byte width for CPU packed-texture conversion, or None if the
-/// format is unsupported or requires no conversion. Matches Rust
-/// `nvn/src/texture/packed.rs`.
 pub fn packed_output_bytes(info: guest_layout.FormatInfo) -> Option<u32> {
     if info.conversion == .None && info.expand_rgb {
         let old = info.block.bytes
@@ -97,9 +91,6 @@ pub fn packed_output_bytes(info: guest_layout.FormatInfo) -> Option<u32> {
     }
 }
 
-/// Convert tightly packed CPU texture upload bytes for `expand_rgb`
-/// (3/6/12-byte RGB -> 4/8/16-byte RGBA with zero alpha) or `Depth24ToFloat`
-/// (low 24-bit unorm -> f32). Returns None if format or byte count mismatches.
 pub fn convert_packed(info: guest_layout.FormatInfo, src: [u8]) -> Option<Vec<u8>> {
     if info.conversion == .None && info.expand_rgb {
         let old = info.block.bytes.to_u64()
@@ -138,7 +129,6 @@ pub fn convert_packed(info: guest_layout.FormatInfo, src: [u8]) -> Option<Vec<u8
     .None
 }
 
-/// Copy a region of one texture to another.
 pub fn Textures.copy_across(
     mut t: Textures,
     mut g: gpu.Gpu,
@@ -156,7 +146,6 @@ pub fn Textures.copy_across(
         t.wrote(to, parts_in(target))
         return
     }
-    // Through plain rows, which every texture can be copied from and to.
     let b = t.all[from].parts[0].block
     let c = t.all[to].parts[0].block
     if b.bytes != c.bytes || (source.width + b.width - 1) / b.width != (target.width + c.width - 1) / c.width

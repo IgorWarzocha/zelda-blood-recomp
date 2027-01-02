@@ -1,19 +1,16 @@
 namespace fs
 
-// Guest file and directory handles. The high 32 bits select the table.
-
 pub const ROMFS_FILE_BASE: u64 = 0x1_0000_0000
 pub const HOST_FILE_BASE: u64 = 0x2_0000_0000
 pub const HOST_DIRECTORY_BASE: u64 = 0x3_0000_0000
 pub const ROMFS_DIRECTORY_BASE: u64 = 0x4_0000_0000
 
-/// RomFS file slots. Slot 0 is never issued.
+/// Slot 0 is never issued.
 pub const ROMFS_FILE_SLOTS: u64 = 65536
 pub const ROMFS_DIRECTORY_SLOTS: u64 = 256
 pub const HOST_FILE_SLOTS: u64 = 1024
 pub const HOST_DIRECTORY_SLOTS: u64 = 256
 
-/// Guest file or directory handle.
 @derive(Copy, Eq, Hash)
 pub struct Handle {
     pub raw: u64

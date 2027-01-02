@@ -1,19 +1,13 @@
 namespace player
 
-// The settings menu: what can be chosen, and moving around in it.
-
-/// Something the player can choose.
 @derive(Eq)
 pub struct Row {
     pub name: str
     pub label: str
-    /// What it is until the player chooses.
     pub usual: str
-    /// Words with `|` between them, or `least..most/step`.
+    /// `a|b|c` or `min..max/step`.
     pub options: str
-    /// Where it goes in `zelda.ini`.
     pub heading: str
-    /// Only looked at when the game starts.
     pub at_start: bool
 }
 
@@ -22,7 +16,7 @@ const TABS: [str; 6] = ["Screen", "Game", "Sound", "Controls", "Bindings", "Capt
 const LANGUAGES: str = "auto|en-US|en-GB|fr|fr-CA|de|it|es|es-419|pt|pt-BR|nl|ru|ja|ko|zh-Hans|zh-Hant"
 const WINDOWS: str = "1280x720|1366x768|1600x900|1920x1080|2560x1440"
 
-/// Tab, name, label, usual, options, heading, whether only at start.
+/// (tab, name, label, usual, options, heading, at_start)
 const ROWS: [(u64, str, str, str, str, str, bool); 18] = [
     (0, "FULLSCREEN", "Fullscreen", "1", "0|1", "display", false),
     (0, "WINDOW_SIZE", "Window", "1920x1080", WINDOWS, "display", false),
@@ -44,7 +38,6 @@ const ROWS: [(u64, str, str, str, str, str, bool); 18] = [
     (3, "MOTION", "Motion", "1", "0|1", "input", false)
 ]
 
-/// Interactive gamepad rebind rows on the Bindings tab: `(ini_key, label)`.
 const BIND_ROWS: [(str, str); 12] = [
     ("BIND_A", "Action / Roll (A)"),
     ("BIND_B", "Cancel / Put away (B)"),
@@ -89,7 +82,6 @@ fn pad_token_of(raw: u8) -> Option<str> {
     }
 }
 
-/// Human-readable label for a physical gamepad button token on the active controller.
 fn pad_label_of(token: str, east_is_a: bool) -> str {
     match std.text.lower(token) {
         "south" => if east_is_a { "B (South)" } else { "A (South)" }
@@ -116,7 +108,6 @@ fn pad_label_of(token: str, east_is_a: bool) -> str {
     }
 }
 
-/// Default physical button token for `bind_key` under the active `PAD_LAYOUT`.
 fn default_pad_token(bind_key: str, layout: str, east_is_a: bool) -> str {
     let l = std.text.lower(layout)
     let is_action = l == "xbox_action"
@@ -138,7 +129,6 @@ fn default_pad_token(bind_key: str, layout: str, east_is_a: bool) -> str {
     }
 }
 
-/// Extract the first `pad:<token>` from a stored `BIND_*` value, if any.
 fn stored_pad_token(raw: str) -> Option<str> {
     for part in raw.split(",") {
         let t = part.trim()
@@ -169,7 +159,6 @@ fn row_of(name: str) -> Option<Row> {
     .None
 }
 
-/// What the player did, from whatever they hold.
 @derive(Copy, Eq)
 pub enum Press {
     Menu
@@ -184,13 +173,10 @@ pub enum Press {
     Right
     NextTab
     PreviousTab
-    /// Raw physical gamepad button (`PadId.raw`, 1..=20) pressed while rebinding.
     BindPad { raw: u8 }
-    /// In window pixels.
     Click { x: u32, y: u32 }
 }
 
-/// A line of the menu.
 @derive(Eq)
 enum Line {
     Choose { row: Row }
@@ -246,18 +232,16 @@ fn Menu.turn(mut m: Menu, forward: bool) {
     m.scroll = 0
 }
 
-/// What an option looks like to the player.
 fn shown_as(row: Row, value: str) -> str {
     if row.options == "0|1" { return if value == "0" { "Off" } else { "On" } }
     if row.name == "PAD_LAYOUT" && value == "xbox_action" { return "Action (Jump A)" }
-    // Words get a capital; sizes and language codes stay as they are.
+    // Leave sizes and language codes alone.
     if value.len() < 3 || value.byte(0) < 97 || value.contains("-") { return value.clone() }
     let first = value[0..1].clone()
     let rest = value[1..value.len()].clone()
     "${std.text.upper(first)}${rest.replace("_", " ")}"
 }
 
-/// The option after or before this one, if there is one.
 fn beside(row: Row, value: str, forward: bool) -> Option<str> {
     if row.options.contains("..") {
         let ends = row.options.split("..")
@@ -275,7 +259,6 @@ fn beside(row: Row, value: str, forward: bool) -> Option<str> {
     options.get_cloned((at + (if forward { 1u64 } else { options.len() - 1 })) % options.len())
 }
 
-/// A positive number with one decimal.
 fn tenths(value: f64) -> str {
     let n = (std.f64.clamp(value, 0.0, 1e15) * 10.0 + 0.5).to_u64()
     "${n / 10}.${n % 10}"

@@ -1,11 +1,5 @@
 namespace cfg
 
-// `cfg_set`, `cfg_reset`, and `cfg_load` (`cfg/src/mutate.rs`).
-// `set` bumps the generation on every accepted call, including one that stores
-// the same text again. `reset` bumps it only when a stored value was dropped.
-// Keys the environment sets are left in place. A missing load clears the table.
-
-/// Loads INI entries from raw bytes, replacing all existing slots.
 pub fn Settings.load_bytes(mut s: Settings, bytes: [u8]) {
     s.slots.clear()
     let end = bytes.find_byte(0, bytes.len(), 0)
@@ -20,7 +14,6 @@ pub fn Settings.load_bytes(mut s: Settings, bytes: [u8]) {
     }
 }
 
-/// Loads INI entries from `path`, clearing the table first. Returns `false` if unreadable/missing.
 pub fn Settings.load(mut s: Settings, path: str) -> bool needs { std.sys.Fs } {
     let read = read_loaded(path)
     s.slots.clear()
@@ -29,7 +22,6 @@ pub fn Settings.load(mut s: Settings, path: str) -> bool needs { std.sys.Fs } {
     true
 }
 
-/// Sets a `ZELDA_*` key in memory and bumps the generation counter.
 pub fn Settings.set(mut s: Settings, name: str, value: str) {
     let .Some(suffix) = strip_prefix_str(name, "ZELDA_") else { return }
     let key = ascii_to_upper(take_chars(suffix, 63))
@@ -60,7 +52,6 @@ pub fn Settings.set(mut s: Settings, name: str, value: str) {
     s.bump()
 }
 
-/// Resets keys in memory (skipping env-overridden keys). Returns the count of dropped values.
 pub fn Settings.reset(mut s: Settings, keys: [str]) -> u64 needs { std.sys.Env } {
     let done: u64 = 0
     for k in 0..keys.len() {

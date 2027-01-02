@@ -1,9 +1,5 @@
 namespace host
 
-// The SDK's controller functions. The player is one full controller, or the
-// console in their hands; split Joy-Cons, touches, and the SDK's own keyboard
-// and mouse are never there.
-
 @derive(Copy)
 enum PadCall {
     Start, AllowIds, AllowStyles, Styles, FullKey, Handheld, JoyCon, HoldType, Disconnect
@@ -66,14 +62,11 @@ const PAD_STATE_BYTES: u64 = 40
 const MOTION_BYTES: u64 = 96
 const MOST_IDS: u64 = 10
 
-/// What the game set up for its controllers.
 @derive(Copy)
 struct PadSetup {
     started: bool
-    /// The game wants the player's controller id.
     allowed: bool
     styles: u32
-    /// Rises with every state given out.
     sampling: i64
     touches: i64
     feeling: bool
@@ -83,13 +76,11 @@ fn PadSetup.new() -> PadSetup {
     PadSetup { started: false, allowed: true, styles: FULL_KEY_STYLE, sampling: 0, touches: 0, feeling: false }
 }
 
-/// Everything about the player's controller, on both sides.
 struct Pad {
     player: input.Player
     setup: PadSetup
 }
 
-/// The id of the player's controller.
 fn Pad.id(p: Pad) -> u32 {
     if p.player.options.handheld { IN_HANDS } else { NUMBER_ONE }
 }
@@ -98,8 +89,7 @@ fn Pad.style(p: Pad) -> u32 {
     if p.player.options.handheld { HANDHELD_STYLE } else { FULL_KEY_STYLE }
 }
 
-/// The part a device handle names, if it is one of the player's controller:
-/// 0 and 1 are the sides, 2 is the whole.
+/// 0 and 1 are the sides, 2 the whole controller.
 fn Pad.part(p: Pad, handle: u32) -> Option<u64> {
     let kind: u32 = if p.player.options.handheld { 4 } else { 3 }
     if handle & 0xffff == kind | p.id() << 8 { .Some((handle >> 16 & 0xff).to_u64()) } else { .None }
@@ -146,7 +136,7 @@ fn Host.pad_call(h: Host, t: Thread, call: PadCall) -> u64 needs {
             0
         }
         .ShowSupport => {
-            // As if the player chose their one controller right away.
+            // Reports one player on the only controller.
             if first != 0 {
                 h.store_u32(first, 1)?
                 h.store_u32(first + 4, h.pad.with { mut p => p.id() })?
@@ -187,7 +177,7 @@ fn Host.pad_call(h: Host, t: Thread, call: PadCall) -> u64 needs {
             0
         }
         .VibrationInfo => {
-            // A linear motor, on the left or on the right.
+            // Linear resonant actuator, left or right.
             let side = h.side_of(second)?
             h.store_u32(first, if side.is_some() { 1 } else { 0 })?
             h.store_u32(first + 4, if side is .Some(s) { s.to_u32() + 1 } else { 0 })?
@@ -225,7 +215,6 @@ fn Host.pad_call(h: Host, t: Thread, call: PadCall) -> u64 needs {
             let live = h.pad.with { mut p =>
                 p.part(handle) == .Some(2) && p.player.options.motion && p.player.can_feel
             }
-            // Gamepads correct their own drift; nothing here could do it better.
             if live { std.sys.Stdio.eprintln("input: the game set how the gyroscope's drift is corrected; the gamepad does that") }
             0
         }
@@ -239,8 +228,6 @@ fn Host.pad_call(h: Host, t: Thread, call: PadCall) -> u64 needs {
     }
 }
 
-/// The controller's state for one of the SDK's styles, or that of one that is
-/// not there. How many states that made.
 fn Host.give_state(h: Host, out: u64, most: i32, id_at: u64, style: u32) -> u64 needs {
     memory.GuestIo, std.sys.Clock, std.sys.Fs, std.sys.Stdio
 } fails { Halt } {
@@ -261,7 +248,6 @@ fn Host.give_state(h: Host, out: u64, most: i32, id_at: u64, style: u32) -> u64 
     1
 }
 
-/// The state of a device nobody uses.
 fn Host.give_nothing(h: Host, out: u64, size: u64) needs { memory.GuestIo } fails { Halt } {
     let sampling = h.pad.with { mut p => p.setup.sampling += 1; p.setup.sampling }
     h.write(out, padded(sampling, size))?
@@ -274,7 +260,6 @@ fn padded(sampling: i64, size: u64) -> std.bytes.Bytes {
     bytes
 }
 
-/// Which side of the player's controller the handle at `address` vibrates.
 fn Host.side_of(h: Host, address: u64) -> Option<u64> needs { memory.GuestIo } fails { Halt } {
     let handle = h.load_u32(address)?
     let part = h.pad.with { mut p => p.part(handle) }
@@ -299,7 +284,6 @@ fn f32_at(bytes: [u8], at: u64) -> f32 {
     std.f32.from_bits(rt_module.read_u32_le(bytes, at) ?? 0)
 }
 
-/// Write the handles of a controller's devices. How many that were.
 fn Host.give_handles(h: Host, out: u64, most: i32, id_at: u64, base: u32, count: u32) -> u64 needs {
     memory.GuestIo
 } fails { Halt } {
@@ -312,8 +296,7 @@ fn Host.give_handles(h: Host, out: u64, most: i32, id_at: u64, base: u32, count:
     given.to_u64()
 }
 
-/// The first vibration device of a controller of this one style, and how many
-/// it has.
+/// (first handle, count)
 fn vibration_devices(style: u32) -> Option<(u32, u32)> {
     if style == 0 || style & (style - 1) != 0 { return .None }
     .Some(match std.u32.trailing_zeros(style) {
@@ -330,7 +313,7 @@ fn vibration_devices(style: u32) -> Option<(u32, u32)> {
     })
 }
 
-/// The same for motion sensors, by the first style that has them.
+/// (first handle, count)
 fn sensors_of(styles: u32) -> (u32, u32) {
     if styles & 1 != 0 { return (0x20003, 1) }
     if styles & 2 != 0 { return (0x20004, 1) }
@@ -343,7 +326,6 @@ fn sensors_of(styles: u32) -> (u32, u32) {
     if styles & 0x6000_0040 == 0x40 { (0x20003, 1) } else { (0, 0) }
 }
 
-/// Fill `most` readings, the newest first and the oldest repeated.
 fn Host.give_motion(h: Host, out: u64, most: i32, handle_at: u64) -> u64 needs {
     memory.GuestIo, std.sys.Clock
 } fails { Halt } {

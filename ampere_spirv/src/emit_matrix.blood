@@ -1,9 +1,5 @@
 namespace ampere_spirv
 
-// Cooperative matrix regions over the guest's packed half multiply.
-// Mirrors Rust `emit/native/matrix.rs`, `emit/native/matrix/*` and
-// `emit/native/matrix_load.rs`.
-
 @derive(Copy)
 struct MatrixState {
     scratch: u32
@@ -20,7 +16,7 @@ fn MatrixState.interface(this: MatrixState) -> [u32; 2] {
     [this.scratch, this.subgroup]
 }
 
-/// Guaranteed Vulkan workgroup memory.
+/// Bytes of workgroup memory assumed available.
 const SHARED_BUDGET: u64 = 32768
 
 fn MatrixState.declare(mut module: Module, guest: Guest, spec: Specialization, uint: u32) -> Option<MatrixState> {
@@ -53,17 +49,13 @@ fn MatrixState.declare(mut module: Module, guest: Guest, spec: Specialization, u
     }
     let subgroups = threads / 32
     let guest_bytes = div_ceil_u64(guest.info.shared_bytes.to_u64() + 4, 4) * 4
-    // Extra quartet scratch must fit next to the guest's shared storage in the
-    // guaranteed budget; larger workgroups keep the pair footprint.
     let quartets = guest_bytes + subgroups * 640 * 4 <= SHARED_BUDGET && has_quartet(guest.words)
     let groups: u64 = if quartets { 2 } else { 1 }
-    // Stage both K8 slices before either is consumed when they fit. The two
-    // multiplies remain separate F16 rounding boundaries.
     let double_words = 128 * (2 + groups * 3)
     let kplanes: u64 = if deep && guest_bytes + subgroups * double_words * 4 <= SHARED_BUDGET { 2 } else { 1 }
     let tile_words = 128 * (kplanes + groups * (kplanes + 1))
     let words = subgroups * tile_words
-    // Leave room for two workgroups; otherwise order each overwrite explicitly.
+    // Double buffering only while two workgroups still fit.
     let banks: u64 = if words * 8 + guest_bytes <= SHARED_BUDGET / 2 && eligible >= 2 { 2 } else { 1 }
     if words * banks > std.u32.MAX.to_u64() {
         return .None
@@ -73,8 +65,7 @@ fn MatrixState.declare(mut module: Module, guest: Guest, spec: Specialization, u
     module.capability(CAP_FLOAT16)
     let half = module.type_float(16)
     let length = module.constant(uint, (words * banks).to_u32())
-    // Cooperative access reads the pointed-to storage as matrix components, so
-    // one word carries two F16 values without unpacking.
+    // Cooperative loads read each word as two F16 values.
     let array = module.type_array(uint, length)
     let scratch_pointer = module.type_pointer(STORAGE_WORKGROUP, array)
     let scratch = module.variable(scratch_pointer, STORAGE_WORKGROUP)
@@ -119,7 +110,6 @@ priv fn overlaps(start: u32, count: u32, other: u32, other_count: u32) -> bool {
     start < other + other_count && other < start + count
 }
 
-/// Whether two multiplies may share one staged batch.
 priv fn compatible(first: Word, second: Word) -> bool {
     let .Some(depth) = hmma_depth(first) else {
         return false
@@ -158,9 +148,6 @@ priv fn has_quartet(words: [Word]) -> bool {
     false
 }
 
-// --- Register effects between multiplies ---
-
-/// A set of guest registers.
 struct RegisterSet {
     bits: [bool; 256]
 }
@@ -169,7 +156,6 @@ fn RegisterSet.new() -> RegisterSet {
     RegisterSet { bits: [false; 256] }
 }
 
-/// Adds a span; false when it leaves the register file.
 fn RegisterSet.span(mut this: RegisterSet, first: u32, count: u32) -> bool {
     if first == 255 {
         return true
@@ -206,8 +192,7 @@ fn Effects.destination(mut this: Effects, dest: Dest) {
     }
 }
 
-/// Models one instruction, or none when it must end the region. Such
-/// instructions receive fully materialised registers.
+/// None ends the region.
 priv fn effects_of(inst: Inst) -> Option<Effects> {
     let (plain, guard) = inst.split_guard()
     let effect = Effects {
@@ -247,8 +232,7 @@ priv fn effects_of(inst: Inst) -> Option<Effects> {
     if !known {
         return .None
     }
-    // A faulting load can leave its destination unchanged, so an old fragment
-    // is materialised before any such overwrite.
+    // A faulting load may leave its destination unchanged.
     effect.unconditional = effect.unconditional && !effect.faults
     .Some(effect)
 }
@@ -340,10 +324,7 @@ priv fn native_effects(word: Word, mut effect: Effects) -> bool {
     }
 }
 
-// --- Staged operands ---
-
-/// One staged input fragment: its base registers (255 for none) and the loaded
-/// matrix of each K plane, zero until loaded.
+/// registers: 255 for none. planes: zero until loaded.
 @derive(Copy)
 struct MatrixInput {
     registers: [u8; 2]
@@ -423,9 +404,6 @@ priv fn Operands.add_reads(this: Operands, mut reads: RegisterSet) {
     }
 }
 
-// --- Regions ---
-
-/// A live product and the destination pair of each column.
 @derive(Copy)
 struct Accumulator {
     value: u32
@@ -457,7 +435,6 @@ priv fn same_scratch_slots(export: [Accumulator], current: [u32]) -> bool {
     true
 }
 
-/// Splits live products by whether an effect observes or replaces them.
 priv fn split_live(live: [Accumulator], effect: Effects, capture: bool, mut keep: Vec<Accumulator>) -> Vec<Accumulator> {
     let export: Vec<Accumulator> = []
     for value in live {
@@ -473,14 +450,13 @@ priv fn split_live(live: [Accumulator], effect: Effects, capture: bool, mut keep
     export
 }
 
-/// State carried between the multiplies of one region.
 struct MatrixRegion {
     layouts: Vec<Layout>
     bank: u64
     live: Vec<Accumulator>
     current: Vec<u32>
     previous: Option<Operands>
-    /// Whether the active bank's scratch may be overwritten without a barrier.
+    /// The active bank may be overwritten without a barrier.
     reusable: bool
 }
 
@@ -522,7 +498,6 @@ priv fn batch_size(words: [Word], at: u64, end: u64, groups: u64) -> u64 {
     }
 }
 
-/// Sources already held as products, zero where registers must be read.
 priv fn initial_products(batch: [Word], live: [Accumulator]) -> Vec<u32> {
     let out: Vec<u32> = []
     for group in 0..div_ceil_u64(batch.len(), 2) {
@@ -559,14 +534,12 @@ priv fn Gen.region_batch(mut g: Gen, mut r: MatrixRegion, state: MatrixState, ba
     g.export_live(mut r, export)
     if !r.reusable {
         if state.banks == 2 {
-            // Stage into the other bank; the previous publication barrier
-            // already retired its reads.
+            // The previous publication barrier already retired the other bank's reads.
             r.bank = r.bank ^ 1
             if r.bank == r.layouts.len() {
                 r.layouts.push(g.native_matrix_layout(state.groups, r.bank))
             }
         } else {
-            // Retaining products does not order other lanes' reads.
             g.native_matrix_barrier()
         }
     }
@@ -585,8 +558,6 @@ fn Gen.native_cooperative_hmma_region(mut g: Gen, p: Prepared, start: u64, avail
     let .Some(state) = g.native.matrix else {
         return 0
     }
-    // An accumulator survives unrelated scalar work and guest loads, but no
-    // control edge, shared barrier or unknown register effect.
     let count = g.region_extent(p, start, available)
     if count == 0 {
         return 0
@@ -642,8 +613,6 @@ fn Gen.native_cooperative_hmma_region(mut g: Gen, p: Prepared, start: u64, avail
     count
 }
 
-// --- Scratch tiles ---
-
 struct Layout {
     state: MatrixState
     ids: MatrixLayoutIds
@@ -655,7 +624,6 @@ fn Gen.native_matrix_pointer(mut g: Gen, index: u32) -> u32 {
     g.module.access_chain(pointer, state.scratch, [index])
 }
 
-/// `base + offset`, or `base` itself for a zero offset.
 priv fn Gen.matrix_index(mut g: Gen, base: u32, offset: u32) -> u32 {
     if offset == 0 {
         return base
@@ -682,7 +650,6 @@ fn Gen.native_cooperative_hmma(mut g: Gen, word: Word, depth: u8) {
     g.native_matrix_export(values, layout, true)
 }
 
-/// Row pairs of each staged plane of one input.
 priv fn Gen.plane_rows(mut g: Gen, bases: [u32], index: u32) -> Vec<[u32; 2]> {
     let out: Vec<[u32; 2]> = []
     for base in bases {
@@ -700,7 +667,6 @@ priv fn Gen.plane_bases(mut g: Gen, base: u32, offset: u32, planes: u64) -> Vec<
     out
 }
 
-/// Lane-dependent positions every layout shares.
 @derive(Copy)
 struct MatrixOrigin {
     index: u32
@@ -752,7 +718,6 @@ fn Gen.native_matrix_layout(mut g: Gen, groups: u64, bank: u64) -> Layout {
     Layout { state, ids }
 }
 
-/// Builds every bank at entry and clears the lanes' unused K rows.
 fn Gen.native_matrix_open(mut g: Gen) {
     let .Some(state) = g.native.matrix else {
         return
@@ -830,7 +795,6 @@ fn Gen.native_matrix_export(mut g: Gen, values: [Accumulator], layout: Layout, k
     }
 }
 
-/// Stages accumulator registers which are not already a retained product.
 priv fn Gen.stage_accumulator(mut g: Gen, words: [Word], group: u64, layout: Layout) {
     for tile in 0..2 {
         let at = group * 2 + tile
@@ -850,7 +814,7 @@ priv fn Gen.matrix_plane_load(mut g: Gen, ty: u32, index: u32, layout: u32, stri
     g.cooperative_matrix_load(ty, pointer, layout, stride)
 }
 
-/// `initial` holds retained products, zero where registers supply them.
+/// initial holds retained products, zero where registers supply them.
 fn Gen.native_matrix_batch(mut g: Gen, words: [Word], initial: [u32], layout: Layout, mut operands: Operands) -> Vec<Accumulator> {
     let state = layout.state
     let groups = div_ceil_u64(words.len(), 2)
@@ -883,8 +847,6 @@ fn Gen.native_matrix_batch(mut g: Gen, words: [Word], initial: [u32], layout: La
             g.matrix_stage(groups, k, plane, layout, operands)
             g.native_matrix_barrier()
         }
-        // The publication barrier also retires scratch reads, even when every
-        // input was retained and nothing was staged.
         if operands.a.planes[k] == 0 {
             operands.a.planes[k] = g.matrix_plane_load(state.types[0], layout.ids.abase[plane], g.zero, layout.ids.stride)
         }
@@ -896,7 +858,7 @@ fn Gen.native_matrix_batch(mut g: Gen, words: [Word], initial: [u32], layout: La
             if products[group] == 0 {
                 products[group] = g.matrix_plane_load(state.types[2], layout.ids.tiles[group].cbase, g.zero, layout.ids.stride)
             }
-            // Separate multiplies keep both K8 rounding boundaries.
+            // Separate multiplies keep each K8 rounding boundary.
             products[group] = g.module.result(
                 OP_COOPERATIVE_MATRIX_MUL_ADD_KHR, state.types[2],
                 [operands.a.planes[k], operands.b[group].planes[k], products[group]]
@@ -915,8 +877,6 @@ fn Gen.native_matrix_batch(mut g: Gen, words: [Word], initial: [u32], layout: La
     }
     out
 }
-
-// --- Matrix loads ---
 
 @derive(Copy, Eq)
 enum ReadGuard {
@@ -954,8 +914,7 @@ priv fn Gen.matrix_addresses(mut g: Gen, base: u32, offset: u32, count: u32, tra
     addresses
 }
 
-/// Pairwise maximum and union of address bits. The maximum bounds every extent
-/// and the union keeps every low bit, so together they prove all addresses.
+/// (maximum, union of bits): together they bound and alignment-check every address.
 priv fn Gen.address_extent(mut g: Gen, addresses: [u32]) -> (u32, u32) {
     let ranges: Vec<(u32, u32)> = []
     for address in addresses {
@@ -979,7 +938,6 @@ priv fn Gen.address_extent(mut g: Gen, addresses: [u32]) -> (u32, u32) {
     ranges[0]
 }
 
-/// Picks the first failing address without branching and reports one fault.
 priv fn Gen.report_first_failure(mut g: Gen, addresses: [u32], bytes: u32, mask: u32) {
     let size = g.native.shared_bytes
     let failed = addresses[addresses.len() - 1]
@@ -1073,8 +1031,6 @@ fn Gen.native_matrix_load_results(
             let high = g.module.result(OP_SHIFT_LEFT_LOGICAL, g.uint_ty, [words[1], shift])
             value = g.module.result(OP_BITWISE_OR, g.uint_ty, [words[0], high])
         }
-        // Keep the guest's per-matrix write order: a later fault capture must
-        // see earlier completed destinations.
         g.module.store(g.regs[destination.to_u64() + matrix], value)
     }
 }

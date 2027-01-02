@@ -1,12 +1,6 @@
 namespace audio
 
-// Guest biquad filter (Direct Form II Transposed) calling `audio_dsp` directly
-// with zero FFI overhead.
-//
-// The guest delay update adds the stored denominator coefficients. The transfer
-// function subtracts `a1` and `a2`, so those are the negated denominators.
-
-/// Converts guest `[b0, b1, b2]` and `[d0, d1]` into `audio_dsp.BiquadCoeffs`.
+/// The guest adds its denominator terms and audio_dsp subtracts a1 and a2.
 @inline(always)
 pub fn biquad_coefficients(numerator: [f32; 3], denominator: [f32; 2]) -> audio_dsp.BiquadCoeffs {
     audio_dsp.BiquadCoeffs {
@@ -19,7 +13,6 @@ pub fn biquad_coefficients(numerator: [f32; 3], denominator: [f32; 2]) -> audio_
     }
 }
 
-/// Applies Direct Form II Transposed biquad in place using `audio_dsp`.
 @inline(always)
 pub fn biquad_apply_in_place(
     mut state: [f32; 2],
@@ -35,7 +28,6 @@ pub fn biquad_apply_in_place(
     state[1] = st.s2
 }
 
-/// Applies Direct Form II Transposed biquad from `input` into `output`.
 @inline(always)
 pub fn biquad_apply_into(
     mut state: [f32; 2],

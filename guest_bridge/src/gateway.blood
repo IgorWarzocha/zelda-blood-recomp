@@ -1,8 +1,6 @@
 namespace guest_bridge
 
-// Gateway helpers called by `asm/gateway.s` and `asm/continuation.s`.
-// Every helper finishes completely and returns an `Action` in `(RAX, RDX)`
-// before assembly returns, tail-jumps, longjmps, or swaps stacks.
+// Helpers return an `Action` so that `asm/gateway.s` jumps or swaps stacks only after they have returned.
 
 @export("bridge_hot_table")
 pub fn bridge_hot_table() -> u64 needs { BridgeSys } {

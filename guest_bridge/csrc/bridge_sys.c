@@ -1,6 +1,3 @@
-// Machine/OS/TLS ABI boundary for the Blood guest execution bridge.
-// Policy, dispatch, checkpoints, fibers, jumps, and patches live in Blood.
-
 #define _GNU_SOURCE
 #include <stdatomic.h>
 #include <stddef.h>
@@ -11,8 +8,7 @@
 #include <time.h>
 #include <unistd.h>
 
-// ---- ABI layout guards (must match abi.blood, frame.blood, fiber.blood) ----
-
+// Layouts shared with src/abi.blood.
 typedef struct {
     uint64_t value;
     uint64_t op;
@@ -56,18 +52,12 @@ _Static_assert(sizeof(BridgeHostCallSlot) == 16, "HostCallSlot");
 _Static_assert(sizeof(BridgeCodeCache) == 4096 * 16, "CodeCache");
 _Static_assert(sizeof(BridgeEntryTable) == 24, "EntryTable");
 
-// ---- External symbols provided by image.o and gateway.o at final DSO link ----
-// Marked weak so `blood test guest_bridge` (standalone test binary without
-// image.o/gateway.o) also links cleanly! In the final DSO, strong definitions
-// in image.o and gateway.o override these automatically.
-
+// Weak so that standalone tests link without the image and gateway objects.
 __attribute__((weak)) extern const uint8_t cg_image_descriptor[];
 __attribute__((weak)) extern const uint8_t cg_image_patch_table[];
 __attribute__((weak)) extern const BridgeEntryTable cg_image_entries;
 __attribute__((weak)) extern uint8_t rt_patch_on[];
 __attribute__((weak)) extern void bridge_stack_entry(void);
-
-// ---- Single thread-local block (1 __tls_get_addr instead of 5) ----
 
 typedef struct {
     void *current_frame;
@@ -95,9 +85,7 @@ uint64_t zg_br_base_sp_addr(void) { return (uint64_t)(uintptr_t)&tls.base_sp; }
 uint64_t zg_br_base_sp(void) { return (uint64_t)(uintptr_t)tls.base_sp; }
 uint64_t zg_br_code_cache_addr(void) { return (uint64_t)(uintptr_t)&tls.code_cache; }
 
-// ---- MXCSR ----
-
-// Frame, Call, Cpu, and Recorder layouts (must match abi.blood and frame.blood).
+// Must match the constants in src/*.blood and cpu/src/state.blood.
 #define BR_HOST_BASE              0x7020000000ULL
 #define BR_HOST_SIZE              0x100000ULL
 #define BR_RET_HOST               0x70200ff000ULL
@@ -221,8 +209,6 @@ void zg_br_fp_sync(uint64_t cpu_addr) {
     }
 }
 
-// ---- Clock & OS ----
-
 int32_t zg_br_monotonic_ns(uint64_t *out_ns) {
     struct timespec now;
     if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) {
@@ -239,7 +225,7 @@ uint64_t zg_br_fiber_alloc(uint64_t fiber_bytes, uint64_t stack_bytes,
     long page = sysconf(_SC_PAGESIZE);
     if (!fiber || page <= 0) {
         free(fiber);
-        *out_err = 1; // cannot allocate native fiber state
+        *out_err = 1;
         return 0;
     }
     size_t mapping_size = (size_t)stack_bytes + (size_t)page;
@@ -250,7 +236,7 @@ uint64_t zg_br_fiber_alloc(uint64_t fiber_bytes, uint64_t stack_bytes,
             munmap(mapping, mapping_size);
         }
         free(fiber);
-        *out_err = 2; // cannot reserve guarded native fiber stack
+        *out_err = 2;
         return 0;
     }
     *out_mapping = (uint64_t)(uintptr_t)mapping;
@@ -267,8 +253,6 @@ void zg_br_fiber_free(uint64_t fiber, uint64_t mapping, uint64_t mapping_size) {
 static const uint8_t BRIDGE_OWNER = 0;
 uint64_t zg_br_owner_token(void) { return (uint64_t)(uintptr_t)&BRIDGE_OWNER; }
 uint64_t zg_br_stack_entry_addr(void) { return (uint64_t)(uintptr_t)&bridge_stack_entry; }
-
-// ---- Atomics ----
 
 uint32_t zg_br_atomic_load_u32_relaxed(uint64_t addr) {
     return __atomic_load_n((const uint32_t *)(uintptr_t)addr, __ATOMIC_RELAXED);
@@ -300,8 +284,6 @@ static _Atomic uint32_t scene_seq = 0;
 uint32_t zg_br_scene_seq_next(void) {
     return atomic_fetch_add_explicit(&scene_seq, 1u, memory_order_relaxed);
 }
-
-// ---- Image metadata & raw memory helpers ----
 
 uint64_t zg_br_image_descriptor(void) { return (uint64_t)(uintptr_t)&cg_image_descriptor; }
 uint64_t zg_br_image_patch_table(void) { return (uint64_t)(uintptr_t)&cg_image_patch_table; }
@@ -377,8 +359,6 @@ uint64_t zg_br_muldiv_u64(uint64_t a, uint64_t b, uint64_t d) {
 void zg_br_abort(void) {
     __builtin_trap();
 }
-
-// ---- Indirect C function-pointer dispatchers ----
 
 BR_NO_STACK_PROT
 static inline void br_call_cb_with_fp(uint64_t frame_addr, uint64_t invoke, uint64_t ctx,
@@ -494,8 +474,6 @@ uint64_t zg_br_call_pacga(uint64_t fn_addr, uint64_t data, uint64_t modifier) {
     return ((Fn)(uintptr_t)fn_addr)(data, modifier);
 }
 
-// ---- Forward declarations of Blood @c_fn(..., signal_safe: true) entries ----
-
 extern BridgeAction bridge_dispatch_fast(void *cpu, void *frame, BridgeCodeCache *cache,
                                          uint32_t stop_val, uint32_t has_bound,
                                          uint64_t bound_pc, uint64_t bound_entry);
@@ -543,9 +521,6 @@ extern void bridge_guest_jump_link(uint64_t cpu_addr, uint64_t jump_addr,
                                    uint64_t host_addr, uint64_t pc);
 extern uint32_t bridge_prepare_host_call(uint64_t dispatch_addr);
 extern int32_t bridge_search_overrides(const uint64_t *overrides, size_t count, uint64_t pc);
-
-// ---- Fast TLS-bound dispatch, leaf-admit, and callback paths ----
-// Slow paths, faults, fiber switches, and checkpoints stay in Blood.
 
 static inline uint32_t frame_stop_word_load(const uint8_t *frame) {
     const uint32_t *stop_word = *(const uint32_t *const *)(frame + BR_FRAME_STOP_WORD);
@@ -674,7 +649,7 @@ static inline BridgeAction br_dispatch_fast_impl(void *cpu, int has_bound,
         return bridge_dispatch_slow((uint64_t)(uintptr_t)cpu, (uint32_t)has_bound, bound_pc, bound_entry);
     }
     uint64_t initial = *(const uint64_t *)((const uint8_t *)cpu + BR_CPU_PC);
-    // br_is_host_slot also rejects RET_HOST (0x70200ff000).
+    // Also catches RET_HOST.
     if (__builtin_expect(br_is_host_slot(initial), 0)) {
         return bridge_dispatch_slow((uint64_t)(uintptr_t)cpu, (uint32_t)has_bound, bound_pc, bound_entry);
     }
@@ -724,7 +699,7 @@ BridgeAction zg_br_dispatch_bound_fast(void *cpu, uint64_t pc, uint64_t entry) {
 
 __attribute__((visibility("hidden")))
 int32_t zg_br_leaf_admit_fast(uint64_t pc) {
-    // HOST_BASE..HOST_BASE+HOST_SIZE includes RET_HOST (0x70200ff000).
+    // This range includes RET_HOST.
     if (__builtin_expect((pc - BR_HOST_BASE) < BR_HOST_SIZE, 0)) {
         return 0;
     }
@@ -951,42 +926,41 @@ uint64_t zg_br_prepare_host_call_addr(void) {
     return (uint64_t)(uintptr_t)&bridge_prepare_host_call;
 }
 
-// ---- Hot function-pointer table (33 slots = 264 bytes, matches gateway.s) ----
-
+// Offsets hardcoded in asm/gateway.s and asm/continuation.s.
 static void *const BRIDGE_HOT_TABLE[33] = {
-    (void *)zg_br_dispatch_fast,           //  0 (  0)
-    (void *)zg_br_dispatch_bound_fast,     //  1 (  8)
-    (void *)bridge_gate_returned,          //  2 ( 16)
-    (void *)zg_br_callback_fast,           //  3 ( 24)
-    (void *)bridge_gate_stop,              //  4 ( 32)
-    (void *)bridge_gate_poll,              //  5 ( 40)
-    (void *)zg_br_checkpoint_host_fast,    //  6 ( 48)
-    (void *)bridge_gate_try_service,       //  7 ( 56)
-    (void *)zg_br_svc_fast,                //  8 ( 64)
-    (void *)zg_shim_spin,                  //  9 ( 72)
-    (void *)zg_shim_zero_pair,             // 10 ( 80)
-    (void *)bridge_gate_ticks,             // 11 ( 88)
-    (void *)bridge_gate_tick_hz,           // 12 ( 96)
-    (void *)bridge_gate_pacga,             // 13 (104)
-    (void *)bridge_gate_ticks_to_ns,       // 14 (112)
-    (void *)bridge_gate_ns_to_ticks,       // 15 (120)
-    (void *)bridge_gate_brk,               // 16 (128)
-    (void *)bridge_gate_udf,               // 17 (136)
-    (void *)bridge_gate_longjmp,           // 18 (144)
-    (void *)bridge_gate_cont_fault,        // 19 (152)
-    (void *)bridge_gate_fnprof,            // 20 (160)
-    (void *)bridge_enter_begin,            // 21 (168)
-    (void *)bridge_enter_end,              // 22 (176)
-    (void *)bridge_resumed,                // 23 (184)
-    (void *)bridge_fiber_start,            // 24 (192)
-    (void *)bridge_fiber_finish,           // 25 (200)
-    (void *)bridge_cont_slot,              // 26 (208)
-    (void *)zg_br_lookup_pc,               // 27 (216)
-    (void *)zg_br_leaf_admit_fast,         // 28 (224)
-    (void *)bridge_guest_cpu_op,           // 29 (232)
-    (void *)bridge_guest_fp_value_v2,      // 30 (240)
-    (void *)bridge_scene_projection_phase, // 31 (248)
-    (void *)bridge_guest_jump_link,        // 32 (256)
+    (void *)zg_br_dispatch_fast,
+    (void *)zg_br_dispatch_bound_fast,
+    (void *)bridge_gate_returned,
+    (void *)zg_br_callback_fast,
+    (void *)bridge_gate_stop,
+    (void *)bridge_gate_poll,
+    (void *)zg_br_checkpoint_host_fast,
+    (void *)bridge_gate_try_service,
+    (void *)zg_br_svc_fast,
+    (void *)zg_shim_spin,
+    (void *)zg_shim_zero_pair,
+    (void *)bridge_gate_ticks,
+    (void *)bridge_gate_tick_hz,
+    (void *)bridge_gate_pacga,
+    (void *)bridge_gate_ticks_to_ns,
+    (void *)bridge_gate_ns_to_ticks,
+    (void *)bridge_gate_brk,
+    (void *)bridge_gate_udf,
+    (void *)bridge_gate_longjmp,
+    (void *)bridge_gate_cont_fault,
+    (void *)bridge_gate_fnprof,
+    (void *)bridge_enter_begin,
+    (void *)bridge_enter_end,
+    (void *)bridge_resumed,
+    (void *)bridge_fiber_start,
+    (void *)bridge_fiber_finish,
+    (void *)bridge_cont_slot,
+    (void *)zg_br_lookup_pc,
+    (void *)zg_br_leaf_admit_fast,
+    (void *)bridge_guest_cpu_op,
+    (void *)bridge_guest_fp_value_v2,
+    (void *)bridge_scene_projection_phase,
+    (void *)bridge_guest_jump_link,
 };
 
 uint64_t zg_br_hot_table(void) {

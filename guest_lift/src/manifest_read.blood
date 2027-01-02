@@ -1,8 +1,5 @@
 namespace guest_lift
 
-// Streaming reader for schema-1 `execution.json` using `std.json.Pull`,
-// plus helper to build per-entry `Continuations` maps and load patched `.text`.
-
 fn jr_eq(raw: [u8], want: str) -> bool {
     if raw.len() != want.len() { return false }
     for i in 0..raw.len() {

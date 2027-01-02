@@ -1,37 +1,29 @@
 namespace graphics
 
-// One of the game's textures, as an image on the card.
-
 pub struct TextureSpec {
     pub desc: guest_layout.TexDesc
-    /// Where it lies, in as many pieces as it takes.
     pub spans: Vec<gpu.Span>
-    /// The game's processor cannot see this memory.
+    /// CPU-inaccessible memory.
     pub hidden: bool
 }
 
-/// How the bytes of a texture relate to its image.
 @derive(Copy, Eq)
 enum Mirror {
-    /// Texel for texel.
     Exact
-    /// Decoded, so only memory can change it.
+    /// ASTC, only ever loaded from memory.
     Decoded
-    /// Not mirrored byte-for-byte: samples and packed depth have no single place.
-    /// `expand_rgb` and `Depth24ToFloat` CPU uploads convert via `convert_packed`.
+    /// No GPU copies to or from guest memory. CPU uploads of some formats go through convert_packed.
     Apart
 }
 
-/// The newest bytes of a level and layer are in another image.
+/// The newest contents of part `target` are in part `source` of texture `from`.
 @derive(Copy)
 struct Pull {
     from: u64
-    /// Which level and layer there, and here.
     source: u64
     target: u64
 }
 
-/// Another image that has levels and layers in common.
 @derive(Copy)
 struct Shared {
     with: u64
@@ -47,38 +39,31 @@ struct Texture {
     hidden: bool
     image: gpu.Image
     mirror: Mirror
-    /// Bytes between rows when it is not tiled.
+    /// Row pitch in bytes, or 0 when tiled.
     stride: u32
-    /// Every level of the first layer, then of the next.
     parts: Vec<guest_layout.LevelGeometry>
-    /// The image holds nothing yet.
     blank: bool
-    /// Bytes that are newer in memory than in the image or in what it pulls.
+    /// Texture-relative bytes newer in memory than in this image or its pulls.
     stale: Ranges
     pulls: Vec<Pull>
     shared: Vec<Shared>
-    /// When the contents of each part were written, through this image or one
-    /// it gets them from, or zero.
+    /// Per-part `Textures.clock` of the last GPU write, here or in an alias. 0 if none.
     written: Vec<u64>
-    /// Parts that memory has not been given.
+    /// Parts newer in this image than in memory.
     unsaved: Vec<bool>
-    /// Its memory is known to be under an image that gets written.
+    /// `Textures.cover` has run for this texture.
     drawn: bool
-    /// Parts written since anyone else last took notice.
+    /// Last parts passed to `wrote`. Must be cleared whenever another write could matter.
     noted: Option<Parts>
-    /// Texture objects and descriptors using it.
     users: u32
-    /// Descriptors among them, which shaders may read at any time.
+    /// The subset of `users` that are descriptor slots.
     visible: u32
-    /// It is on the list of those to bring up to date.
     waiting: bool
-    /// The submission that last used it.
+    /// Timeline value of the last submission using it.
     used: u64
-    /// Cached render-target views pointing at this texture (for O(1) drop skip).
     view_count: u32
 }
 
-/// A block of levels and layers.
 @derive(Copy, Eq)
 pub struct Parts {
     pub level: u32 = 0
@@ -95,7 +80,6 @@ fn describe_failure(d: guest_layout.TexDesc) -> str {
     "format ${d.format}, target ${d.target}, ${d.width}x${d.height}x${d.depth}, ${d.levels} levels, ${d.samples} samples"
 }
 
-/// The image to keep a texture in.
 fn image_spec(
     device: gpu.Device,
     d: guest_layout.TexDesc,
@@ -117,7 +101,7 @@ fn image_spec(
         usage |= vulkan_sys.VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
     } else if info.block.width == 1 {
         usage |= vulkan_sys.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
-        // Non-image render targets retain RADV's attachment-only barrier paths.
+        // 0x04 is the NVN IMAGE flag. Leaving storage off otherwise keeps RADV's attachment-only barriers.
         if d.samples <= 1 && (d.flags & 0x04) != 0 {
             usage |= vulkan_sys.VK_IMAGE_USAGE_STORAGE_BIT
         }
@@ -141,7 +125,6 @@ fn image_spec(
     }
 }
 
-/// What the game's description comes to.
 priv struct Shape {
     info: guest_layout.FormatInfo
     layout: guest_layout.Layout
@@ -207,13 +190,11 @@ fn Texture.open(
     }
 }
 
-/// Which part a level and layer is.
 fn Texture.part(t: Texture, level: u32, layer: u32) -> u64 {
     (layer * t.desc.level_count() + level).to_u64()
 }
 
-/// The parts numbered here, clipped to those it has. Slices of a 3D texture
-/// all belong to its one layer.
+/// Clipped to existing parts. All slices of a 3D texture map to layer 0.
 fn Texture.numbers(t: Texture, p: Parts) -> Vec<u64> {
     let out: Vec<u64> = []
     let deep = t.desc.target == 2
@@ -235,7 +216,6 @@ fn Texture.layer(t: Texture, part: u64) -> u32 {
     (part / t.desc.level_count().to_u64()).to_u32()
 }
 
-/// All of a part, for copying it to or from memory.
 fn Texture.area(t: Texture, part: u64) -> gpu.TileArea {
     let level = t.level(part)
     gpu.TileArea {
@@ -250,7 +230,6 @@ fn Texture.area(t: Texture, part: u64) -> gpu.TileArea {
     }
 }
 
-/// Where a part starts and ends within the texture, padding included.
 fn Texture.extent(t: Texture, part: u64) -> tiling.ByteRange {
     let start = t.parts[part].base
     tiling.ByteRange { start, end: start + gpu.footprint(t.area(part)) }
@@ -268,7 +247,6 @@ fn Texture.region(t: Texture, part: u64, aspect: u32) -> gpu.Region {
     }
 }
 
-/// Its bytes within a run of memory, counted from the texture's start.
 fn Texture.within(t: Texture, place: u64, bytes: u64) -> Ranges {
     let out = Ranges.none()
     let at: u64 = 0
@@ -283,7 +261,6 @@ fn Texture.within(t: Texture, place: u64, bytes: u64) -> Ranges {
     out
 }
 
-/// Whether a part of each is made of the very same bytes, seen the same way.
 priv fn coincide(a: Texture, i: u64, b: Texture, j: u64) -> bool {
     let (p, q) = (a.parts[i], b.parts[j])
     a.spans[0].place + p.base == b.spans[0].place + q.base
@@ -291,7 +268,6 @@ priv fn coincide(a: Texture, i: u64, b: Texture, j: u64) -> bool {
         && p.tile_h == q.tile_h && p.tile_d == q.tile_d && p.block == q.block && a.stride == b.stride
 }
 
-/// The parts that can be copied straight from one image to the other.
 fn Texture.common(a: Texture, b: Texture, device: gpu.Device) -> Vec<(u64, u64)> {
     let out: Vec<(u64, u64)> = []
     if a.spans.len() != 1 || b.spans.len() != 1 || a.mirror == .Decoded || b.mirror == .Decoded || a.desc.samples != b.desc.samples {

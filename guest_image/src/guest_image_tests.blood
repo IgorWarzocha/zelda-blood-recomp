@@ -39,14 +39,12 @@ test "compile minimal manifest produces valid ELF64 relocatable object" {
     assert(built.module_count == 1)
     assert(built.entry_count == 2)
     let b = built.bytes.view_of()
-    // ELF magic + class64 + little endian + ET_REL + EM_X86_64
     assert(b[0] == 0x7f && b[1] == 'E' && b[2] == 'L' && b[3] == 'F')
     assert(b[4] == 2 && b[5] == 1 && b[6] == 1)
     assert(read_u16_le(b, 16) == 1)
     assert(read_u16_le(b, 18) == 62)
     assert(read_u16_le(b, 60) == 8)
     assert(read_u16_le(b, 62) == 7)
-    // Verify .rodata starts with "amod\0" then sorted expected hashes ("amod\0...", "zmod\0...")
     let shoff = read_u64_le(b, 40)
     let ro_off = read_u64_le(b, shoff + 64 + 24)
     assert(b[ro_off] == 'a' && b[ro_off + 1] == 'm' && b[ro_off + 4] == 0)
@@ -70,7 +68,6 @@ test "compile empty image patches and empty sets without scene" {
     assert(built.entry_count == 1)
     let b = built.bytes.view_of()
     let shoff = read_u64_le(b, 40)
-    // .bss size is max(0, 1) == 1
     let bss_size = read_u64_le(b, shoff + 4 * 64 + 32)
     assert(bss_size == 1)
 }

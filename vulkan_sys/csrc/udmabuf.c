@@ -1,4 +1,3 @@
-/* Turn part of a sealed memfd into a DMA-BUF the GPU driver can import. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -16,7 +15,6 @@ static void open_udmabuf(void) {
     g_udmabuf = fd < 0 ? -errno : fd;
 }
 
-/* The new descriptor, or a negative errno. */
 int32_t zvk_export_memfd(int32_t memfd, uint64_t offset, uint64_t size) {
     pthread_once(&g_once, open_udmabuf);
     if (g_udmabuf < 0) return g_udmabuf;
@@ -25,7 +23,6 @@ int32_t zvk_export_memfd(int32_t memfd, uint64_t offset, uint64_t size) {
     return fd < 0 ? -errno : fd;
 }
 
-/* Several (offset, size) runs of one memfd, back to back in one DMA-BUF. */
 int32_t zvk_export_memfd_runs(int32_t memfd, const uint64_t *runs, uint64_t count) {
     pthread_once(&g_once, open_udmabuf);
     if (g_udmabuf < 0) return g_udmabuf;
@@ -47,8 +44,6 @@ int32_t zvk_export_memfd_runs(int32_t memfd, const uint64_t *runs, uint64_t coun
 
 void zvk_close_fd(int32_t fd) { close(fd); }
 
-/* Where the first page at or after `at` that holds anything is, or the
- * largest offset when there is none. */
 uint64_t zvk_next_data(int32_t memfd, uint64_t at) {
     off_t found = lseek(memfd, (off_t)at, SEEK_DATA);
     return found < 0 ? UINT64_MAX : (uint64_t)found;

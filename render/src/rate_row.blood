@@ -1,14 +1,10 @@
 namespace render
 
-// Which row of the shading rate palette a shader picks, proved from what it
-// stores rather than from what it declares. A shader that always picks the
-// same row lets the image alone decide the rate. Anything not understood
-// counts as able to pick any row.
+// Proves from SPIR-V which shading rate palette row a shader writes. Anything unrecognised is `.Any`.
 
 @derive(Copy)
 priv struct Op {
     code: u32
-    /// First operand's place, and how many there are.
     at: u64
     count: u64
 }
@@ -29,7 +25,7 @@ priv struct Block {
 priv struct Proof {
     words: Vec<u32>
     ops: Vec<Op>
-    /// Instructions by the value or type they make.
+    /// Maps a result ID to its defining instruction.
     makes: Map<u32, u64>
     push: u32
     wide: u32
@@ -71,7 +67,6 @@ priv fn Proof.has(p: Proof, o: Op, value: u32) -> bool {
     false
 }
 
-/// The instruction that makes an id, if it is of this kind.
 priv fn Proof.maker(p: Proof, id: u32, code: u32) -> Option<Op> {
     let .Some(i) = p.makes.lookup(id) else {
         return .None
@@ -100,7 +95,6 @@ priv fn Proof.literal(p: Proof, id: u32) -> Option<u32> {
     .None
 }
 
-/// Find the push data, which must be the eight addresses our shaders declare.
 priv fn Proof.find_push(mut p: Proof) -> Option<()> {
     let found: Option<(u32, u32)> = .None
     for o in p.ops {
@@ -159,7 +153,7 @@ priv fn Proof.is_palette(p: Proof, id: u32) -> bool {
         && p.arg(to, 1) == 9 && p.arg(to, 2) == p.wide
 }
 
-/// The row read by keeping four bits of the palette shifted down.
+/// Matches `(palette >> k) & 15`.
 priv fn Proof.masked(p: Proof, ty: u32, mask: u32, value: u32) -> Option<u64> {
     if p.literal(mask) != .Some(15) {
         return .None
@@ -186,7 +180,6 @@ priv fn Proof.masked(p: Proof, ty: u32, mask: u32, value: u32) -> Option<u64> {
     .Some((shift / 4).to_u64())
 }
 
-/// The one row a value can be, however it gets there.
 priv fn Proof.row(p: Proof, id: u32, ty: u32, mut on_way: Vec<u32>) -> Option<u64> {
     let .Some(i) = p.makes.lookup(id) else { return .None }
     let o = p.ops[i]
@@ -228,7 +221,7 @@ priv fn Proof.row(p: Proof, id: u32, ty: u32, mut on_way: Vec<u32>) -> Option<u6
     all
 }
 
-/// Words in each label of a switch on this value.
+/// Words per literal in an `OpSwitch` on `value`.
 priv fn Proof.label_words(p: Proof, value: u32) -> Option<u64> {
     let .Some(i) = p.makes.lookup(value) else { return .None }
     let .Some(ty) = p.maker(p.arg(p.ops[i], 0), 21) else { return .None }
@@ -236,8 +229,6 @@ priv fn Proof.label_words(p: Proof, value: u32) -> Option<u64> {
     if width == 32 || width == 64 { .Some((width / 32).to_u64()) } else { .None }
 }
 
-/// Follow the entry function a step further. False when it does something
-/// that cannot be followed.
 priv fn Proof.step(p: Proof, mut blocks: Vec<Block>, o: Op) -> bool {
     let line = o.code == 8 || o.code == 317
     if o.code == 248 {
@@ -289,7 +280,6 @@ priv fn Proof.step(p: Proof, mut blocks: Vec<Block>, o: Op) -> bool {
     true
 }
 
-/// Whether no way through returns without having stored.
 priv fn always_writes(blocks: [Block]) -> bool {
     let places: Map<u32, u64> = Map.new()
     for i in 0..blocks.len() {
@@ -357,7 +347,7 @@ priv fn prove(words: [u32]) -> Option<Row> {
     }
     let .Some(out) = output else { return .Some(.First) }
     let .Some(main) = entry else { return .None }
-    // Only a vertex shader's outputs are looked at when it returns.
+    // Only vertex shader outputs are observed at return.
     if main.count < 4 || p.arg(main, 0) != 0 {
         return .None
     }

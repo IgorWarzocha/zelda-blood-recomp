@@ -11,7 +11,7 @@ struct Domain {
     source_loads: Vec<u32>
 }
 
-/// Called only in the true branch of this proof's draw-uniform guard.
+/// Only where proof.valid is known to hold.
 fn Gen.native_constant_domain_enter(mut g: Gen, proof: Qualified) {
     g.native.constant_domain = .Some(proof.domain.clone())
 }

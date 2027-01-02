@@ -1,20 +1,10 @@
 namespace kernel
 
-// Mutex and process-wide condvar SVCs:
-// - ArbitrateLock (0x1A)
-// - ArbitrateUnlock (0x1B)
-// - WaitProcessWideKeyAtomic (0x1C)
-// - SignalProcessWideKey (0x1D)
-//
-// The condvar key is published before the lock is released.
-// A signalled waiter takes a free lock or becomes a lock waiter.
-// Mirrors `kernel/src/lock.rs`.
+// wait_key must publish the condvar key before releasing the lock.
 
-/// Mutex waiters indexed by address and creation order for direct priority donation.
 @derive(Eq, Show)
 pub struct LockQueue {
     priv addresses: AddressQueue
-    /// Sorted by `ThreadId.raw()` (creation order).
     priv donors_sorted: Vec<u64>
 }
 
@@ -33,7 +23,6 @@ pub fn LockQueue.insert(mut lq: LockQueue, address: u64, id: ThreadId) {
             break n
         }
         if lq.donors_sorted[i] == raw {
-            // Already present; keep address queue consistent.
             lq.addresses.insert(address, id)
             return
         }
@@ -269,7 +258,6 @@ priv fn Kernel.lock_acquire_for(
     }
     let owner = current & ~WAITERS_BIT
     let seq = k.bump_seq()
-    // Condvar membership ends here; thread stays blocked, now waiting on the mutex.
     k.clear_wait_membership(id)?
     let idx = k.thread_index(id)?
     k.threads.threads[idx].sched = .Lock

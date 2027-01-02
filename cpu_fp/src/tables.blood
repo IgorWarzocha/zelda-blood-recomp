@@ -1,8 +1,5 @@
 namespace cpu_fp
 
-// Baked .rodata AArch64 scalar-FP and AdvSIMD estimate tables from `cpu/src/tables.rs`.
-// Module-level `const` arrays compile to direct `.rodata` GEP loads with zero stack copies.
-
 const RECIP_TAB: [u8; 256] = [
     255, 253, 251, 249, 247, 245, 243, 241, 240, 238, 236, 234, 232, 230, 229, 227,
     225, 223, 221, 220, 218, 216, 215, 213, 211, 210, 208, 206, 205, 203, 201, 200,

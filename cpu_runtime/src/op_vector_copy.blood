@@ -1,6 +1,5 @@
 namespace cpu_runtime
 
-// AdvSIMD lane copies, permutes, extract, and table lookups.
 // Ported from `lifter/src/runtime/vector_copy.rs` (LAS Recomp, MIT, Copyright (c) 2026 Peiikai).
 
 @derive(Copy, Eq)

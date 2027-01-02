@@ -1,7 +1,5 @@
 namespace ampere_spirv
 
-/// True when enabling `DenormFlushToZero 32` on the module preserves the guest
-/// contract of every instruction in the shader.
 fn module_flush_safe(_guest: Guest, insts: [Inst]) -> bool {
     (for inst in insts {
         if !(match inst {

@@ -1,21 +1,17 @@
 namespace host
 
-// The player's window. SDL wants it made and looked after on the main thread,
-// so that thread does nothing else while the game runs.
+// SDL requires the window to stay on the main thread.
 
 const TITLE: str = "Zelda"
-/// How long to go without an event before looking at the game again, and how
-/// long with a gamepad that the game may want to shake.
 const LOOK_MS: i32 = 50
 const PAD_LOOK_MS: i32 = 4
 const F11: u32 = 68
-/// Shift, Ctrl, Alt and Super, either side.
+/// SDL modifier bits for Shift, Ctrl, Alt and Super.
 const CHORD: u16 = 0x0fc3
 
 linear struct Screen {
     window: sdl_sys.WindowHandle
     fullscreen: bool
-    /// The size the player chose for it.
     wanted: (i32, i32)
 }
 
@@ -27,14 +23,12 @@ fn Screen.open(settings: Settings) -> Screen needs { sdl_sys.Sdl3, std.sys.Env, 
     sdl_sys.Sdl3.set_hint(c"SDL_APP_ID", c"zelda-rust-recomp")
     sdl_sys.Sdl3.set_hint(c"SDL_VIDEO_ALLOW_SCREENSAVER", c"0")
     sdl_sys.Sdl3.init(sdl_sys.INIT_VIDEO) catch { e => fail said(e) }
-    // Without speakers the game is silent and says so when it starts to play.
     let _ = try sdl_sys.Sdl3.init(sdl_sys.INIT_AUDIO)
     let (width, height) = settings.window
     let window = sdl_sys.Sdl3.create_window(TITLE, sdl_sys.WindowConfig { width, height }) catch {
         e => { sdl_sys.Sdl3.quit(); fail said(e) }
     }
     let s = Screen { window, fullscreen: false, wanted: settings.window }
-    // A window of another size or shape still shows the game.
     sdl_sys.Sdl3.set_window_pixels(s.window, width, height) catch { _ => () }
     if settings.fullscreen { s.show_whole(true) }
     start_pads(settings)
@@ -54,7 +48,6 @@ fn Screen.show_whole(mut s: Screen, whole: bool) needs { sdl_sys.Sdl3 } {
     }
 }
 
-/// In pixels; nothing while the window is hidden.
 fn Screen.size(s: Screen) -> (u32, u32) needs { sdl_sys.Sdl3 } {
     match try sdl_sys.Sdl3.window_size_pixels(s.window) {
         .Ok(size) => (std.num.max(size.width, 0).to_u32(), std.num.max(size.height, 0).to_u32())
@@ -66,12 +59,10 @@ fn Screen.surface(s: Screen, instance: u64) -> u64 needs { sdl_sys.Sdl3 } fails 
     sdl_sys.Sdl3.vulkan_create_surface(s.window, instance) catch { e => fail said(e) }
 }
 
-/// Whether the player's keys go to this window.
 fn Screen.is_front(s: Screen) -> bool needs { sdl_sys.Sdl3 } {
     sdl_sys.Sdl3.window_flags(s.window) & sdl_sys.WINDOW_INPUT_FOCUS != 0
 }
 
-/// Start looking for gamepads. Without them there is still the keyboard.
 fn start_pads(settings: Settings) needs { sdl_sys.Sdl3, std.sys.Env, std.sys.Stdio } {
     if settings.no_input { return }
     if std.sys.Env.var("SDL_GAMECONTROLLER_IGNORE_DEVICES") is .Some(hidden) && input.unhide_valve(hidden) is .Some(kept) {
@@ -84,7 +75,6 @@ fn start_pads(settings: Settings) needs { sdl_sys.Sdl3, std.sys.Env, std.sys.Std
     }
 }
 
-/// Look after the window until the game ends. Closing it ends the game.
 fn Host.mind(h: Host, mut s: Screen, mut i: Interface, instance: u64) needs {
     AllocatorStats,
     lifted.LiftedRaw, player.FontRaw, sdl_sys.Sdl3, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio
@@ -120,8 +110,6 @@ fn Host.mind(h: Host, mut s: Screen, mut i: Interface, instance: u64) needs {
     }
 }
 
-/// Pass what the player does with the gamepad to the game, and the game's
-/// vibration back.
 fn Host.handle_pads(h: Host, mut pads: input.Pads, hotplug: bool) needs { sdl_sys.Sdl3, std.sys.Clock, std.sys.Stdio } {
     let now = std.sys.Clock.now()
     let options = h.settings.controls

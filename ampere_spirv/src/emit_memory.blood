@@ -1,11 +1,5 @@
 namespace ampere_spirv
 
-// Constant domains, direct storage bindings, global access and atomics.
-// Mirrors Rust `emit/native/constants*.rs`, `emit/native/ssbo_direct.rs`,
-// `emit/native/global_memory.rs` and `emit/native/atomic.rs`.
-
-// --- Constant domains ---
-
 fn Gen.native_constant_domain(mut g: Gen, source_bytes: u32, uses: [ConstantUse], source_loads: [u32]) -> Qualified {
     let extents: [u32; 18] = [0; 18]
     for usage in uses {
@@ -32,12 +26,10 @@ fn Gen.native_constant_domain(mut g: Gen, source_bytes: u32, uses: [ConstantUse]
         let admitted = g.module.result(OP_LOGICAL_AND, g.bool_ty, [enough, aligned])
         valid = g.module.result(OP_LOGICAL_AND, g.bool_ty, [valid, admitted])
     }
-    // Only descriptor snapshots are inspected. Failure neither reads guest bytes
-    // nor reports a fault; the original source arm still owns both.
+    // Failure falls back to the original path without faulting.
     Qualified { valid, all_static, domain: Domain { extents, source_loads: copied(source_loads) } }
 }
 
-/// Bytes of a driver-qualified bank every invocation may read.
 fn static_extent(guest: Guest, usage: ConstantUse) -> u32 {
     let bank = usage.bank.to_u32()
     let compute = guest.stage == .Compute
@@ -110,12 +102,11 @@ fn Gen.native_qualified_source_word(mut g: Gen, byte: u32, site: u32) -> Option<
     let (physical, _) = g.native_cbuf_descriptor(g.one)
     let wide = g.native_widen(byte)
     let address = g.native_add(physical, wide)
-    // The source proof supplies the exact indexed domain, including no-wrap and
-    // alignment. Read the real C1 word at this PC without a failure arm.
+    // The source proof guarantees bounds and alignment.
     .Some(g.native_cbuf_scalar_read(g.one, address, 4))
 }
 
-/// Whether a bank is known read-only or known writable; none when mixed.
+/// None when the bank is dynamic and policies are mixed.
 fn Gen.native_cbuf_readonly(g: Gen, bank: u32) -> Option<bool> {
     let all = (1u32 << CBUF_COUNT.to_u32()) - 1
     let mask = g.native.readonly_constant_banks & all
@@ -130,7 +121,6 @@ fn Gen.native_cbuf_readonly(g: Gen, bank: u32) -> Option<bool> {
     .None
 }
 
-/// Entry-hoisted emptiness of an aligned user bank, when one applies.
 priv fn Gen.hoisted_missing(g: Gen, bank: u32, bounds: Bounds) -> Option<u32> {
     if g.native.fault_capture.is_some() || bounds.aligned != g.true_id {
         return .None
@@ -145,7 +135,6 @@ priv fn Gen.hoisted_missing(g: Gen, bank: u32, bounds: Bounds) -> Option<u32> {
     }
 }
 
-/// Reports a failed constant read and yields the block it ends in.
 priv fn Gen.report_cbuf(mut g: Gen, bank: u32, byte: u32, size: u32, bounds: Bounds, bytes: u32, site: u32) -> u32 {
     let access = ACCESS_READ | ACCESS_CONSTANT
     if g.hoisted_missing(bank, bounds) is .Some(report) {
@@ -177,7 +166,7 @@ fn Gen.native_guarded_cbuf(mut g: Gen, bank: u32, byte: u32, site: u32, bytes: u
     let offset = if g.uint_literal(byte) is .Some(literal) { g.native_u64(literal.to_u64()) } else { g.native_widen(byte) }
     let at = g.native_add(physical, offset)
     let word = g.native_cbuf_scalar_read(bank, at, bytes)
-    // A mixed-policy dynamic bank emits its own inner selection merge.
+    // The read may end in an inner merge; name a known predecessor for the phi.
     let read_end = load
     if g.native_cbuf_readonly(bank).is_none() {
         read_end = g.module.id()
@@ -208,8 +197,6 @@ fn Gen.native_fault_report(mut g: Gen, address: u32, guest: u32, bytes: u32, acc
     g.module.call(g.bool_ty, function, [address, guest, bytes, access, site])
 }
 
-// --- Direct storage bindings ---
-
 fn Gen.ssbo_direct_target(g: Gen, site: u32) -> Option<SsboDirectTarget> {
     if g.native.fault_capture.is_some() || g.native.ssbo_hints.is_empty() {
         return .None
@@ -230,12 +217,10 @@ struct SsboAccess {
     access: u32
 }
 
-/// How a direct binding covers one access.
 @derive(Copy)
 enum SsboRoute {
     Refused
     Resolved { fast: u32, physical: u32 }
-    /// The caller computes the full guest address, then resolves with it.
     NeedsGuest { hint: SsboHintIds, length: u32 }
 }
 
@@ -281,7 +266,6 @@ fn Gen.ssbo_direct_route(mut g: Gen, target: SsboDirectTarget, word: Word, want:
     if target.direct_ur_base && offset >= 0 {
         let immediate = offset.to_u32()
         if want.atomic || reg == 255 {
-            // Wave-uniform static offset [UR + RZ + imm].
             let .Some(need) = checked_add(immediate, want.width) else {
                 return .Refused
             }
@@ -293,12 +277,10 @@ fn Gen.ssbo_direct_route(mut g: Gen, target: SsboDirectTarget, word: Word, want:
             }
             return .Resolved { fast, physical: g.hint_address(hint, immediate) }
         }
-        // Direct 32-bit register index [UR + R + imm].
         let .Some(need) = checked_add(immediate, want.width - 1) else {
             return .Refused
         }
         let index = g.reg(reg)
-        // index < limit iff imm + index + width <= length, without wraparound.
         let need_id = g.uconst(need)
         let has_room = g.module.result(OP_U_GREATER_THAN, g.bool_ty, [length, need_id])
         let room = g.module.result(OP_I_SUB, g.uint_ty, [length, need_id])
@@ -317,7 +299,6 @@ fn Gen.ssbo_direct_route(mut g: Gen, target: SsboDirectTarget, word: Word, want:
     if hint.guest == 0 { .Refused } else { .NeedsGuest { hint, length } }
 }
 
-/// General 64-bit guest address against the binding's guest range.
 fn Gen.ssbo_direct_general(mut g: Gen, hint: SsboHintIds, length: u32, guest: u32, want: SsboAccess) -> (u32, u32) {
     let offset = g.module.result(OP_I_SUB, g.native.uint64, [guest, hint.guest])
     let width = g.uconst(want.width)
@@ -332,14 +313,11 @@ fn Gen.ssbo_direct_general(mut g: Gen, hint: SsboHintIds, length: u32, guest: u3
         lane = g.aligned_within(lane, low, want.align)
     }
     let fast = g.whole_wave(lane)
-    // The fast arm proves offset < 2^32, so narrowing it lets RDNA 4 fold the
-    // scalar base and the vector offset.
+    // The fast arm proves offset < 2^32; narrowing lets RDNA 4 fold base and offset.
     let narrow = g.module.result(OP_U_CONVERT, g.uint_ty, [offset])
     let wide = g.native_widen(narrow)
     (fast, g.native_add(hint.physical, wide))
 }
-
-// --- Global access ---
 
 fn Gen.native_global_load(mut g: Gen, ty: u32, pointer: u32, alignment: u32, cta_scope: Option<u32>) -> u32 {
     let access = g.global_memory_access(alignment, cta_scope.is_some())
@@ -359,7 +337,6 @@ fn Gen.native_global_store(mut g: Gen, pointer: u32, value: u32, alignment: u32,
     g.module.void_with(OP_STORE, [pointer, value], access.words())
 }
 
-/// A validated LDG/STG.
 @derive(Copy)
 struct GlobalAccess {
     store: bool
@@ -388,7 +365,6 @@ priv fn global_mode_valid(word: Word, store: bool, uniform: bool) -> bool {
         && (word.word(3) & 0xc000_01ff) == 0
 }
 
-/// Transfers one component at an already admitted physical address.
 priv fn Gen.global_component(mut g: Gen, a: GlobalAccess, physical: u32, register: u8) {
     let (value_ty, pointer_ty) = match a.bytes {
         1 => (g.native.uint8, g.native.ptr8)
@@ -416,8 +392,7 @@ priv fn Gen.global_component(mut g: Gen, a: GlobalAccess, physical: u32, registe
     }
 }
 
-/// Opens the direct-binding arm. Returns its merge label, zero when absent, and
-/// the guest address when the route had to compute it.
+/// Returns (merge label or zero, guest address if computed) and leaves the fallback arm open.
 priv fn Gen.global_direct(mut g: Gen, a: GlobalAccess, word: Word) -> (u32, Option<u32>) fails { Error } {
     let .Some(target) = g.ssbo_direct_target(a.site) else {
         return (0, .None)
@@ -454,7 +429,6 @@ priv fn Gen.global_direct(mut g: Gen, a: GlobalAccess, word: Word) -> (u32, Opti
     (done, guest)
 }
 
-/// One page-table walk decides an aligned vector which stays inside its page.
 priv fn Gen.global_vector_walk(mut g: Gen, a: GlobalAccess, address: u32) {
     let physical = g.native_page_table_resolve(address, 1, a.access)
     let zero = g.native_u64(0)
@@ -498,13 +472,11 @@ priv fn Gen.admitted_address(mut g: Gen, physical: u32, bytes: u32) -> u32 {
     g.module.result(OP_LOGICAL_AND, g.bool_ty, [resident, aligned])
 }
 
-/// Walks and reports each component on its own, before touching its bytes.
 priv fn Gen.global_components(mut g: Gen, a: GlobalAccess, address: u32) {
     for component in 0..a.words {
         let bump = g.native_u64((component * a.bytes).to_u64())
         let guest = g.native_add(address, bump)
-        // An aligned scalar cannot cross a page, and the alignment check below
-        // rejects the rest, so one byte of residency is enough.
+        // An aligned scalar cannot cross a page, so one byte of residency suffices.
         let physical = g.native_page_table_resolve(guest, 1, a.access)
         let register = if a.data == 255 { a.data } else { a.data + component.to_u8() }
         if g.native_outlined_global_component(guest, physical, register, a.kind, a.store, a.cta_scope, a.site) {
@@ -545,11 +517,7 @@ fn Gen.native_global(mut g: Gen, word: Word) -> () fails { Error } {
     if data != 255 && data.to_u32() + words > 255 {
         fail g.native_mode(word)
     }
-    // STRONG.CTA (`order == 5`) orders accesses only within the same workgroup
-    // (CTA). When the shader never writes global memory (`!global_writes`), no
-    // invocation in the CTA can produce a global write to observe, so CTA-scope
-    // coherence is a no-op and loads stay cached/NonWritable. Keep STRONG.GPU
-    // (`7`) and STRONG.SYS (`10`) fences unconditionally.
+    // STRONG.CTA (5) is a no-op without global writes. STRONG.GPU (7) and STRONG.SYS (10) always fence.
     let strong_cta = order == 5 && g.native.global_writes
     let has_workgroup = g.stage == .Compute || g.stage == .Task || g.stage == .Mesh
     let cta_scope: Option<u32> = if strong_cta && g.vulkan_memory_model && has_workgroup {
@@ -603,9 +571,6 @@ fn Gen.native_global(mut g: Gen, word: Word) -> () fails { Error } {
     }
 }
 
-// --- Atomics ---
-
-/// A validated atomic, shared by its direct and walked arms.
 @derive(Copy)
 struct AtomicAccess {
     shared: bool
@@ -658,8 +623,7 @@ priv fn Gen.atomic_pointer_type(g: Gen, a: AtomicAccess) -> u32 {
     if a.wide { g.native.ptr64 } else { g.native.ptr32 }
 }
 
-/// Workgroup pointer and its validity. An invalid index is replaced by zero so
-/// no invalid logical pointer is ever formed.
+/// (pointer, valid). Invalid indices become zero so no invalid pointer is formed.
 priv fn Gen.shared_atomic_pointer(mut g: Gen, word: Word, guest: u32) -> (u32, u32) fails { Error } {
     if g.native.shared == 0 {
         fail g.native_mode(word)

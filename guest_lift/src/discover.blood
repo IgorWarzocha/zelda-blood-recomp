@@ -1,8 +1,5 @@
 namespace guest_lift
 
-// Entry discovery, branch index, setjmp/longjmp identification
-// (matching `compiled-guest/codegen/recomp/gen.py` and `module.py`).
-
 @derive(Copy, Eq)
 pub struct BranchEdge {
     pub dst: u64
@@ -241,12 +238,10 @@ pub fn make_guest_mod(name: str, base: u64, move nso: LoadedNso, table: PatchTab
         let s = nso.symbols[i]
         if s.shndx != 0u16 && sym_name_eq(image.view_of(), s, "longjmp") {
             let sz_off = 0u64
-            // Read st_size directly? Wait: SymEntry doesn't store st_size. Let's read from symbol table if needed.
             let _ = sz_off
             longjmp_ranges.push(RangeU64 { start: base + s.value, end: base + s.value })
         }
     }
-    // Re-read exact st_size for longjmp symbols from dynamic symtab.
     let dyn_info = rt_module.DynamicInfo {
         symtab: 0, strtab: 0, nsyms: 0, rela: 0, rela_count: 0, jmprel: 0, jmprel_count: 0,
         relr: 0, relr_count: 0, init: 0, init_array: 0, init_array_size: 0, has_init: 0, has_init_array: 0,
@@ -321,7 +316,6 @@ pub fn discover_entries(m: GuestMod) -> Vec<u64> {
     let n_words = (m.hi - m.lo) >> 2u64
     let starts: Vec<u64> = []
 
-    // Seeds: .eh_frame_hdr, exported STT_FUNC symbols, R_AARCH64_RELATIVE targets.
     let ehrs = eh_frame_records(m.image.view_of(), m.base, m.eh_start)
     for i in 0..ehrs.len() {
         let a = ehrs[i].entry
@@ -359,7 +353,6 @@ pub fn discover_entries(m: GuestMod) -> Vec<u64> {
             let imm = sext64((w & 0x03ff_ffffu32).to_u64(), 26u32)
             let tgt = idx.to_i64() + imm
             if (w >> 31u32) != 0u32 {
-                // BL target
                 if tgt >= 0i64 && tgt < n_i64 {
                     starts.push(tgt.to_u64())
                 }
@@ -383,7 +376,7 @@ pub fn discover_entries(m: GuestMod) -> Vec<u64> {
             }
         }
 
-        // ADR materialised target (excluding jump-table anchors).
+        // ADR targets, skipping likely jump-table anchors.
         if (w & 0x9f00_0000u32) == 0x1000_0000u32 {
             let near = false
             let max_br = idx + 16u64
@@ -417,7 +410,7 @@ pub fn discover_entries(m: GuestMod) -> Vec<u64> {
             }
         }
 
-        // ADRP + ADD (imm, 64-bit, unshifted) within 8 instructions.
+        // ADRP followed by ADD within 8 instructions.
         if (w & 0xffc0_0000u32) == 0x9100_0000u32 {
             let rn = (w >> 5u32) & 31u32
             for k in 1u64..=8 {
@@ -442,7 +435,6 @@ pub fn discover_entries(m: GuestMod) -> Vec<u64> {
 
     sort_dedup_u64(mut starts)
 
-    // Fixpoint: any direct branch crossing a function boundary creates a new start.
     loop {
         let added: Vec<u64> = []
         let st_view = starts.view_of()

@@ -1,11 +1,9 @@
 namespace guest_bridge
 
-// Host/guest x86-64 MXCSR state management, matching `compiled-guest/bridge/src/fp.rs`.
-
 const MXCSR_DEFAULT: u32 = 0x1f80
 const MXCSR_FLUSH_BITS: u32 = 0x8040
-const MXCSR_CLEAR_MASK: u32 = 0xffff_1fbf // ~0xe040 (clears RC + FTZ + DAZ)
-const FPCR_FZ_BIT: u64 = 0x0100_0000      // 1 << 24
+const MXCSR_CLEAR_MASK: u32 = 0xffff_1fbf  // Clears RC, FTZ and DAZ.
+const FPCR_FZ_BIT: u64 = 0x0100_0000
 
 @inline
 pub fn fp_capture() -> u32 needs { BridgeSys } {

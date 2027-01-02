@@ -1,9 +1,5 @@
 namespace kernel
 
-// Guest fibers. A fiber may resume on another thread. The host keeps the full CPU state.
-// Switching copies `tpidr`, `tpidrro`, `fpcr`, and `fpsr`. A new fiber's stack starts
-// at the top of its guest stack (16-byte aligned).
-
 @derive(Copy, Eq, Hash, Show)
 pub struct FiberRegs {
     pub sp: u64

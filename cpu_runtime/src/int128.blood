@@ -1,8 +1,5 @@
 namespace cpu_runtime
 
-// Compact, inline 128-bit two's-complement / unsigned integer arithmetic
-// for bit-exact AdvSIMD saturating, widening, narrowing, and rounding shifts.
-
 @derive(Copy, Eq)
 pub struct W128 {
     pub lo: u64
@@ -69,7 +66,6 @@ pub fn w128_mul_i64(a: i64, b: i64) -> W128 {
 @overflow(wrap)
 @inline(always)
 pub fn w128_mul_s(a: W128, b: W128) -> W128 {
-    // General 128x128 -> low 128 bits (two's-complement identical to unsigned low 128).
     let w = a.lo.mul_wide(b.lo)
     let hi = w.hi + (a.lo * b.hi) + (a.hi * b.lo)
     W128 { lo: w.lo, hi: hi }

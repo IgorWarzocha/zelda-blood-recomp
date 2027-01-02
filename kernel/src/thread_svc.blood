@@ -1,15 +1,5 @@
 namespace kernel
 
-// Thread priority, core mask, thread ID, processor number, and preemption-sync SVCs:
-// - GetThreadPriority (0x0C)
-// - SetThreadPriority (0x0D)
-// - GetThreadCoreMask (0x0E)
-// - SetThreadCoreMask (0x0F)
-// - GetCurrentProcessorNumber (0x10)
-// - GetThreadId (0x25)
-// - SynchronizePreemptionState (0x36)
-// Mirrors `kernel/src/thread_svc.rs`.
-
 pub fn Kernel.svc_thread(
     mut k: Kernel,
     id: ThreadId,
@@ -112,7 +102,7 @@ priv fn Kernel.set_mask(
         .Some(core) => !after_mask.allows(core)
         .None => false
     }
-    // Caller migrates immediately; any other owner yields at its own checkpoint.
+    // Other owners move at their own checkpoint.
     if off_core && id == caller {
         k.threads.threads[idx].affinity_handoff = false
         k.core_put(id)?

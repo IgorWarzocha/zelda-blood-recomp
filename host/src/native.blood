@@ -1,25 +1,19 @@
 namespace host
 
-// The SDK functions the host carries out itself, and where the game finds them.
-
-/// Where the game sees the host's functions: one every 16 bytes.
 const FUNCTIONS: u64 = 0x70_2000_0000
 
-/// `ZSTD_decompressMultiFrame` and streaming `ZstdDecompressor::decompressChunk`
-/// inside `KNOWN_MAIN`, accelerated via host `libzstd`.
+/// Valid only in `KNOWN_MAIN`.
 const GUEST_ZSTD_DECOMPRESS_MULTI_FRAME: u64 = 0x70_000e_b380
 const GUEST_ZSTD_STREAM_CHUNK: u64 = 0x70_000f_5c80
 const ZSTD_ERR_SRC_SIZE_WRONG: u64 = 0xffff_ffff_ffff_ffb8 // (size_t)-72
 const ZSTD_AWAY_THRESHOLD: u64 = 16384
 
-/// What the SDK calls back while it starts, ahead of the functions: modules
-/// are linked, run their constructors, and the game is leaving.
+/// Callbacks for `nn::init::Start`, placed before all other functions.
 const LINKED: u64 = 0
 const CONSTRUCT: u64 = 1
 const LEAVE: u64 = 2
 const CALLBACKS: u64 = 3
 
-/// Who carries a function out.
 @derive(Copy)
 enum Native {
     Fiber { call: FiberCall }
@@ -34,7 +28,6 @@ enum Native {
     Movie { call: MovieCall }
 }
 
-/// One function and the name the game links to.
 struct Import {
     name: str
     native: Native
@@ -54,7 +47,6 @@ fn imports() -> Vec<Import> {
     out
 }
 
-/// The graphics functions, which the game asks for by name while it runs.
 fn functions() -> Vec<Import> {
     let out = [Import { name: FIND_FOR_DEVICE, native: .Graphics { call: .FindForDevice } }]
     for (name, call) in nvn_api.calls() { out.push(Import { name: name.clone(), native: .Nvn { call } }) }
@@ -65,7 +57,6 @@ fn address_of(function: u64) -> u64 {
     FUNCTIONS + 16 * function
 }
 
-/// Carry out the function at `address`.
 fn Host.host_call(h: Host, mut t: Thread, address: u64) needs {
     std.os.Libc, lifted.LiftedRaw, media_codecs.CodecsRaw, memory.GuestIo, os_asm.OsAsmRaw, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe
 } fails { Halt } {
@@ -94,7 +85,7 @@ fn Host.host_call(h: Host, mut t: Thread, address: u64) needs {
         }
         let answer = match h.natives[at - CALLBACKS] {
             .Fiber { call } => {
-                // Changing fibers answers by itself.
+                // A fiber switch answers by itself.
                 let .Some(answer) = h.fiber_call(mut t, call)? else { return }
                 answer
             }
@@ -159,9 +150,6 @@ fn Host.fiber_call(h: Host, mut t: Thread, call: FiberCall) -> Option<u64> needs
     }
 }
 
-/// Carry out `ZSTD_decompressMultiFrame(dctx, dst, dstCap, src, srcSize, dict, dictSize, ddict)`
-/// using host `libzstd`, releasing the virtual core on larger buffers so decompression
-/// scales across host threads without starving guest render/simulation threads.
 fn Host.zstd_decompress_call(h: Host, mut t: Thread) needs {
     media_codecs.CodecsRaw, memory.GuestIo, platform.OsMem, std.sys.Clock
 } fails { Halt } {
@@ -202,8 +190,6 @@ fn Host.zstd_decompress_call(h: Host, mut t: Thread) needs {
     t.lane.state.cpu.x[0] = res
 }
 
-/// Carry out `ZstdDecompressor::decompressChunk(self, in_buf, in_size, ddict)`
-/// at `0x70000f5c80` using host `libzstd` `ZSTD_DStream`.
 fn Host.zstd_stream_call(h: Host, mut t: Thread) needs {
     media_codecs.CodecsRaw, memory.GuestIo, platform.OsMem, std.sys.Clock
 } fails { Halt } {
@@ -295,7 +281,6 @@ fn Host.zstd_stream_call(h: Host, mut t: Thread) needs {
     t.lane.state.cpu.x[0] = rem_after.cast_unsigned().to_u64()
 }
 
-/// Go on with fiber `address`, or with the thread itself for 0.
 fn Host.switch_fiber(h: Host, mut t: Thread, address: u64) needs { lifted.LiftedRaw } fails { Halt } {
     let target = h.fibers.with { mut f => try f.target(address) }
     match move target {

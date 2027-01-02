@@ -1,8 +1,5 @@
 namespace gpu
 
-// Copies from one image to another.
-
-/// Part of one level and layer, in texels.
 @derive(Copy)
 pub struct Region {
     pub level: u32 = 0
@@ -16,7 +13,6 @@ pub struct Region {
     pub depth: u32 = 1
 }
 
-/// Whether it is inside the image and on whole blocks.
 pub fn Region.lies_in(r: Region, i: Image) -> bool {
     if r.level >= i.levels || r.layer >= i.layers || r.aspect.popcount() != 1 || r.aspect & ~i.aspect != 0 {
         return false
@@ -49,7 +45,6 @@ priv fn Region.end(r: Region) -> vulkan_sys.VkOffset3D {
     vulkan_sys.VkOffset3D { x: (r.x + r.width).to_i32(), y: (r.y + r.height).to_i32(), z: (r.z + r.depth).to_i32() }
 }
 
-/// The colour formats the driver can copy a depth format's bits to and from.
 priv fn depth_twin(depth: u32, color: u32) -> bool {
     match depth {
         vulkan_sys.VK_FORMAT_D32_SFLOAT => color == vulkan_sys.VK_FORMAT_R32_SFLOAT
@@ -61,7 +56,6 @@ priv fn depth_twin(depth: u32, color: u32) -> bool {
     }
 }
 
-/// Whether texels of one plane can be copied bit for bit into the other.
 pub fn copies_exactly(device: Device, from: Image, from_aspect: u32, to: Image, to_aspect: u32) -> bool {
     let color = vulkan_sys.VK_IMAGE_ASPECT_COLOR_BIT
     if from.samples != to.samples {
@@ -80,9 +74,7 @@ pub fn copies_exactly(device: Device, from: Image, from_aspect: u32, to: Image, 
     a.bytes == b.bytes && a.width == b.width && a.height == b.height
 }
 
-/// Copy between images, stretching with nearest texels when the sizes differ.
-/// Neither may hold a decoded ASTC texture: copy those in the game's memory and
-/// decode them again. No render pass may be open.
+/// Not for decoded ASTC images: copy in guest memory and decode again. No render pass may be open.
 pub fn Gpu.copy_image(
     mut g: Gpu,
     mut o: Ordering,

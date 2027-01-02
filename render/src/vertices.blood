@@ -1,8 +1,5 @@
 namespace render
 
-// How vertex buffers are laid out, and which of them a draw reads.
-
-/// The `VkFormat` of a vertex attribute.
 priv fn vertex_format(format: u32) -> u32 fails { Fault } {
     if (format >= 0x01 && format <= 0x18) || (format >= 0x25 && format <= 0x30)
         || (format >= 0x3d && format <= 0x3f) || format == 0x69 || format == 0x6a || format == 0x9a {
@@ -54,9 +51,9 @@ priv struct LayoutKey {
 
 @derive(Copy)
 struct Layout {
-    /// The recorder's number for it.
+    /// Recorder layout ID.
     id: u64
-    /// One bit for each buffer it reads.
+    /// Mask of vertex buffers used.
     streams: u32
 }
 

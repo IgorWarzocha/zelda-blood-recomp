@@ -50,9 +50,7 @@ test "bit manipulation, division edge cases, and vfp_expand_imm" {
     assert(sdiv32(std.i32.MIN.to_u32(), std.u32.MAX) == std.i32.MIN.to_u32())
     assert(sext(0xffu32, 8u32) == -1i64)
     assert(sext(0x7fu32, 8u32) == 127i64)
-    // vfp_expand_imm(0x70, 32) == +1.0f32 (0x3f800000)
     assert(vfp_expand_imm(0x70u32, 32u32) == 0x3f80_0000u64)
-    // vfp_expand_imm(0xf0, 64) == -1.0f64 (0xbff0000000000000)
     assert(vfp_expand_imm(0xf0u32, 64u32) == 0xbff0_0000_0000_0000u64)
 }
 

@@ -1,9 +1,5 @@
 namespace cpu_runtime
 
-// Hardware FFI boundary (`csrc/cpu_hw.c`) for unaligned guest memory,
-// atomics/exclusives, directed-rounding MXCSR FP evaluation, and SSE2 fast paths.
-// All functions are non-`@indirect`, zero-alloc, and `signal_safe: true` compatible.
-
 pub shareable extern service CpuHwRaw {
     fn trap() = "zcpu_trap"
 

@@ -117,7 +117,7 @@ fn print_usage() needs { std.sys.Stdio } {
 }
 
 fn parse_play_args(root: str, args: [str]) -> Option<(str, str, str, str)> needs { std.sys.Stdio, vulkan_sys.VulkanRaw } {
-    // Backwards-compatible 4 positional arguments: LIBRARY EXEFS ROMFS PROFILE
+    // LIBRARY EXEFS ROMFS PROFILE
     if args.len() == 4u64 && !args[0].starts_with("-") && !args[1].starts_with("-")
         && !args[2].starts_with("-") && !args[3].starts_with("-") {
         return .Some((args[0].clone(), args[1].clone(), args[2].clone(), args[3].clone()))
@@ -195,10 +195,9 @@ pub fn main() -> u8 {
     }
 }
 
-/// What `timeout` answers too.
+/// Same exit code as `timeout`.
 const OUT_OF_TIME: u8 = 124
 
-/// Play with the player's settings, one game at a time in a profile.
 fn start(
     library: str,
     exefs: str,
@@ -215,7 +214,6 @@ fn start(
     try {
         std.sys.Fs.make_dir_all(profile)?
         std.sys.Fs.with_lock(std.path.join(profile, "native-profile.lock"), .ExclusiveNonBlocking) {
-            // Mesa keeps the finished pipelines there.
             let compiled = std.path.join(shaders_of(profile), "driver")
             std.sys.Fs.make_dir_all(compiled)?
             provide { std.mem.Arena } {

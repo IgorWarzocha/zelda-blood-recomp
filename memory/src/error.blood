@@ -1,8 +1,5 @@
 namespace memory
 
-// Error types matching `memory/src/error.rs` and `memory/src/host/mod.rs`.
-
-/// Low-level failure from `HostMap` operations.
 @derive(Copy, Eq, Show)
 pub struct HostFail {
     pub addr: u64
@@ -13,41 +10,24 @@ pub fn HostFail.new(addr: u64, size: u64) -> HostFail {
     HostFail { addr, size }
 }
 
-/// A host operation failed, or the call was made before the guest map existed.
 @derive(Eq, Show)
 pub enum Error {
-    /// `AddressSpace.reserve` has not succeeded.
     Unreserved
-    /// A fixed region was already occupied.
     RegionTaken { what: str }
-    /// Commit, decommit, or protect failed.
     Host { what: str, addr: u64, size: u64 }
-    /// Guest read could not copy the range.
     Unreadable { addr: u64, size: u64 }
-    /// The range is not committed read-write, so a store would fault.
     NotWritable { addr: u64, size: u64 }
-    /// The module list was empty, did not fit below the kernel region, or a
-    /// loaded image did not match that window.
     Window
-    /// The main stack is misaligned or outside the reserved stack region.
     Stack
-    /// Application pool was 0, or the default pool overflowed.
     Pool
-    /// Backing metadata could not be allocated.
     OutOfMemory
-    /// `kernel_alloc` rejected the alignment.
     BadAlign { align: u64 }
-    /// `kernel_alloc` rejected the size.
     TooLarge { size: u64 }
-    /// The kernel region has no room for the block.
     Exhausted
-    /// `kernel_free` was not given an address in the kernel region.
     NotKernel { addr: u64 }
-    /// `SetHeapSize` refused the size (`SvcResult.invalid_state()`).
     HeapSize { result: SvcResult }
 }
 
-/// Human-readable diagnostic matching Rust `Display for memory::Error`.
 pub fn Error.message(e: Error) -> str {
     match e {
         .Unreserved => "guest memory is not reserved"

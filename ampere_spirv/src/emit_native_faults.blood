@@ -1,7 +1,6 @@
 namespace ampere_spirv
 
-/// Declare function-scope first-fault latch variables at entry (before any
-/// `OpStore`) when `fault_reporting` is enabled and `fault_capture` is off.
+/// Must precede any store in the entry block.
 fn Gen.native_fault_latch_declare(mut g: Gen) {
     if (!g.native.fault_reporting || g.native.fault_capture.is_some()) {
         return
@@ -12,7 +11,6 @@ fn Gen.native_fault_latch_declare(mut g: Gen) {
     g.native.fault_report = .Some(Reporter { function: .None, latch: .Some(latch) })
 }
 
-/// Initialize function-scope first-fault latch variables at function entry.
 fn Gen.native_fault_latch_init(mut g: Gen) {
     let .Some(latch) = g.native_fault_latch() else {
         return
@@ -27,10 +25,6 @@ fn Gen.native_fault_latch(g: Gen) -> Option<Latch> {
     (if (g.native.fault_report) is .Some(r) { r.latch } else { .None })
 }
 
-/// Branchless first-fault latch inside an already-cold fault block.
-/// Avoids emitting a nested `OpBranchConditional` (`s_and_saveexec_b32` +
-/// two basic blocks) at every fault site while keeping all latch updates
-/// off the non-faulting hot path.
 fn Gen.native_fault_latch_into(mut g: Gen, latch: Latch, guest: u32, bytes: u32, access: u32, site: u32) {
     let ty64 = g.native.uint64
     let meta = if g.uint_literal(access) is .Some(access_lit) {
@@ -54,7 +48,6 @@ fn Gen.native_fault_latch_into(mut g: Gen, latch: Latch, guest: u32, bytes: u32,
     g.module.store(latch.hit, g.true_id)
 }
 
-/// Emit the single cold epilogue report if this invocation latched a fault.
 fn Gen.native_fault_flush(mut g: Gen) {
     let .Some(latch) = g.native_fault_latch() else {
         return
@@ -82,8 +75,6 @@ fn Gen.native_fault_flush(mut g: Gen) {
     g.module.label_id(done)
 }
 
-/// Keep a physical failure attached to this command's completion verdict.
-/// First-address fields are written only by the invocation winning count0.
 fn Gen.native_fault(mut g: Gen, guest: u32, bytes: u32, access: u32, site: u32) {
     if !g.native_fault_reporting() {
         return
@@ -92,8 +83,6 @@ fn Gen.native_fault(mut g: Gen, guest: u32, bytes: u32, access: u32, site: u32) 
     g.native_fault_access(guest, bytes, access, site)
 }
 
-/// Conditional fault report guarded by a cold branch so zero latch writes
-/// execute on non-faulting hot paths.
 fn Gen.native_fault_cond(mut g: Gen, condition: u32, guest: u32, bytes: u32, access: u32, site: u32) {
     if !g.native_fault_reporting() {
         return
@@ -108,7 +97,7 @@ fn Gen.native_fault_cond(mut g: Gen, condition: u32, guest: u32, bytes: u32, acc
     g.module.label_id(done)
 }
 
-/// `access` is an emitted uint value. Bytes and site remain literal fields.
+/// access is a SPIR-V ID; bytes and site are literals.
 fn Gen.native_fault_access(mut g: Gen, guest: u32, bytes: u32, access: u32, site: u32) {
     if !g.native_fault_reporting() {
         return

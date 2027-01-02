@@ -1,24 +1,14 @@
 namespace kernel
 
-// Supervisor-call numbers, ownership classification, and guest SVC registers.
-// Mirrors `kernel/src/svc.rs`.
-
-/// Where an immediate is implemented.
 @derive(Copy, Eq, Hash, Show)
 pub enum SvcOwner {
-    /// Handled inside the kernel scheduler/sync layer.
     Kernel
-    /// Routed to IPC services.
     Ipc
-    /// Routed to the guest memory owner.
     Memory
-    /// Handled at the entry layer: process exit, Break, debug text, GetInfo.
     Entry
-    /// Known Horizon SVC that is intentionally unimplemented.
     Unimplemented
 }
 
-/// Guest registers the SVC path reads and writes (`x0..x5`, `x30`/lr for `Break`, `pc`).
 @derive(Copy, Eq, Show)
 pub struct Registers {
     pub x: [u64; 6]
@@ -34,7 +24,6 @@ pub fn Registers.zero() -> Registers {
     }
 }
 
-/// Immediates named by `kern_svc` and `svc.c`.
 @derive(Copy, Eq, Hash, Show)
 pub enum Svc {
     SetHeapSize
@@ -164,7 +153,6 @@ pub fn Svc.imm(s: Svc) -> u32 {
     }
 }
 
-/// Where `Kernel.call_svc` reports a finished entry case.
 @derive(Copy, Eq, Hash, Show)
 pub enum SvcHandled {
     Kernel

@@ -1,30 +1,26 @@
 namespace render
 
-// What all queues share: how far the card has been asked to go, who wants to
-// know when it gets there, and handing it work.
-
-/// Ordinary shader writes and everything else a wait makes visible.
+/// All NVN barrier bits.
 priv const ALL_BARRIERS: u32 = 0xff
-/// Bytes of a report: a count and a time.
+/// A u64 count and a u64 timestamp.
 priv const REPORT_BYTES: u64 = 16
 
-/// Moments that are over when the card reaches `value`.
+/// Moments completed when the timeline reaches `value`.
 struct Due {
     value: u64
     moments: Vec<nvn_api.Moment>
-    /// Somebody waits for the memory itself.
+    /// Wake the worker, which waits on a GPU-written event.
     wake: bool
 }
 
-/// A picture for the window, or none when there was nothing to show.
+/// `picture` is None when there is nothing to show.
 struct Frame {
     picture: Option<gpu.Picture>
-    /// Screen refreshes it stays for, 0 for as few as possible.
+    /// 60 Hz refreshes per frame, 0 for unpaced.
     interval: u32
     shown: nvn_api.Moment
 }
 
-/// Opt-in render-thread idle & submission-gap counters (`ZELDA_GPU_STATS=1`).
 struct IdleStats {
     enabled: bool
     frames: u64
@@ -49,8 +45,6 @@ fn IdleStats.new(enabled: bool) -> IdleStats {
     }
 }
 
-/// Zero-idle-overhead per-frame and 1 Hz capture diagnostics enabled only while
-/// video recording is active, mirrored straight into `<stem>.log`.
 struct CaptureProbe {
     active: bool
     rframe: u64
@@ -98,14 +92,12 @@ priv fn fmt_ms1(ns: u64) -> str {
     "${tenths / 10}.${tenths % 10}"
 }
 
-/// Everything draws of any queue need.
 linear struct World {
     card: Card
     shaders: Shaders
-    /// Where the game's shared memory starts.
+    /// Host address of guest memory.
     base: u64
     pipelines: Pipelines
-    /// Without FSR there is none.
     scene: Option<Scene>
     fsr_want: bool
     fsr_sharpness: f32
@@ -115,29 +107,24 @@ linear struct World {
     layouts: Layouts
     upper_left: bool
     near_is_zero: bool
-    /// Launches in the commands being recorded.
     draws: u64
     dispatches: u64
-    /// When the last launches handed over will be done.
+    /// Timeline value of the last submitted work.
     busy_until: u64
-    /// How far each line of moments has been handed over or recorded.
+    /// Highest moment recorded per line.
     passed: Vec<u64>
-    /// Moments the commands being recorded lead up to.
+    /// Moments reached by the commands being recorded.
     due: Vec<nvn_api.Moment>
     gates: Gates
     frame: Option<Frame>
-    /// Recycled presentation copy images and those returned by `Screen`.
     spare: Vec<(gpu.Image, gpu.Wait)>
     returned: std.sync.Channel<(gpu.Image, gpu.Wait)>
     watch: std.sync.Sink<Due>
     screen: std.sync.Sink<Frame>
-    /// How often each complaint came up.
     complaints: Map<str, u64>
     idle_stats: IdleStats
     probe: CaptureProbe
-    /// Whether `refresh_linear_r8` already ran in the current frame.
     lin_r8_checked: bool
-    /// Frame counter for opt-in `ZELDA_GPU_SHADER_STATS=1` sampling.
     shader_frames: u64
 }
 
@@ -165,7 +152,6 @@ fn World.new(
     }
 }
 
-/// Enable or disable per-frame capture telemetry when video recording starts/stops.
 fn World.set_capture_probe(mut w: World, active: bool) needs { std.sys.Clock } {
     if w.probe.active == active { return }
     w.probe.active = active
@@ -206,8 +192,6 @@ fn World.set_capture_probe(mut w: World, active: bool) needs { std.sys.Clock } {
     w.probe.prev_ifb = ifb
 }
 
-/// Emit compact per-frame capture diagnostics for any hitch or resource/upload
-/// transition, plus a 1 Hz summary heartbeat, while video recording is active.
 priv fn World.note_capture_frame(mut w: World) needs { std.sys.Clock, std.sys.Stdio } {
     let now = std.sys.Clock.now()
     let dt_ns = now.saturating_sub(w.probe.last_frame_ns)
@@ -328,7 +312,6 @@ priv fn World.note_capture_frame(mut w: World) needs { std.sys.Clock, std.sys.St
     }
 }
 
-/// Say what the game asked that could not be done, but not every time.
 fn World.complain(mut w: World, why: str, value: u64) needs { std.sys.Stdio } {
     let times = (w.complaints.lookup(why) ?? 0) + 1
     w.complaints.insert(why.clone(), times)
@@ -337,7 +320,6 @@ fn World.complain(mut w: World, why: str, value: u64) needs { std.sys.Stdio } {
     }
 }
 
-/// A command failed on our side. That is the end only if the card is gone.
 fn World.check_card(
     mut w: World,
     op: nvn_api.Op
@@ -346,18 +328,17 @@ fn World.check_card(
     w.complain("a command that failed, $op", 0)
 }
 
-/// Everything recorded so far leads up to a moment.
+/// Marks `m` as reached once the recorded commands complete.
 fn World.pass(mut w: World, m: nvn_api.Moment) {
     w.passed[m.line().to_u64()] = m.count()
     w.due.push(m)
 }
 
-/// Whether what a moment stands for has been given to the card, or is done.
+/// Whether `m` has been recorded or completed.
 fn World.is_ahead_of(w: World, f: nvn_api.Front, m: nvn_api.Moment) -> bool {
     !m.is_set() || w.passed[m.line().to_u64()] >= m.count() || f.board.is_done(m)
 }
 
-/// What follows sees everything that was done before, on any queue.
 fn World.wait_on_card(mut w: World) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { gpu.Error } {
     w.card.flush_uploads()?
     w.card.just_dropped = .None
@@ -366,7 +347,6 @@ fn World.wait_on_card(mut w: World) needs { vulkan_sys.VulkanRaw, vulkan_sys.Vul
     w.card.mesh_sizes.clear()
 }
 
-/// Fence a sync from inside a list.
 fn World.fence(mut w: World, f: nvn_api.Front, queue: u32, address: u64) needs { std.Unsafe, std.sys.Stdio } {
     let done = f.board.ask(nvn_api.queue_line(queue) + 1)
     w.pass(done)
@@ -405,7 +385,6 @@ fn World.signal(
     w.gates.signals.push(Signal { address, value: if add { .None } else { .Some(value) }, at: 0 })
 }
 
-/// Write how many samples passed, or what the time is.
 fn World.report(
     mut w: World,
     address: u64,
@@ -464,8 +443,6 @@ priv fn World.take_spare_image(
     .None
 }
 
-/// Keep a finished picture for the window, apart from the texture so that the
-/// game can draw the next one.
 fn World.show(
     mut w: World,
     picture: nvn_api.Bound,
@@ -526,28 +503,23 @@ fn World.show(
         offset: vulkan_sys.VkOffset2D { x: c[0].to_i32(), y: c[1].to_i32() }
         extent: vulkan_sys.VkExtent2D { width: c[2], height: c[3] }
     }
-    // Known once this is handed over.
+    // Filled in by `submit`.
     let after = gpu.Wait { semaphore: 0, value: 0 }
     w.frame = .Some(Frame { picture: .Some(gpu.Picture { image: copy, crop: area, after }), interval, shown })
 }
 
-/// Whether it pays to hand over what there is, now that the next draws go
-/// elsewhere anyway.
 fn World.is_worth_submitting(mut w: World) -> bool needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } fails { gpu.Error } {
     if w.card.gpu.is_heavy() || w.card.textures.is_heavy() {
         return true
     }
     if w.gates.shut.is_some() {
-        // Seal at most one initial batch behind a shut gate so `check_gate`
-        // can hand it straight to the GPU the moment the event signals.
+        // Seal at most one batch behind a shut gate, ready for `check_gate`.
         return w.card.gpu.submitted() == w.card.gpu.timeline.signaled && w.draws + w.dispatches >= HUNGRY_DRAWS
     }
     w.draws + w.dispatches >= PLENTY || w.is_starving()?
 }
 
-/// Whether there is enough work at a pass boundary to feed an idle card.
 fn World.is_starving(mut w: World) -> bool needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } fails { gpu.Error } {
-    // The card gets none of it while a gate is shut.
     if w.gates.shut.is_some() || (w.draws < HUNGRY_DRAWS && w.dispatches < HUNGRY_DISPATCHES) {
         return false
     }
@@ -555,7 +527,6 @@ fn World.is_starving(mut w: World) -> bool needs { vulkan_sys.VulkanRaw, vulkan_
     w.card.gpu.submitted() <= w.card.gpu.completed
 }
 
-/// Whether an open pass has enough work to justify splitting for an idle card.
 fn World.is_mid_pass_starving(mut w: World) -> bool needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } fails { gpu.Error } {
     if w.gates.shut.is_some() || (w.draws < MID_PASS_DRAWS && w.dispatches < MID_PASS_DISPATCHES) {
         return false
@@ -564,14 +535,11 @@ fn World.is_mid_pass_starving(mut w: World) -> bool needs { vulkan_sys.VulkanRaw
     w.card.gpu.submitted() <= w.card.gpu.completed
 }
 
-/// Whether anything waits for the commands being recorded.
 fn World.is_wanted(w: World) -> bool {
     !w.due.is_empty() || w.draws + w.dispatches > 0 || w.gates.listening || w.frame.is_some() || w.card.textures.is_heavy()
 }
 
-/// Hand everything recorded to the card, or keep it ready behind a shut gate, and
-/// whoever waits for it to the thread that watches the card. Says when the card
-/// will be done.
+/// Only seals while a gate is shut. Returns the completion timeline value.
 fn World.submit(
     mut w: World,
     f: nvn_api.Front
@@ -712,7 +680,6 @@ priv fn World.print_shader_row(w: World, prefix: str, rank: u64, tag: u64, count
     std.sys.Stdio.eprintln("$prefix rank=$rank stage=${sh.stage} id=$at hash=$hash var=$var launches=$count gpu_ms=$ms")
 }
 
-/// Aggregate and print top GPU-heaviest shaders for a sampled frame (`ZELDA_GPU_SHADER_STATS=1`).
 priv fn World.report_shader_stats(w: World, spans: Vec<(u64, u64, f64)>, dropped: u32) needs { std.sys.Stdio } {
     let primary: Map<u64, (u64, f64)> = Map.new()
     let front_paired: Map<u64, (u64, f64)> = Map.new()

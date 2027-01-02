@@ -1,9 +1,5 @@
 namespace ampere_spirv
 
-// Affine pointer provenance for `c[0]` SSBO descriptor bases, over the source
-// control flow. Mirrors Rust `analysis/indexed` (facts, congruences, arithmetic,
-// transfer, flow, consumer).
-
 const EXACT_STRIDE: u32 = 0x8000_0000
 const REGISTERS: u64 = 256
 const CARRIES: u64 = 14 // seven predicates, then seven uniform predicates
@@ -14,8 +10,7 @@ priv struct Congruence {
     byte: u32
 }
 
-/// Exact finite byte-residue lattice: one entry per residue modulo eight plus one
-/// unresolved class. Nine is that quotient's cardinality, not a cap.
+/// One entry per residue mod 8, plus one for strides below 8.
 @derive(Copy, Eq)
 priv struct Indices {
     values: [Congruence; 9]
@@ -32,15 +27,13 @@ priv struct Origin {
     unmodified: bool
 }
 
-/// Candidates plus a reachable unknown alternative; empty-known is not unknown.
+/// Empty and not unknown means no pointer.
 @derive(Eq)
 priv struct Origins {
     items: Vec<Origin>
     unknown: bool
 }
 
-/// Facts per register, storing only those which differ from the default. Most
-/// registers never hold a pointer, and every block edge copies the state.
 priv struct Sparse<T> {
     present: [u64; 4]
     /// Ascending by register.
@@ -62,8 +55,6 @@ priv struct SsboTarget {
     slot: u8
     direct_ur_base: bool
 }
-
-// --- Lattices ---
 
 priv fn Congruence.bucket(c: Congruence) -> u32 {
     if c.stride < 8 { 8 } else { c.byte % 8 }
@@ -202,8 +193,6 @@ priv fn Origins.reset(mut xs: Origins) {
     xs.unknown = true
 }
 
-// --- State ---
-
 priv fn Sparse.new<T>() -> Sparse<T> {
     Sparse { present: [0; 4], values: [] }
 }
@@ -212,7 +201,6 @@ priv fn Sparse.has<T>(s: Sparse<T>, at: u64) -> bool {
     ((s.present[at / 64] >> (at % 64)) & 1) != 0
 }
 
-/// Position of a register among the stored values.
 priv fn Sparse.rank<T>(s: Sparse<T>, at: u64) -> u64 {
     let rank = std.u64.popcount(s.present[at / 64] & ((1u64 << (at % 64)) - 1))
     for word in 0..at / 64 {
@@ -296,7 +284,6 @@ priv fn merge_bank(mut s: Sparse<Origins>, other: Sparse<Origins>) -> bool {
                 }
                 continue
             }
-            // An unproved register keeps its unknown alternative.
             let joined = Origins.unproved()
             if joined.merge(other.values[other.rank(at)]) {
                 changed = true
@@ -355,8 +342,6 @@ priv fn OriginState.reset_carry(mut s: OriginState, uniform: bool, pred: u32) {
         s.carries.reset(carry_slot(uniform, pred))
     }
 }
-
-// --- Pointer arithmetic ---
 
 priv fn origin_pair(bank: Sparse<Origins>, register: u32) -> Origins {
     let at = register.to_u64()
@@ -417,7 +402,6 @@ priv fn constant_origin(w: Word, producer: u64, part: u8, unmodified: bool) -> O
     Origin { bank: w.bits(54, 5).to_u8(), stride: EXACT_STRIDE, byte: w.bits(38, 16), producer, part, unmodified }
 }
 
-/// Handles pointer moves and additions. False leaves the word to `step`.
 priv fn OriginState.arithmetic(mut s: OriginState, w: Word, index: u64) -> bool {
     let op = w.opcode()
     let dst = w.bits(16, 8).to_u64()
@@ -529,7 +513,6 @@ priv fn OriginState.constant_high(s: OriginState, w: Word) -> Origins {
     value
 }
 
-/// Origins proved by the carry inputs of an extended addition.
 priv fn OriginState.carry_inputs(s: OriginState, w: Word, uniform: bool) -> Origins {
     let result = Origins.empty()
     let recognized = false
@@ -579,7 +562,6 @@ priv fn OriginState.carry_inputs(s: OriginState, w: Word, uniform: bool) -> Orig
     result
 }
 
-/// Low-word additions and their matched high-word carry consumers.
 priv fn OriginState.add_words(mut s: OriginState, w: Word) {
     let op = w.opcode()
     let uniform = op == 0x290 || op == 0x890
@@ -679,7 +661,6 @@ priv fn OriginState.add_words(mut s: OriginState, w: Word) {
     }
 }
 
-/// IMAD.WIDE adds a product to a 64-bit pointer base.
 priv fn OriginState.multiply_wide(mut s: OriginState, w: Word, index: u64) {
     let op = w.opcode()
     let uniform = op == 0x2a5 || op == 0x8a5
@@ -726,8 +707,6 @@ priv fn OriginState.multiply_wide(mut s: OriginState, w: Word, index: u64) {
     s.reset_carry(uniform, carry)
 }
 
-// --- Consumers ---
-
 priv fn OriginState.record(s: OriginState, index: u64, w: Word, driver: DriverLayout, mut targets: Vec<SsboTarget>) {
     let op = w.opcode()
     match op {
@@ -770,8 +749,6 @@ priv fn OriginState.record(s: OriginState, index: u64, w: Word, driver: DriverLa
     }
     targets.push(SsboTarget { instruction: (index * 16).to_u32(), slot: ((first - start) / 16).to_u8(), direct_ur_base })
 }
-
-// --- Instruction transfer ---
 
 priv fn OriginState.step(mut s: OriginState, index: u64, w: Word, inst: Inst) {
     let op = w.opcode()
@@ -929,7 +906,7 @@ priv fn OriginState.step_native(mut s: OriginState, index: u64, w: Word) {
     }
 }
 
-/// Predicates the word may write, as (ordinary, uniform) bit masks.
+/// (ordinary, uniform) bit masks.
 priv fn written_predicates(w: Word, inst: Inst) -> (u32, u32) {
     match inst {
         .SetPred { dest, second, uniform, .. } => {
@@ -965,8 +942,6 @@ priv fn written_predicates(w: Word, inst: Inst) -> (u32, u32) {
 priv fn predicate_bit(pred: u32) -> u32 {
     if pred < 7 { 1u32 << pred } else { 0 }
 }
-
-// --- Source control flow ---
 
 priv struct OriginGraph {
     starts: Vec<u64>
@@ -1006,8 +981,7 @@ priv fn OriginGraph.new(insts: [Inst], plan: BlockPlan, calls: Option<Map<u64, C
             block_at.push(starts.len() - 1)
         }
     }
-    // A shared callee joins all callers at entry and may return to any proved
-    // continuation. This is an overapproximation, not inlining.
+    // A shared callee joins all callers and may return to any of them.
     let returns: Map<u64, Vec<u64>> = Map.new()
     if calls is .Some(map) {
         let sites: Vec<u64> = []
@@ -1095,7 +1069,7 @@ priv fn run_block(
             }
         }
         if guarded {
-            // One unchanged guard selects the whole producer/consumer region.
+            // Merge once per run under the same unchanged guard.
             let _ = state.merge(before[0])
         }
     }
@@ -1114,7 +1088,6 @@ priv fn accesses_global(words: [Word], insts: [Inst]) -> bool {
     false
 }
 
-/// NVN SSBO slots and the global accesses proved to use them.
 pub fn analyze_ssbo_roots(
     words: [Word],
     insts: [Inst],
@@ -1128,14 +1101,12 @@ pub fn analyze_ssbo_roots(
     let graph = OriginGraph.new(insts, plan, calls)
     let count = graph.starts.len() - 1
     let unused: Vec<SsboTarget> = []
-    // One zero-or-one slot per block, merged in place.
     let incoming = Vec.with_capacity<Vec<OriginState>>(count)
     let queued = Vec.filled<bool>(count, false)
     let pending: Vec<u64> = []
     let head: u64 = 0
     for block in 0..count {
-        // An unmodelled indirect target may enter any instruction with unknown
-        // producers, including a block also reached by an ordinary known edge.
+        // An unmodelled indirect branch may enter anywhere with unknown state.
         if plan.instruction_dispatch {
             incoming.push([OriginState.new()])
             pending.push(block)
@@ -1176,7 +1147,6 @@ pub fn analyze_ssbo_roots(
         let state = incoming[block][0].duplicate()
         run_block(words, insts, mut state, graph.starts[block], graph.starts[block + 1], driver, true, mut found)
     }
-    // Blocks and their instructions are visited in order, so `found` is sorted.
     let used = [false; 16]
     for target in found {
         used[target.slot.to_u64()] = true

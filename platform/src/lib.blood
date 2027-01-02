@@ -1,8 +1,5 @@
 namespace platform
 
-// Memory from Linux.
-
-/// Failure from a platform call.
 @derive(Copy, Eq, Show)
 pub enum Error {
     Os { code: i32 }
@@ -15,7 +12,6 @@ pub enum Error {
     NotMapped
 }
 
-/// Virtual address.
 @derive(Copy, Eq, Ord, Hash, Show)
 pub struct Address {
     pub raw: u64

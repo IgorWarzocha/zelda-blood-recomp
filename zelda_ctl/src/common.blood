@@ -1,7 +1,5 @@
 namespace zelda_ctl
 
-// Shared helpers for the Blood `zelda-ctl` CLI (paths, child processes, JSON, run discovery).
-
 pub enum Error {
     Message { detail: str }
 }
@@ -190,7 +188,7 @@ pub fn fmt_signed(v: f64, decimals: u64) -> str {
 }
 
 pub fn is_run_name(name: str, kind: str) -> bool {
-    // Pattern: YYYYMMDDTHHMMSS.uuuuuuZ-<kind>
+    // YYYYMMDDTHHMMSS.uuuuuuZ-<kind>
     if name.len() < 26u64 || name.byte(8u64) != 84u8 || name.byte(15u64) != 46u8 || name.byte(22u64) != 90u8 || name.byte(23u64) != 45u8 {
         return false
     }

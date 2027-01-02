@@ -1,28 +1,21 @@
 namespace host
 
-// The game's connections to system services. A session's handle lives in the
-// guest kernel; what it leads to is here.
-
-/// What a session leads to.
 @derive(Copy, Eq)
 enum Object {
-    /// `sm:`, which finds the others by name.
+    /// `sm:`
     Names
     Log
     Logger { process: u64, shown: bool }
     PlayReports
-    /// `aud:u`, which leads to the next.
     SoundUser
     SoundManager
     Renderer { handle: u32, event: kernel.EventId }
     Speakers { events: (u32, kernel.EventId) }
-    /// `auddmg:u` and `audsmx:u` and what they lead to.
     Microphones
     MicrophoneList
     Recorder
 }
 
-/// Services the game may ask `sm:` for.
 fn named(name: str) -> Option<Object> {
     match name {
         "lm" => .Some(.Log)
@@ -36,15 +29,13 @@ fn named(name: str) -> Option<Object> {
 }
 
 const MOST_OBJECTS: u64 = 128
-/// The object of a domain that is the session itself.
 const ROOT: u32 = 1
 
 struct Session {
     object: Object
-    /// Handles and domains that lead here.
     refs: u64
     domain: Option<Domain>
-    /// Another session this one stands for and keeps.
+    /// Session this one stands in for and holds a reference to.
     keeps: Option<u64>
 }
 
@@ -53,7 +44,6 @@ struct Domain {
     next: u32
 }
 
-/// Memory the game lent to a service.
 @derive(Copy)
 struct Loan {
     address: u64
@@ -93,7 +83,6 @@ fn Sessions.hold(mut s: Sessions, id: u64) {
     s.change(id) { mut found => found.refs += 1 }
 }
 
-/// Let go of one lead to a session; gives the objects nothing leads to any more.
 fn Sessions.release(mut s: Sessions, id: u64, mut gone: Vec<Object>) {
     let .Some(found) = s.all.remove(id) else { return }
     if found.refs > 1 {
@@ -114,7 +103,6 @@ fn Sessions.release(mut s: Sessions, id: u64, mut gone: Vec<Object>) {
     }
 }
 
-/// Make the session a domain; it stays its own first object.
 fn Sessions.into_domain(mut s: Sessions, id: u64) {
     s.change(id) { mut found =>
         if found.domain.is_none() {
@@ -143,7 +131,7 @@ fn Sessions.drop_domain_object(mut s: Sessions, id: u64, object: u32, mut gone: 
     if child is .Some(other) && other != id { s.release(other, mut gone) }
 }
 
-/// Give a domain another object; takes over a lead to `child`.
+/// Takes over one reference to `child`.
 fn Sessions.add_domain_object(mut s: Sessions, id: u64, child: u64) -> Option<u32> {
     let .Some(found) = s.all.remove(id) else { return .None }
     let given: Option<u32> = .None
@@ -161,7 +149,6 @@ fn Host.bad_kernel(e: kernel.KernelError) -> Halt {
     .Fault { detail: "guest kernel: $e" }
 }
 
-/// Connect to `object`; gives the game's handle.
 fn Host.open_session(h: Host, object: Object, keeps: Option<u64>) -> u32 fails { Halt } {
     let id = h.sessions.with { mut s => s.add(object, keeps) }
     h.session_handle(id)?
@@ -179,8 +166,6 @@ fn Host.object_of(h: Host, handle: u32) -> Option<kernel.HandleObject> {
     h.kernel.with { mut ks => ks[0].handles.get(kernel.Handle.from_raw(handle)) }
 }
 
-/// Act on the handles the game closed.
-/// The memory the game lent with `handle`.
 fn Host.loan(h: Host, handle: u32) -> Loan fails { Halt } {
     if h.object_of(handle) is .Some(.TransferMemory { id }) {
         let found = h.sessions.with { mut s => s.loans.lookup(id.raw()) }
@@ -210,7 +195,6 @@ fn Host.let_go(h: Host, id: u64) fails { Halt } {
     for object in gone { h.retire(object) }
 }
 
-/// Supervisor calls about services.
 fn Host.session_service(h: Host, mut t: Thread, number: u32, mut regs: kernel.Registers) needs {
     memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio
 } fails { Halt } {
@@ -233,8 +217,7 @@ fn Host.session_service(h: Host, mut t: Thread, number: u32, mut regs: kernel.Re
     }
 }
 
-/// CreateTransferMemory: the services share the game's memory, so lending it
-/// is only remembering where it is.
+/// CreateTransferMemory. Services share guest memory, so only the range is recorded.
 fn Host.lend(h: Host, mut regs: kernel.Registers) fails { Halt } {
     let address = regs.x[1]
     let size = regs.x[2]
@@ -265,8 +248,6 @@ fn Host.lend(h: Host, mut regs: kernel.Registers) fails { Halt } {
     }
 }
 
-/// Carry out the request at `address` on the session `handle` and write the
-/// reply over it.
 fn Host.send(h: Host, mut t: Thread, handle: u32, address: u64) -> u32 needs {
     memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio
 } fails { Halt } {
@@ -293,7 +274,7 @@ fn Host.send(h: Host, mut t: Thread, handle: u32, address: u64) -> u32 needs {
     }
     let rs = Reply.new()
     match r.kind {
-        // The handle itself is closed by a supervisor call of its own.
+        // The handle is closed by a separate supervisor call.
         .Close => return 0
         .Control => h.control(id, object, r, mut rs)?
         _ => {
@@ -329,15 +310,13 @@ fn Host.send(h: Host, mut t: Thread, handle: u32, address: u64) -> u32 needs {
     0
 }
 
-/// Replace the session handles in a domain's reply with objects of the domain.
 fn Host.into_objects(h: Host, id: u64, mut rs: Reply) -> Vec<u32> fails { Halt } {
     let objects: Vec<u32> = []
     let kept: Vec<u32> = []
     for handle in rs.moves {
         if h.object_of(handle) is .Some(.Session { id: child }) {
-            // The domain takes over the lead the handle was.
             let taken = h.sessions.with { mut s =>
-                // A domain holding itself would never end.
+                // A domain holding a reference to itself would never be freed.
                 if child.raw() != id { s.hold(child.raw()) }
                 s.add_domain_object(id, child.raw())
             }
@@ -353,7 +332,6 @@ fn Host.into_objects(h: Host, id: u64, mut rs: Reply) -> Vec<u32> fails { Halt }
     objects
 }
 
-/// Commands every session answers about itself.
 fn Host.control(h: Host, id: u64, object: Object, r: Request, mut rs: Reply) fails { Halt } {
     match r.command {
         0 => {
@@ -406,7 +384,6 @@ fn title(object: Object) -> str {
     }
 }
 
-/// Nothing leads to `object` any more.
 fn Host.retire(h: Host, object: Object) {
     match object {
         .Renderer { handle, .. } => {
@@ -419,7 +396,6 @@ fn Host.retire(h: Host, object: Object) {
     }
 }
 
-/// Carry out one command.
 fn Host.serve(h: Host, mut t: Thread, id: u64, object: Object, r: Request, mut rs: Reply) needs {
     memory.GuestIo, platform.OsMem, std.sys.Clock, std.sys.Fs, std.sys.Stdio
 } fails { Halt } {
@@ -451,7 +427,6 @@ fn Host.serve(h: Host, mut t: Thread, id: u64, object: Object, r: Request, mut r
         }
         .PlayReports => {
             if r.command != 10500 { fail unknown(object, r.command) }
-            // No network, so the game keeps its report.
             rs.result = NETWORK_UNAVAILABLE
         }
         .SoundUser => {
@@ -466,14 +441,12 @@ fn Host.serve(h: Host, mut t: Thread, id: u64, object: Object, r: Request, mut r
             rs.moves.push(h.open_session(.MicrophoneList, .None)?)
         }
         .MicrophoneList => h.serve_microphones(r, mut rs)?
-        // Command 0 opens the session the others go to.
         .Recorder => if r.command == 0 { rs.moves.push(h.open_session(.Recorder, .None)?) } else { rs.result = NO_MICROPHONE }
     }
 }
 
 const NETWORK_UNAVAILABLE: u32 = 0xd281
 
-/// Print the text of a log packet: a header, then chunks of kind, length, bytes.
 fn Host.print_log(h: Host, packet: [u8]) needs { std.sys.Stdio } fails { Halt } {
     let at: u64 = 24
     if packet.len() < at { fail malformed("log packet cut short") }
@@ -488,7 +461,7 @@ fn Host.print_log(h: Host, packet: [u8]) needs { std.sys.Stdio } fails { Halt } 
     }
 }
 
-/// A number in groups of seven bits, lowest first.
+/// ULEB128.
 fn counted(bytes: [u8], mut at: u64) -> u64 fails { Halt } {
     let value: u64 = 0
     let shift: u32 = 0
@@ -502,14 +475,12 @@ fn counted(bytes: [u8], mut at: u64) -> u64 fails { Halt } {
     fail malformed("log packet cut short")
 }
 
-/// The text up to the first NUL.
 fn text_of(bytes: [u8]) -> str {
     let end: u64 = 0
     while end < bytes.len() && bytes[end] != 0 { end += 1 }
     std.text.from_utf8_lossy(bytes[0..end])
 }
 
-/// The game's text at `address`, at most `most` bytes.
 fn Host.read_text(h: Host, address: u64, most: u64) -> str needs { memory.GuestIo } fails { Halt } {
     if most == 0 { return "" }
     let first_len = std.num.min(most, std.num.min(256, 4096 - (address & 4095)))
@@ -521,7 +492,7 @@ fn Host.read_text(h: Host, address: u64, most: u64) -> str needs { memory.GuestI
     }
     let bytes: Vec<u8> = first
     while bytes.len() < most {
-        // One page at a time: the text may end right before unmapped memory.
+        // Stop at page boundaries: the text may end right before unmapped memory.
         let at = address + bytes.len()
         let more = h.read(at, std.num.min(most - bytes.len(), 4096 - (at & 4095)))?
         let end: u64 = 0

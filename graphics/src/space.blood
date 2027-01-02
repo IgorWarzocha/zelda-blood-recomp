@@ -1,26 +1,17 @@
 namespace graphics
 
-// What lies behind the game's graphics addresses.
-//
-// The game makes pools: of its own memory, of memory only the card sees, or of
-// bare addresses that it later points at other pools. Its own memory is shared
-// with the card piece by piece as it comes into use, because the largest pool
-// is mostly never touched.
-
 @derive(Copy)
 pub enum Backing {
-    /// The game's memory from this offset.
     Guest { at: u64 }
-    /// Memory on the card.
     Card
-    /// Addresses alone.
+    /// Virtual addresses that `Space.redirect` later maps to other pools.
     Nothing
 }
 
 @derive(Copy)
 pub struct PoolSpec {
     pub id: u64
-    /// Where the game sees it, or zero when it cannot reach it directly.
+    /// GPU virtual address, or 0 if the pool has none of its own.
     pub address: u64
     pub bytes: u64
     pub backing: Backing
@@ -31,15 +22,12 @@ priv struct Pool {
     buffer: Option<gpu.Buffer>
 }
 
-/// Where a pool's bytes are.
 @derive(Copy)
 priv enum Home {
-    /// The game's memory from this offset.
     Guest { at: u64 }
     Card { all: gpu.Span }
 }
 
-/// A run of addresses and the part of a pool it shows.
 @derive(Copy)
 priv struct Mapping {
     address: u64
@@ -57,18 +45,14 @@ priv struct Gap {
 
 priv const CACHE_SLOTS: u64 = 256
 priv const CACHE_MASK: u64 = CACHE_SLOTS - 1
-/// Submissions to keep an unowned imported chunk warm before unbinding and
-/// punching holes, avoiding ping-pong stalls during pool churn and zone transitions.
 priv const CHUNK_PATIENCE: u64 = 36000
 
 @derive(Copy)
 priv struct CachedSpan {
     revision: u64
-    /// Cached sub-range guaranteed to lie in one mapping, one window, and (for
-    /// guest memory) one already-imported chunk.
+    /// `[lo, hi)` lies in one mapping and, for guest memory, one imported `SharedRun`.
     lo: u64
     hi: u64
-    /// End of the full enclosing mapping, for `Space.reach`.
     map_end: u64
     place: u64
     buffer: u64
@@ -92,7 +76,6 @@ priv fn cache_slot(address: u64) -> u64 {
     ((address >> 16) ^ (address >> 24)) & CACHE_MASK
 }
 
-/// Cumulative guest-space pool and chunk residency counters for capture telemetry.
 @derive(Copy, Eq)
 pub struct SpaceStats {
     pub pool_add: u64 = 0
@@ -107,14 +90,12 @@ pub struct Space {
     pub table: gpu.PageTable
     priv residency: PoolResidency
     priv pools: Map<u64, Pool>
-    /// By address, and apart.
+    /// Sorted by address, non-overlapping.
     priv mappings: Vec<Mapping>
-    /// Pieces of the game's memory in some pool that the card cannot see yet.
+    /// Mapped guest ranges not yet imported.
     priv gaps: Vec<Gap>
     priv gaps_dirty: bool
-    /// Direct-mapped O(1) span cache keyed by `revision`.
     priv cache: Vec<CachedSpan>
-    /// Changes whenever an address may mean something else.
     pub revision: u64
     priv stats: SpaceStats
 }
@@ -131,7 +112,6 @@ pub fn Space.capture_stats(s: Space) -> SpaceStats {
     s.stats
 }
 
-/// The first mapping that ends after `address`.
 priv fn Space.after(s: Space, address: u64) -> u64 {
     let low: u64 = 0
     let high = s.mappings.len()
@@ -147,7 +127,6 @@ priv fn Space.after(s: Space, address: u64) -> u64 {
     low
 }
 
-/// Memory for the card alone starts as zeros.
 pub fn Space.add(
     mut s: Space,
     mut g: gpu.Gpu,
@@ -182,7 +161,6 @@ pub fn Space.add(
     s.changed()
 }
 
-/// The game has finished with the pool and everything in it.
 pub fn Space.remove(
     mut s: Space,
     mut g: gpu.Gpu,
@@ -208,8 +186,7 @@ pub fn Space.remove(
         let candidates = s.residency.remove(at, p.spec.bytes)
         for index in candidates {
             if s.memory.shared(index * gpu.SHARED_BYTES, 1) {
-                // Even an otherwise empty pass needs a submitted command body:
-                // it joins outstanding async ASTC reads in g.first.
+                // Force a submission so `g.upcoming()` covers pending `g.first` waits, such as async ASTC reads.
                 let _ = g.command()?
                 s.residency.pending.push(LastUse { index, after: g.upcoming() + CHUNK_PATIENCE })
             }
@@ -218,7 +195,7 @@ pub fn Space.remove(
     s.changed()
 }
 
-/// Point part of a pool of bare addresses at another pool, or at nothing.
+/// `to` is (pool, offset).
 pub fn Space.redirect(
     mut s: Space,
     mut g: gpu.Gpu,
@@ -235,7 +212,6 @@ pub fn Space.redirect(
     s.changed()
 }
 
-/// Make a run of addresses mean nothing.
 priv fn Space.cut(mut s: Space, address: u64, bytes: u64) needs { vulkan_sys.VulkanMemory } {
     let end = address + bytes
     let kept: Vec<Mapping> = []
@@ -256,7 +232,6 @@ priv fn Space.cut(mut s: Space, address: u64, bytes: u64) needs { vulkan_sys.Vul
     s.table.unmap(address, bytes)
 }
 
-/// Nothing may be mapped there yet.
 priv fn Space.insert(
     mut s: Space,
     mut g: gpu.Gpu,
@@ -278,7 +253,6 @@ priv fn Space.insert(
     s.mappings.insert(at, m) ?? ()
 }
 
-/// Let shaders through to whatever of a mapping the card can see.
 priv fn Space.show(
     mut s: Space,
     mut g: gpu.Gpu,
@@ -308,8 +282,6 @@ priv fn Space.show(
     }
 }
 
-/// Share a batch of chunk indices in one sparse-bind call, map them into the
-/// page table, and recompute gaps once.
 priv fn Space.share_chunks(
     mut s: Space,
     mut g: gpu.Gpu,
@@ -336,7 +308,6 @@ priv fn Space.share_chunks(
     s.gaps_dirty = true
 }
 
-/// Make a range of the game's memory usable by the card.
 priv fn Space.share(
     mut s: Space,
     mut g: gpu.Gpu,
@@ -408,8 +379,7 @@ priv fn Space.find_gaps(mut s: Space) {
     }
 }
 
-/// Share whatever the game has started to use in one batched sparse-bind call.
-/// Work about to be submitted may read it through addresses nobody here gets to see.
+/// Call before submitting, since shaders may read touched memory through pointers unseen here.
 pub fn Space.catch_up(
     mut s: Space,
     mut g: gpu.Gpu
@@ -446,7 +416,7 @@ pub fn Space.catch_up(
     }
 }
 
-/// Collect after advancing the graphics timeline, not just after sealing.
+/// Call after `g.collect()` so `g.completed` is current.
 pub fn Space.collect_imports(mut s: Space, mut g: gpu.Gpu)
     needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { gpu.Error } {
     s.memory.collect(mut g)?
@@ -465,7 +435,6 @@ pub fn Space.collect_imports(mut s: Space, mut g: gpu.Gpu)
     }
 }
 
-/// The memory at an address, when it is all in one piece.
 @inline
 pub fn Space.span(
     mut s: Space,
@@ -513,7 +482,6 @@ priv fn Space.cache_guest(mut s: Space, slot: u64, rev: u64, m: Mapping, at: u64
     entry
 }
 
-/// The memory at an address, or nothing when it is not all in one piece.
 @inline
 pub fn Space.find(
     mut s: Space,
@@ -594,7 +562,7 @@ priv fn Space.find_slow(
     }
 }
 
-/// How many bytes from an address on lie in one piece.
+/// Bytes left in the mapping at `address`.
 pub fn Space.reach(s: Space, address: u64) -> u64 {
     let rev = s.revision
     let e = s.cache[cache_slot(address)]
@@ -608,8 +576,7 @@ pub fn Space.reach(s: Space, address: u64) -> u64 {
     0
 }
 
-/// Which bytes lie at an address, as place and size, without making the card
-/// see them. What nothing holds is left out.
+/// Returns (place, bytes) pairs without importing. Unmapped bytes are skipped.
 pub fn Space.places(s: Space, address: u64, bytes: u64) -> Vec<(u64, u64)> {
     let out: Vec<(u64, u64)> = []
     let end = address + bytes
@@ -626,7 +593,6 @@ pub fn Space.places(s: Space, address: u64, bytes: u64) -> Vec<(u64, u64)> {
     out
 }
 
-/// Where a pool's own bytes are, and how many.
 pub fn Space.place_of(s: Space, pool: u64) -> Option<(u64, u64)> {
     let .Some(p) = s.pools.get_view(pool) else {
         return .None
@@ -637,7 +603,6 @@ pub fn Space.place_of(s: Space, pool: u64) -> Option<(u64, u64)> {
     if p.spec.backing is .Guest { at } { .Some((gpu.GUEST_PLACE | at, p.spec.bytes)) } else { .None }
 }
 
-/// The memory at an address, in as many pieces as it takes.
 pub fn Space.spans(
     mut s: Space,
     mut g: gpu.Gpu,
@@ -660,7 +625,7 @@ pub fn Space.spans(
     out
 }
 
-/// The card must have finished with all of it.
+/// The GPU must be idle.
 pub fn Space.close(move s: Space, g: gpu.Gpu) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } {
     let Space { memory, table, pools, .. } = s
     pools.for_each { _, p =>

@@ -64,7 +64,6 @@ int32_t zllvm_init_x86(void) {
     return g_x86_target != NULL ? 0 : 1;
 }
 
-// Per-worker context, module, builder, and target machine.
 uint64_t zllvm_context_create(void) {
     return (uint64_t)(uintptr_t)LLVMContextCreate();
 }
@@ -155,7 +154,6 @@ void zllvm_module_setup_tm(uint64_t mod, uint64_t tm) {
     LLVMDisposeTargetData(td);
 }
 
-// Types.
 uint64_t zllvm_ty_int(uint64_t ctx, uint32_t bits) {
     return (uint64_t)(uintptr_t)LLVMIntTypeInContext((LLVMContextRef)(uintptr_t)ctx, bits);
 }
@@ -202,7 +200,6 @@ uint64_t zllvm_elem_type(uint64_t ty) {
     return (uint64_t)(uintptr_t)LLVMGetElementType((LLVMTypeRef)(uintptr_t)ty);
 }
 
-// Constants.
 uint64_t zllvm_const_int(uint64_t ty, uint64_t val, int32_t sext) {
     return (uint64_t)(uintptr_t)LLVMConstInt((LLVMTypeRef)(uintptr_t)ty, (unsigned long long)val, sext ? 1 : 0);
 }
@@ -251,7 +248,6 @@ uint64_t zllvm_const_splat(uint64_t scalar, uint32_t count) {
     return (uint64_t)(uintptr_t)v;
 }
 
-// Functions, globals, visibility, sections, attributes.
 uint64_t zllvm_add_function(uint64_t mod, const uint8_t *name, size_t len, uint64_t fn_ty) {
     char stack[256];
     char *c = dup_cstr(name, len, stack);
@@ -301,7 +297,6 @@ uint64_t zllvm_get_param(uint64_t fn, uint32_t idx) {
     return (uint64_t)(uintptr_t)LLVMGetParam((LLVMValueRef)(uintptr_t)fn, idx);
 }
 
-// Alias scopes separating Cpu* from guest RAM.
 typedef struct AliasScopes {
     uint64_t md_scope_kind;
     uint64_t md_noalias_kind;
@@ -363,7 +358,6 @@ void zllvm_tag_prof(uint64_t ctx, uint64_t br_inst, uint32_t prof_kind, uint64_t
     LLVMSetMetadata((LLVMValueRef)(uintptr_t)br_inst, prof_kind, LLVMMetadataAsValue(c, (LLVMMetadataRef)(uintptr_t)prof_md));
 }
 
-// Blocks & Builder positioning.
 uint64_t zllvm_append_bb(uint64_t ctx, uint64_t fn, const uint8_t *name, size_t len) {
     char stack[256];
     char *c = dup_cstr(name, len, stack);
@@ -388,7 +382,6 @@ int32_t zllvm_bb_has_terminator(uint64_t bb) {
     return LLVMGetBasicBlockTerminator((LLVMBasicBlockRef)(uintptr_t)bb) != NULL ? 1 : 0;
 }
 
-// Memory & GEPs.
 uint64_t zllvm_build_alloca(uint64_t b, uint64_t ty, uint32_t align) {
     LLVMValueRef a = LLVMBuildAlloca((LLVMBuilderRef)(uintptr_t)b, (LLVMTypeRef)(uintptr_t)ty, "");
     if (align > 0) LLVMSetAlignment(a, align);
@@ -414,7 +407,6 @@ uint64_t zllvm_build_gep_i8(uint64_t b, uint64_t i8_ty, uint64_t ptr, uint64_t i
     return (uint64_t)(uintptr_t)LLVMBuildGEP2((LLVMBuilderRef)(uintptr_t)b, (LLVMTypeRef)(uintptr_t)i8_ty, (LLVMValueRef)(uintptr_t)ptr, &i, 1, "");
 }
 
-// Integer / Float ALU.
 uint64_t zllvm_add(uint64_t b, uint64_t a, uint64_t c) { return (uint64_t)(uintptr_t)LLVMBuildAdd((LLVMBuilderRef)(uintptr_t)b, (LLVMValueRef)(uintptr_t)a, (LLVMValueRef)(uintptr_t)c, ""); }
 uint64_t zllvm_sub(uint64_t b, uint64_t a, uint64_t c) { return (uint64_t)(uintptr_t)LLVMBuildSub((LLVMBuilderRef)(uintptr_t)b, (LLVMValueRef)(uintptr_t)a, (LLVMValueRef)(uintptr_t)c, ""); }
 uint64_t zllvm_mul(uint64_t b, uint64_t a, uint64_t c) { return (uint64_t)(uintptr_t)LLVMBuildMul((LLVMBuilderRef)(uintptr_t)b, (LLVMValueRef)(uintptr_t)a, (LLVMValueRef)(uintptr_t)c, ""); }
@@ -435,7 +427,6 @@ uint64_t zllvm_fmul(uint64_t b, uint64_t a, uint64_t c) { return (uint64_t)(uint
 uint64_t zllvm_fdiv(uint64_t b, uint64_t a, uint64_t c) { return (uint64_t)(uintptr_t)LLVMBuildFDiv((LLVMBuilderRef)(uintptr_t)b, (LLVMValueRef)(uintptr_t)a, (LLVMValueRef)(uintptr_t)c, ""); }
 uint64_t zllvm_fneg(uint64_t b, uint64_t a) { return (uint64_t)(uintptr_t)LLVMBuildFNeg((LLVMBuilderRef)(uintptr_t)b, (LLVMValueRef)(uintptr_t)a, ""); }
 
-// Compare, select, casts.
 uint64_t zllvm_icmp(uint64_t b, int32_t pred, uint64_t a, uint64_t c) {
     return (uint64_t)(uintptr_t)LLVMBuildICmp((LLVMBuilderRef)(uintptr_t)b, (LLVMIntPredicate)pred, (LLVMValueRef)(uintptr_t)a, (LLVMValueRef)(uintptr_t)c, "");
 }
@@ -456,7 +447,6 @@ uint64_t zllvm_uitofp(uint64_t b, uint64_t v, uint64_t ty) { return (uint64_t)(u
 uint64_t zllvm_fptosi(uint64_t b, uint64_t v, uint64_t ty) { return (uint64_t)(uintptr_t)LLVMBuildFPToSI((LLVMBuilderRef)(uintptr_t)b, (LLVMValueRef)(uintptr_t)v, (LLVMTypeRef)(uintptr_t)ty, ""); }
 uint64_t zllvm_fptoui(uint64_t b, uint64_t v, uint64_t ty) { return (uint64_t)(uintptr_t)LLVMBuildFPToUI((LLVMBuilderRef)(uintptr_t)b, (LLVMValueRef)(uintptr_t)v, (LLVMTypeRef)(uintptr_t)ty, ""); }
 
-// Vectors.
 uint64_t zllvm_extract_elem(uint64_t b, uint64_t v, uint64_t idx) {
     return (uint64_t)(uintptr_t)LLVMBuildExtractElement((LLVMBuilderRef)(uintptr_t)b, (LLVMValueRef)(uintptr_t)v, (LLVMValueRef)(uintptr_t)idx, "");
 }
@@ -483,7 +473,6 @@ uint64_t zllvm_splat(uint64_t ctx, uint64_t b, uint64_t scalar, uint32_t count) 
     return (uint64_t)(uintptr_t)LLVMBuildShuffleVector(br, ins, LLVMGetUndef(vec_ty), mask, "");
 }
 
-// Control flow, PHIs, calls, atomics.
 uint64_t zllvm_phi(uint64_t b, uint64_t ty) {
     return (uint64_t)(uintptr_t)LLVMBuildPhi((LLVMBuilderRef)(uintptr_t)b, (LLVMTypeRef)(uintptr_t)ty, "");
 }
@@ -535,7 +524,6 @@ uint64_t zllvm_fence(uint64_t b, int32_t ordering) {
     return (uint64_t)(uintptr_t)LLVMBuildFence((LLVMBuilderRef)(uintptr_t)b, (LLVMAtomicOrdering)ordering, 0, "");
 }
 
-// Intrinsics.
 uint64_t zllvm_intrinsic_decl(uint64_t mod, const uint8_t *name, size_t len, const uint64_t *tys, size_t n_tys, uint64_t *out_fn_ty) {
     unsigned id = LLVMLookupIntrinsicID((const char *)name, len);
     if (id == 0) return 0;
@@ -551,7 +539,6 @@ uint64_t zllvm_intrinsic_decl(uint64_t mod, const uint8_t *name, size_t len, con
     return (uint64_t)(uintptr_t)f;
 }
 
-// Verification, pass pipeline, and object emission.
 int32_t zllvm_verify_module(uint64_t mod, uint8_t *err_buf, size_t err_cap, size_t *out_len) {
     char *msg = NULL;
     LLVMBool bad = LLVMVerifyModule((LLVMModuleRef)(uintptr_t)mod, LLVMReturnStatusAction, &msg);

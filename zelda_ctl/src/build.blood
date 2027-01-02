@@ -1,8 +1,5 @@
 namespace zelda_ctl
 
-// Build orchestration for `zelda build [host|bridge|lift|ctl|guest|all]`.
-// Always builds `host` and `guest_bridge` with `BLOOD_CPU=znver3 --release --opt 3`.
-
 fn blood_bin() -> str needs { std.sys.Env, std.sys.Fs } {
     if std.sys.Env.var("HOME") is .Some(h) {
         let p = std.path.join(h, ".blood/bin/blood")
@@ -26,8 +23,7 @@ fn run_build_cmd(blood: str, args: [str], extra_env: [(str, str)], low_prio: boo
     if !low_prio {
         return run_inherit(blood, args, extra_env)?
     }
-    // Pin background builds to 6 logical threads at idle CPU/IO priority so an
-    // active 60 FPS game keeps plenty of undisturbed cores during ThinLTO link.
+    // Leave cores free for a running game.
     let wrapped: Vec<str> = ["-c", "10-15", "nice", "-n", "19", "ionice", "-c", "3", blood.clone()]
     for i in 0..args.len() { wrapped.push(args[i].clone()) }
     run_inherit("taskset", wrapped.view_of(), extra_env)?

@@ -1,20 +1,16 @@
 namespace render
 
-// How the game's shaders are compiled. All of it can be done on any thread.
-
 const DRIVER: u64 = 0
 const OWN: u64 = 1
 const HANDLES: u64 = 2
 const ROOTS: u64 = 17
-/// Banks from this one on are the game's uniform buffers.
+/// First guest uniform buffer bank.
 const FIRST_BUFFER: u64 = 3
 
-/// Words of the first table: what a launch sets, then buffers.
 const GRAPHICS_DRIVER_WORDS: u64 = 0x400
 const COMPUTE_DRIVER_WORDS: u64 = 0x200
 const HANDLE_WORDS: u64 = 0x15a
 
-/// What compiling needs of the card.
 struct Kit {
     device: gpu.Device
     limits: vulkan_sys.VkPhysicalDeviceDescriptorHeapPropertiesEXT
@@ -24,47 +20,45 @@ fn Kit.of(g: gpu.Gpu) -> Kit {
     Kit { device: g.device.clone(), limits: g.heap.limits }
 }
 
-/// A storage image a shader names, and where it finds its handle.
+/// The handle is read from constant `bank` at `byte`.
 @derive(Copy)
 struct StorageSlot {
     binding: u32
     bank: u8
     byte: u32
     writes: bool
-    /// Word of push data that points at its list.
+    /// Push word index holding its list address.
     push: u64
 }
 
-/// What a draw decides about how a shader is compiled.
+/// `readonly` and `qualified` are constant bank masks.
 @derive(Copy, Eq)
 struct Choice {
     readonly: u32
     qualified: u32
-    /// Two bits for the kind of number each colour target holds.
+    /// Two bits of numeric class per colour target.
     outputs: u32
     colors: u32
     alpha_test: bool
 }
 
 struct Variant {
-    /// Different for every variant of every shader.
+    /// Globally unique and nonzero.
     id: u64
     choice: Choice
-    /// The finished piece of a pipeline, 0 if nobody made one, and the task
-    /// shader that went into it.
+    /// Prebuilt pipeline library, or 0. `ahead` is the task variant built into it.
     part: u64
     ahead: u64
     code: gpu.ShaderStage
     rows: Vec<gpu.HeapRow>
     images: Vec<StorageSlot>
-    /// It looks images up in a map, not a list.
+    /// Uses the runtime storage image directory.
     mapped: bool
-    /// Bytes it reads of each constant bank.
+    /// Bytes read from each constant bank.
     prefixes: [u64; 18]
     row: Row
-    /// The primitives a mesh shader makes.
     topology: Option<u32>
-    /// Inputs that do not vary across a primitive.
+    /// Has flat-interpolated inputs.
     flat: bool
     writes_memory: bool
     first_instance: bool
@@ -72,18 +66,15 @@ struct Variant {
     early_z: bool
 }
 
-/// What reading a shader's code tells.
 struct Prepared {
     analysis: ampere_spirv.Analysis
-    /// One bit for each constant bank it reads.
     banks: u32
-    /// Banks that are the game's buffers.
+    /// Mask of guest uniform buffer banks.
     buffers: u32
-    /// Least size of each buffer it may trust.
+    /// Minimum bytes for each bank to stay qualified.
     least: [u32; 18]
     readonly: u32
     qualified: u32
-    /// Constants of its own.
     own: Vec<u32>
     samples: bool
     variants: Vec<Variant>
@@ -104,7 +95,6 @@ priv fn check_layout(i: ampere_spirv.ProgramInfo) fails { Fault } {
     }
 }
 
-/// Read what a shader's code says about itself.
 fn Prepared.read(source: shader.Source) -> Prepared fails { shader.Error, Fault } {
     let analysis = source.analyze()?
     let info = analysis.program
@@ -154,12 +144,11 @@ fn Prepared.read(source: shader.Source) -> Prepared fails { shader.Error, Fault 
     Prepared { analysis, banks, buffers, least, readonly, qualified, own, samples, variants: [] }
 }
 
-/// The colour targets a fragment shader writes to, counting up to the last.
 priv fn targets(p: Prepared) -> u32 {
     (32 - p.analysis.program.fragment_mask.leading_zeros() + 3) / 4
 }
 
-/// The same choice for all draws the shader cannot tell apart.
+/// Clears choices that cannot affect this shader.
 @inline
 fn Prepared.settle(p: Prepared, c: Choice) -> Choice {
     if p.analysis.program.stage != .Fragment {
@@ -175,12 +164,10 @@ fn Prepared.settle(p: Prepared, c: Choice) -> Choice {
     Choice { outputs, colors, ..c }
 }
 
-/// What a draw will most likely choose.
 fn Prepared.guess(p: Prepared) -> Choice {
     p.settle(Choice { readonly: p.readonly, qualified: p.qualified, outputs: 0, colors: 0, alpha_test: false })
 }
 
-/// What the card means for how shaders are compiled.
 priv fn target(d: gpu.Device, info: ampere_spirv.ProgramInfo) -> shader.Target {
     let c = d.caps
     shader.Target {
@@ -223,11 +210,10 @@ priv fn can_pin(c: gpu.Caps, stage: ampere_spirv.Stage, size: [u32; 3]) -> bool 
     size[0].to_u64() * size[1].to_u64() * size[2].to_u64() <= 32 * c.max_compute_subgroups.to_u64()
 }
 
-/// Largest fragment shader worth running 64 pixels at a time.
+/// Largest fragment shader, in SPIR-V words, left unpinned.
 priv const WIDE_WORDS: u64 = 24000
 
-/// Whether the shader must run in groups of 32. Small fragment shaders whose
-/// pixels go the same way are quicker in the card's own 64.
+/// Whether to require subgroup size 32. Small structured fragment shaders run faster at the native 64.
 priv fn pins(c: gpu.Caps, a: ampere_spirv.Artifact) -> bool {
     if !can_pin(c, a.stage, a.local_size) {
         return false
@@ -246,7 +232,6 @@ priv fn pins(c: gpu.Caps, a: ampere_spirv.Artifact) -> bool {
     false
 }
 
-/// Fail on anything the shader needs and the card does not have.
 priv fn check_card(c: gpu.Caps, a: ampere_spirv.Artifact) fails { Fault } {
     let i = a.interface
     let n = i.required_features
@@ -296,14 +281,13 @@ priv fn scalar(bits: u32) -> ampere_spirv.Scalar {
     if bits == 1 { .Sint } else if bits == 2 { .Uint } else { .Float }
 }
 
-/// The most variants a shader can have, so that each has a number of its own.
+/// Stride that keeps `variant_id` unique.
 priv const MOST_VARIANTS: u64 = 4096
 
 fn variant_id(at: u64, index: u64) -> u64 {
     at * MOST_VARIANTS + index + 1
 }
 
-/// Compile the shader at `at` for a choice, and add it to its variants.
 fn Prepared.add(mut p: Prepared, k: Kit, source: shader.Source, at: u64, choice: Choice) fails { shader.Error, gpu.Error, Fault } {
     let info = p.analysis.program
     let spec = shader.plan(source, p.analysis, target(k.device, info))?
@@ -333,7 +317,6 @@ fn Prepared.find(p: Prepared, choice: Choice) -> Option<u64> {
     .None
 }
 
-/// True when the SPIR-V header declares `OpExecutionMode ... EarlyFragmentTests`.
 priv fn has_early_z(spirv: [u32]) -> bool {
     let i: u64 = 5
     let n = spirv.len()
@@ -444,7 +427,6 @@ priv fn describe(
     }
 }
 
-/// The constant that holds a storage image's handle.
 priv fn storage_handle(a: ampere_spirv.Analysis, i: ampere_spirv.ImageBinding) -> Option<(u8, u32)> {
     for at in i.instructions {
         for u in a.images {

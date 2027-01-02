@@ -1,11 +1,7 @@
 namespace cfg
 
-// `cfg_get` and typed menu reads (`cfg/src/lookup.rs`).
-// Order is the environment, then the file, then the Deck row, then unset.
-// `value` uses the menu default when that result is missing or empty. A set
-// number that does not consume the whole string uses the default's prefix.
+// Precedence: environment, file, Deck defaults, menu default.
 
-/// Normalizes a setting key: takes up to 63 chars, uppercases ASCII, strips leading `ZELDA_`.
 pub fn norm_key(raw: str) -> str {
     let truncated = take_chars(raw, 63)
     let upper = ascii_to_upper(truncated)
@@ -15,14 +11,12 @@ pub fn norm_key(raw: str) -> str {
     }
 }
 
-/// Prefixes a key with `ZELDA_`, taking at most 74 chars of `key`.
 pub fn prefixed(key: str) -> str {
     let out = "ZELDA_"
     out.push(take_chars(key, 74))
     out
 }
 
-/// Names included when reporting environment overrides (`cfg_each_active`).
 pub fn known_env_keys() -> Vec<str> {
     [
         "ASPECT",
@@ -195,7 +189,6 @@ pub fn Settings.boolean(s: Settings, name: str) -> bool needs { std.sys.Env, std
     s.value(name)? != "0"
 }
 
-/// Collects all active settings (file slots first, then known `ZELDA_*` env overrides).
 pub fn Settings.active_settings(s: Settings) -> Vec<ActiveSetting> needs { std.sys.Env } {
     let out: Vec<ActiveSetting> = []
     for i in 0..s.slots.len() {
@@ -221,7 +214,6 @@ pub fn Settings.active_settings(s: Settings) -> Vec<ActiveSetting> needs { std.s
     out
 }
 
-/// Visits every active setting (file rows followed by known env overrides).
 pub fn Settings.each_active(s: Settings, visit: (ActiveSetting) -> ()) needs { std.sys.Env } {
     let rows = s.active_settings()
     for row in rows {

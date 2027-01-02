@@ -1,21 +1,14 @@
 namespace kernel
 
-// Single-consumer linear `ReturnTicket` for parked native SVCs, linear `DispatchLease`
-// for fast-path core ownership checks, and native cooperative checkpoints.
-// Mirrors `kernel/src/return_ticket.rs` and `kernel/src/native.rs`.
-
 priv struct ReturnSlotInner {
     ready: Option<Ready>
 }
 
-/// Linear handle to a parked native SVC's return slot.
-/// Linearity guarantees at compile time that every armed ticket is explicitly retired.
 pub linear struct ReturnTicket {
     priv slot: std.sync.Shared<std.sync.Mutex<ReturnSlotInner>>
     priv waiting_for_core: std.sync.Shared<std.sync.Atomic<u8>>
 }
 
-/// Explicitly retires a `ReturnTicket`, releasing its shared handles.
 pub fn ReturnTicket.retire(move ticket: ReturnTicket) {
     let ReturnTicket { slot, waiting_for_core } = move ticket
     std.sync.Shared.release_mutex(move slot)
@@ -39,7 +32,6 @@ priv fn ReturnTicket.take_ready(ticket: ReturnTicket) -> Option<Ready> {
     }
 }
 
-/// Internal linear registry entry pairing a `ThreadId` with its kernel-side `ReturnTicket`.
 pub linear struct NativeReturnEntry {
     pub id: ThreadId
     pub ticket: ReturnTicket
@@ -50,8 +42,8 @@ pub fn NativeReturnEntry.close(move entry: NativeReturnEntry) {
     ReturnTicket.retire(move ticket)
 }
 
-/// Internal linear registry entry pairing a `ThreadId` with its native-owner atomic.
-/// Encodes `0` when revoked/ineligible, else `(core + 1) | (raw_prio << 8)`.
+/// owner is 0 when ineligible, else (core + 1)
+/// (priority << 8).
 pub linear struct NativeOwnerEntry {
     pub id: ThreadId
     pub owner: std.sync.Shared<std.sync.Atomic<u16>>
@@ -201,13 +193,6 @@ pub fn Kernel.cleanup_native_slots(mut k: Kernel, id: ThreadId) {
     remove_owner_entry(mut k.native_owners, mut k.owner_slots, id)
 }
 
-// ============================================================================
-// Cooperative checkpoints and linear `DispatchLease` (`native.rs`)
-// ============================================================================
-
-/// Whether waking `id` after a kernel visit can make forward progress.
-/// Skips self-wakes (caller is already running) and threads parked in `CoreWait`
-/// without a granted core or ready SVC result.
 @inline
 pub fn Kernel.should_wake(k: Kernel, id: ThreadId, skip: Option<ThreadId>) -> bool {
     if skip == .Some(id) {
@@ -224,7 +209,6 @@ pub fn Kernel.should_wake(k: Kernel, id: ThreadId, skip: Option<ThreadId>) -> bo
     true
 }
 
-/// Drains pending native wake notifications into a Vec.
 pub fn Kernel.take_native_wakes(mut k: Kernel) -> Vec<ThreadId> {
     if k.native_wakes.is_empty() {
         return []
@@ -244,7 +228,6 @@ pub fn Kernel.native_wake(mut k: Kernel, id: ThreadId) {
     }
 }
 
-/// Absolute deadline for one continuation, never another thread's timeout.
 pub fn Kernel.next_wake_ns(k: Kernel, id: ThreadId) -> Option<u64> {
     let .Some(idx) = k.threads.index_of(id) else {
         return .None
@@ -256,7 +239,7 @@ pub fn Kernel.next_wake_ns(k: Kernel, id: ThreadId) -> Option<u64> {
     }
 }
 
-/// Yields a preempted core without consuming a parked SVC's return registers.
+/// Returns whether the thread is running. Leaves any parked SVC result unconsumed.
 pub fn Kernel.native_checkpoint(
     mut k: Kernel,
     id: ThreadId
@@ -279,8 +262,7 @@ pub fn Kernel.process_exit_code(k: Kernel) -> Option<u32> {
     k.process_exit
 }
 
-/// Linear scheduler view lease allowing lock-free answers to simple SVCs
-/// (`GetCurrentProcessorNumber`, uncontended/priority-safe yield `SleepThread`).
+/// Answers simple SVCs without the kernel lock.
 pub linear struct DispatchLease {
     priv owner: std.sync.Shared<std.sync.Atomic<u16>>
     priv horizon: std.sync.Shared<std.sync.Atomic<u64>>
@@ -294,12 +276,8 @@ pub fn DispatchLease.release(move lease: DispatchLease) {
     std.sync.Shared.release_atomic(move waiting)
 }
 
-/// Uncontended lease horizon quantum when no thread is waiting for a virtual core.
-/// Still capped by `k.timers.next_deadline()` and cleared immediately by `revoke_native_owner`.
 priv const UNCONTENDED_QUANTUM_NS: u64 = 4_000_000
 
-/// Returns the published horizon if this thread currently owns its core and the
-/// horizon is armed, allowing callers to skip `clock_gettime` when unarmed.
 pub fn DispatchLease.horizon_if_owned(lease: DispatchLease) -> Option<u64> {
     let owned = std.sync.Shared.with<std.sync.Atomic<u16>, u16>(lease.owner) { a =>
         a.load(.Acquire)
@@ -327,9 +305,7 @@ pub fn DispatchLease.remaining(lease: DispatchLease, now: u64) -> u64 {
     }
 }
 
-/// Checks whether this lease can answer `imm`/`x0` without taking the kernel lock,
-/// returning `(x0_answer, horizon_end)` before the caller reads the clock.
-/// Caller MUST verify `now < horizon_end` before accepting the answer.
+/// Returns (x0, deadline). The caller must check that now < deadline before using x0.
 pub fn DispatchLease.service_if_owned(lease: DispatchLease, imm: u32, x0: u64) -> Option<(u64, u64)> {
     let owned = std.sync.Shared.with<std.sync.Atomic<u16>, u16>(lease.owner) { a =>
         a.load(.Acquire)
@@ -362,7 +338,7 @@ pub fn DispatchLease.service_if_owned(lease: DispatchLease, imm: u32, x0: u64) -
     .None
 }
 
-/// Services only SVCs fully answerable by this scheduler view.
+/// Returns (x0, nanoseconds left).
 pub fn DispatchLease.service(lease: DispatchLease, imm: u32, x0: u64, now: u64) -> Option<(u64, u64)> {
     if lease.service_if_owned(imm, x0) is .Some((value, end)) {
         if end > now {
@@ -447,7 +423,7 @@ priv fn Kernel.publish_waiter_prios(k: Kernel) {
         return
     }
     if !k.lock_waiters.is_empty() {
-        // Priority donation can improve an eligible waiter; fall back to kernel.
+        // Lock donation may raise any waiter, so force the slow path.
         k.cores.publish_best_prios(0u64)
         return
     }
@@ -467,8 +443,6 @@ priv fn Kernel.publish_waiter_prios(k: Kernel) {
     k.cores.publish_best_prios(packed)
 }
 
-/// Publishes the fast-path dispatch horizon and per-core waiter priorities
-/// based on the last actual scheduler drive.
 pub fn Kernel.publish_dispatch_horizon(k: Kernel, healthy: bool, quantum: u64) {
     k.publish_waiter_prios()
     let span = if k.cores.wait.is_empty() && quantum < UNCONTENDED_QUANTUM_NS {
@@ -483,8 +457,7 @@ pub fn Kernel.publish_dispatch_horizon(k: Kernel, healthy: bool, quantum: u64) {
     } else {
         0u64
     }
-    // Avoid dirtying the shared `native_horizon` cache line on every SVC when the
-    // already-published horizon is still strictly tighter and at least half fresh.
+    // Keep a slightly earlier deadline to avoid dirtying the shared cache line.
     std.sync.Shared.with<std.sync.Atomic<u64>, ()>(k.native_horizon) { a =>
         let old = a.load(.Relaxed)
         let must_write = horizon == 0u64
