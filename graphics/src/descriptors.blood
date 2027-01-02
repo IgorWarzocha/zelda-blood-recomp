@@ -54,11 +54,14 @@ pub struct Descriptors {
     /// The game uses few different samplers, so they are kept.
     priv samplers: Map<SamplerSpec, Pair>
     priv placed: Map<u64, SamplerSpec>
+    /// Slots shaders have stored through. The game refills them every frame,
+    /// so they open at once instead of stalling the card at first use.
+    priv stores: Set<u64>
     priv arena: vulkan_sys.CallArena
 }
 
 pub fn Descriptors.new() -> Descriptors {
-    Descriptors { tables: [], entries: Map.new(), by_texture: Map.new(), samplers: Map.new(), placed: Map.new(), arena: vulkan_sys.CallArena.new() }
+    Descriptors { tables: [], entries: Map.new(), by_texture: Map.new(), samplers: Map.new(), placed: Map.new(), stores: Set.new(), arena: vulkan_sys.CallArena.new() }
 }
 
 priv fn key(table: u64, slot: u32) -> u64 {
@@ -144,6 +147,8 @@ pub fn Descriptors.put_texture(
                 d.refresh_texture(t, mut g, texture, at)?
             }
         }
+        let _ = d.open_slot(t, mut g, table, slot)?
+    } else if d.stores.contains(at) {
         let _ = d.open_slot(t, mut g, table, slot)?
     }
     let spec = try {
@@ -380,7 +385,10 @@ pub fn Descriptors.find_stored(
             d.refresh_texture(t, mut g, e.texture, std.u64.MAX)?
         }
     }
-    if !d.open_slot(t, mut g, table, slot)? { return .None }
+    if !e.open {
+        if !d.open_slot(t, mut g, table, slot)? { return .None }
+        let _ = d.stores.insert(at)
+    }
     .Some(Placed { texture: e.texture, parts: t.parts_of(e.texture, e.look, true) })
 }
 
