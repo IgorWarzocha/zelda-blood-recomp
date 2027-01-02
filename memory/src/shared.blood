@@ -4,7 +4,7 @@ namespace memory
 
 /// Unit of DMA-BUF residency, shared with the sparse guest buffers.
 /// 8 MiB keeps cold-page udmabuf export + Vulkan import well under a single
-/// 16.6 ms frame while keeping sparse bind chunk counts low.
+/// 16.6 ms frame. The renderer packs many chunks into one import later.
 pub const EXPORT_BYTES: u64 = 8u64 << 20
 
 /// Host page protection level.

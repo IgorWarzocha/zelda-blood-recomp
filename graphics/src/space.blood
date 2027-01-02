@@ -451,7 +451,14 @@ pub fn Space.collect_imports(mut s: Space, mut g: gpu.Gpu)
     needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, std.sys.Stdio } fails { gpu.Error } {
     s.memory.collect(mut g)?
     if s.residency.pending.is_empty() { return }
-    let done = s.residency.ready(g.completed)
+    let done: Vec<u64> = []
+    for index in s.residency.ready(g.completed) {
+        if s.memory.is_merging(index) {
+            s.residency.pending.push(LastUse { index, after: g.completed })
+        } else {
+            done.push(index)
+        }
+    }
     if !done.is_empty() {
         s.stats.chunks_unbound += done.len()
         s.memory.unbind(mut g, done)?

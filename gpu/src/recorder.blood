@@ -481,6 +481,12 @@ priv fn Recorder.write_reports(mut r: Recorder, mut g: Gpu) needs { vulkan_sys.V
     r.cat_end(command)
 }
 
+/// Whether `finish` would record nothing but an empty command buffer.
+pub fn Recorder.is_idle(r: Recorder, g: Gpu) -> bool {
+    g.open.command == 0 && g.first.is_empty() && g.timeline.signaled > 0
+        && r.waiting.is_empty() && !r.reports.is_waiting() && !r.ordering.guest_written
+}
+
 /// Everything recorded so far is about to be submitted.
 pub fn Recorder.finish(mut r: Recorder, mut g: Gpu) needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma, std.sys.Stdio } fails { Error } {
     if r.ordering.stats.enabled && r.pass_open { r.ordering.stats.end_rp_int_rep += 1 }

@@ -448,6 +448,24 @@ pub fn Gpu.wait(mut g: Gpu, value: u64) needs { vulkan_sys.VulkanRaw, vulkan_sys
     }
 }
 
+/// Whether everything submitted, here and on the queues this one waits for,
+/// has finished. With `wait` it blocks until that is so.
+fn Gpu.is_quiet(mut g: Gpu, wait: bool) -> bool needs { vulkan_sys.VulkanRaw, vulkan_sys.VulkanMemory, vma_sys.Vma } fails { Error } {
+    let last = g.submitted()
+    if wait { g.wait(last)? }
+    g.collect()?
+    if g.completed < last { return false }
+    for w in g.first {
+        let other = Timeline { semaphore: w.semaphore, signaled: w.value }
+        if wait {
+            other.wait(mut g.arena, g.device, w.value)?
+        } else if other.completed(mut g.arena, g.device)? < w.value {
+            return false
+        }
+    }
+    true
+}
+
 /// Everything submitted must have finished. Commands never submitted are dropped.
 pub fn Gpu.close(move g: Gpu) needs { vulkan_sys.VulkanRaw, vma_sys.Vma } {
     let Gpu { device, owner, allocator, heap, timeline, pool, running: bodies, sealed, open, copies, operands, .. } = g

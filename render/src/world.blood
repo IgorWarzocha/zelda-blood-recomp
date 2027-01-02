@@ -118,6 +118,8 @@ linear struct World {
     /// Launches in the commands being recorded.
     draws: u64
     dispatches: u64
+    /// When the last launches handed over will be done.
+    busy_until: u64
     /// How far each line of moments has been handed over or recorded.
     passed: Vec<u64>
     /// Moments the commands being recorded lead up to.
@@ -157,7 +159,7 @@ fn World.new(
     let stats_enabled = card.gpu.stats_enabled
     World {
         card, shaders, base, pipelines, scene, fsr_want, fsr_sharpness, upscaler_setup, upscaler_failed, fsr_active, layouts: Layouts.new(), upper_left: false, near_is_zero: false
-        draws: 0, dispatches: 0, passed: Vec.filled(nvn_api.LINES, 0), due: [], gates: Gates.new()
+        draws: 0, dispatches: 0, busy_until: 0, passed: Vec.filled(nvn_api.LINES, 0), due: [], gates: Gates.new()
         frame: .None, spare: Vec.with_capacity(3), returned, watch, screen, complaints: Map.new()
         idle_stats: IdleStats.new(stats_enabled), probe: CaptureProbe.new(), lin_r8_checked: false, shader_frames: 0
     }
@@ -579,8 +581,9 @@ fn World.submit(
     w.card.just_dropped = .None
     w.card.textures.tidy(mut w.card.gpu, mut w.card.recorder)?
     w.card.space.catch_up(mut w.card.gpu)?
+    w.card.space.memory.tidy(mut w.card.gpu, w.busy_until)?
     w.card.textures.set_bound_wait(w.card.space.memory.bound_wait())
-    w.card.recorder.finish(mut w.card.gpu)?
+    if !w.card.recorder.is_idle(w.card.gpu) { w.card.recorder.finish(mut w.card.gpu)? }
     for (place, bytes) in w.card.textures.take_drawn() {
         f.may_run_ahead(w.base + (place & ~gpu.GUEST_PLACE), bytes)
     }
@@ -608,6 +611,7 @@ fn World.submit(
         w.idle_stats.draws += w.draws
         w.idle_stats.dispatches += w.dispatches
     }
+    if w.draws + w.dispatches > 0 && w.gates.shut.is_none() { w.busy_until = value }
     w.draws = 0
     w.dispatches = 0
     for s in mut w.gates.signals {
